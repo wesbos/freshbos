@@ -36,7 +36,7 @@ export type ListSentEmailsFilter = {
   q?: string | null;
 };
 
-export type EmailProvider = "smtp" | "resend" | "postmark";
+export type EmailProvider = "smtp" | "resend" | "postmark" | "nightmail";
 
 export type SmtpConfig = {
   host: string | null;
@@ -56,7 +56,7 @@ export type SmtpConfig = {
 /** Which transport delivers mail, and its settings. */
 export type EmailTransportConfig = SmtpConfig & {
   provider: EmailProvider;
-  /** API key / server token for HTTP providers (Resend, Postmark). */
+  /** API key / server token for HTTP providers (Resend, Postmark, Nightmail). */
   apiKey: string | null;
 };
 
@@ -71,7 +71,7 @@ export type OutgoingEmail = {
 };
 
 /**
- * Delivers one message. SMTP works on Node; the HTTP providers (Resend, Postmark) work on both Node
+ * Delivers one message. SMTP works on Node; the HTTP providers (Resend, Postmark, Nightmail) work on both Node
  * and Cloudflare Workers, where raw TCP sockets may be unavailable.
  */
 export interface EmailTransport {
@@ -212,7 +212,7 @@ function readEnv(name: string): string | undefined {
 
 function normalizeProvider(value: string | null): EmailProvider | null {
   const v = (value ?? "").trim().toLowerCase();
-  return v === "smtp" || v === "resend" || v === "postmark" ? v : null;
+  return v === "smtp" || v === "resend" || v === "postmark" || v === "nightmail" ? v : null;
 }
 
 /** SMTP config from env (SMTP_*) first, then Settings → Email. Sender defaults to the business email. */
@@ -238,7 +238,7 @@ export function resolveSmtpConfig(db: DatabaseClient): SmtpConfig {
 /**
  * Full transport config. The provider comes from EMAIL_PROVIDER (env) or Settings → Email
  * (`provider`); it defaults to SMTP. HTTP providers take their key from EMAIL_API_KEY (or
- * RESEND_API_KEY / POSTMARK_SERVER_TOKEN) or the write-only `apiKey` setting.
+ * RESEND_API_KEY / POSTMARK_SERVER_TOKEN) or the write-only `apiKey` setting. Nightmail uses EMAIL_API_KEY.
  */
 export function resolveEmailTransportConfig(db: DatabaseClient): EmailTransportConfig {
   const smtp = resolveSmtpConfig(db);
@@ -263,6 +263,7 @@ export function createEmailTransport(cfg: EmailTransportConfig): EmailTransport 
   if (!cfg.from) return null;
   if (cfg.provider === "resend") return cfg.apiKey ? createResendTransport(cfg.apiKey) : null;
   if (cfg.provider === "postmark") return cfg.apiKey ? createPostmarkTransport(cfg.apiKey) : null;
+  if (cfg.provider === "nightmail") return cfg.apiKey ? createNightmailTransport(cfg.apiKey) : null;
   if (!cfg.host) return null;
   return {
     provider: "smtp",
@@ -274,7 +275,7 @@ export function createEmailTransport(cfg: EmailTransportConfig): EmailTransport 
       } catch (err) {
         if (runtimeName === "worker") {
           const msg = err instanceof Error ? err.message : String(err);
-          throw new Error(`${msg} (if your SMTP server can't be reached from Cloudflare, set EMAIL_PROVIDER=resend or postmark with EMAIL_API_KEY)`);
+          throw new Error(`${msg} (if your SMTP server can't be reached from Cloudflare, set EMAIL_PROVIDER=resend, postmark or nightmail with EMAIL_API_KEY)`);
         }
         throw err;
       }
@@ -290,7 +291,8 @@ async function readProviderError(res: Response): Promise<string> {
   const text = await res.text().catch(() => "");
   try {
     const json = JSON.parse(text) as Record<string, unknown>;
-    const msg = json.message ?? json.Message ?? json.error ?? json.name;
+    const nested = isRecord(json.error) ? json.error.message : json.error; // Nightmail: { error: { code, message } }
+    const msg = json.message ?? json.Message ?? nested ?? json.name;
     if (typeof msg === "string" && msg) return msg.slice(0, 300);
   } catch {
     // not JSON
@@ -359,6 +361,51 @@ function createPostmarkTransport(serverToken: string): EmailTransport {
         throw new Error(`Postmark rejected the message (${res.status}): ${String(json.Message ?? res.statusText).slice(0, 300)}`);
       }
       return { response: `Postmark id ${json.MessageID ?? "unknown"}` };
+    },
+  };
+}
+
+function createNightmailTransport(apiKey: string): EmailTransport {
+  const headers = { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" };
+  return {
+    provider: "nightmail",
+    label: "Nightmail API",
+    async send(m) {
+      // Nightmail takes attachments as IDs of files uploaded first.
+      const attachments: string[] = [];
+      if (m.pdfAttachment) {
+        const res = await fetch("https://nightmail.dev/v1/attachments", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            filename: safeAttachmentName(m.pdfAttachment.filename),
+            contentType: "application/pdf",
+            content: m.pdfAttachment.buffer.toString("base64"),
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!res.ok) throw new Error(`Nightmail rejected the attachment (${res.status}): ${await readProviderError(res)}`);
+        const json = (await res.json().catch(() => ({}))) as { id?: string };
+        if (!json.id) throw new Error("Nightmail accepted the attachment but returned no id");
+        attachments.push(json.id);
+      }
+      const res = await fetch("https://nightmail.dev/v1/emails/send", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          from: formatFromHeader(m.fromName, m.from),
+          to: m.to,
+          ...(m.cc.length ? { cc: m.cc } : {}),
+          kind: "transactional",
+          subject: sanitizeHeaderValue(m.subject),
+          text: m.body,
+          ...(attachments.length ? { attachments } : {}),
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!res.ok) throw new Error(`Nightmail rejected the message (${res.status}): ${await readProviderError(res)}`);
+      const json = (await res.json().catch(() => ({}))) as { id?: string };
+      return { response: `Nightmail id ${json.id ?? "unknown"}` };
     },
   };
 }

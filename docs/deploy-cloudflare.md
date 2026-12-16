@@ -65,7 +65,7 @@ validated on the first request; problems are reported in the Worker logs
 
 ```sh
 npx wrangler secret put SETTINGS_ENCRYPTION_KEY   # openssl rand -base64 32
-npx wrangler secret put EMAIL_API_KEY             # with EMAIL_PROVIDER=resend|postmark
+npx wrangler secret put EMAIL_API_KEY             # with EMAIL_PROVIDER=resend|postmark|nightmail
 npx wrangler secret put STRIPE_SECRET_KEY
 npx wrangler secret put STRIPE_WEBHOOK_SECRET     # webhook URL: <APP_URL>/api/webhooks/stripe
 ```
@@ -79,8 +79,9 @@ Pages → your Worker → Settings → Domains & Routes), then set `APP_URL` to 
 
 ## Email
 
-- **HTTP providers (recommended):** `EMAIL_PROVIDER=resend` or `postmark`,
-  plus the `EMAIL_API_KEY` secret.
+- **HTTP providers (recommended):** `EMAIL_PROVIDER=resend`, `postmark` or
+  `nightmail`, plus the `EMAIL_API_KEY` secret (or choose the provider and
+  enter its key in Settings → Email).
 - **SMTP:** set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` (or use
   Settings → Email). The Worker connects with Cloudflare TCP sockets: port 465
   (TLS) or 587 (STARTTLS, required before credentials are sent). Cloudflare

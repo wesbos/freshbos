@@ -56,6 +56,39 @@ describe("email transports", () => {
     const transport = createEmailTransport({ ...baseConfig, provider: "postmark", apiKey: "pm_test" })!;
     await expect(transport.send(message)).rejects.toThrow(/Invalid email/);
   });
+
+  it("sends through the Nightmail API, uploading the PDF first", async () => {
+    const fetchMock = vi.fn(async (url: string) =>
+      url.endsWith("/v1/attachments")
+        ? new Response(JSON.stringify({ id: "att_1" }), { status: 201 })
+        : new Response(JSON.stringify({ id: "em_1", status: "queued" }), { status: 202 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    expect(createEmailTransport({ ...baseConfig, provider: "nightmail" })).toBeNull();
+    const transport = createEmailTransport({ ...baseConfig, provider: "nightmail", apiKey: "nm_test" })!;
+    const result = await transport.send(message);
+    expect(result.response).toContain("em_1");
+
+    const [uploadUrl, uploadInit] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(uploadUrl).toBe("https://nightmail.dev/v1/attachments");
+    expect((uploadInit.headers as Record<string, string>).Authorization).toBe("Bearer nm_test");
+    const upload = JSON.parse(String(uploadInit.body));
+    expect(upload).toMatchObject({ filename: "Invoice-0001.pdf", contentType: "application/pdf" });
+    expect(Buffer.from(upload.content, "base64").toString()).toBe("%PDF-1.4");
+
+    const [sendUrl, sendInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(sendUrl).toBe("https://nightmail.dev/v1/emails/send");
+    const body = JSON.parse(String(sendInit.body));
+    expect(body).toMatchObject({ from: '"Acme Inc." <billing@example.com>', to: ["jane@example.com"], kind: "transactional", text: "Hello" });
+    expect(body.attachments).toEqual(["att_1"]);
+  });
+
+  it("reports Nightmail errors as failures", async () => {
+    const error = { error: { code: "SENDER_NOT_OWNED", message: "From is not on a verified domain", requestId: "req_1", retryable: false } };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(error), { status: 403 })));
+    const transport = createEmailTransport({ ...baseConfig, provider: "nightmail", apiKey: "nm_test" })!;
+    await expect(transport.send({ ...message, pdfAttachment: null })).rejects.toThrow(/Nightmail rejected the message \(403\): From is not on a verified domain/);
+  });
 });
 
 describe("MIME building", () => {

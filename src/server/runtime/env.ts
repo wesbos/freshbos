@@ -91,8 +91,8 @@ const VarsSchema = z.object({
   ),
   APP_EVENTS_RETENTION_DAYS: numeric("APP_EVENTS_RETENTION_DAYS"),
   EMAIL_PROVIDER: optionalString.refine(
-    (v) => v === undefined || ["smtp", "resend", "postmark"].includes(v.toLowerCase()),
-    "EMAIL_PROVIDER must be smtp, resend or postmark",
+    (v) => v === undefined || ["smtp", "resend", "postmark", "nightmail"].includes(v.toLowerCase()),
+    "EMAIL_PROVIDER must be smtp, resend, postmark or nightmail",
   ),
   SMTP_PORT: numeric("SMTP_PORT"),
   FRESHBOS_ENCRYPTION_KEY: optionalString.refine(

@@ -148,11 +148,17 @@ const SECTIONS: SettingsSectionMeta[] = [
 
 type AllSettingsData = Record<string, Record<string, unknown>>;
 
-type EmailProvider = "smtp" | "resend" | "postmark";
-const EMAIL_PROVIDER_LABELS: Record<EmailProvider, string> = { smtp: "SMTP", resend: "Resend", postmark: "Postmark" };
+type EmailProvider = "smtp" | "resend" | "postmark" | "nightmail";
+const EMAIL_PROVIDER_LABELS: Record<EmailProvider, string> = { smtp: "SMTP", resend: "Resend", postmark: "Postmark", nightmail: "Nightmail" };
+const EMAIL_API_KEY_LABELS: Record<EmailProvider, string> = {
+  smtp: "",
+  resend: "Resend API Key",
+  postmark: "Postmark Server Token",
+  nightmail: "Nightmail API Key",
+};
 function emailProvider(v: unknown): EmailProvider {
   const p = String(v ?? "").toLowerCase();
-  return p === "resend" || p === "postmark" ? p : "smtp";
+  return p === "resend" || p === "postmark" || p === "nightmail" ? p : "smtp";
 }
 
 /** Secret fields per settings section. They are write-only: "" (or missing) means unchanged, null clears. */
@@ -1407,7 +1413,7 @@ export function SettingsDetailPage() {
                   </div>
                   <p style={{ fontSize: 13, color: "#475569", margin: "4px 0 0", maxWidth: 620 }}>
                     {APP_NAME} sends invoices, estimates and reminders through your own SMTP server or an email API
-                    (Resend or Postmark). Until email is configured, sending is disabled and nothing is recorded as
+                    (Resend, Postmark or Nightmail). Until email is configured, sending is disabled and nothing is recorded as
                     sent. SMTP needs port 587 (STARTTLS) or 465 (TLS); port 25 is blocked on Cloudflare.
                   </p>
                 </div>
@@ -1446,7 +1452,7 @@ export function SettingsDetailPage() {
                   </>
                 ) : (
                   <SecretField
-                    label={provider === "postmark" ? "Postmark Server Token" : "Resend API Key"}
+                    label={EMAIL_API_KEY_LABELS[provider]}
                     value={form.apiKey as string | null | undefined}
                     isSet={bool("apiKeySet")}
                     onChange={set("apiKey")}

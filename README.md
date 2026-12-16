@@ -30,7 +30,7 @@ All screenshots use fictional demo data from `npm run seed:demo` (see
 - Expenses with receipt uploads
 - Projects and time tracking
 - Reports and basic accounting
-- Email for invoices and estimates over SMTP, Resend or Postmark (optional)
+- Email for invoices and estimates over SMTP, Resend, Postmark or Nightmail (optional)
 - Bank feeds through Plaid (optional)
 - Import from FreshBooks (optional)
 - Built-in [MCP server](docs/mcp.md) (`/api/mcp`) with personal access tokens (read-only or read-write) for AI assistants
@@ -143,8 +143,8 @@ logs (`npx wrangler tail`).
 | `ALLOWED_ORIGINS` | var | Extra origins allowed to call the API with credentials (comma separated) |
 | `APP_EVENTS_RETENTION_DAYS` | var | Days to keep the activity log. Default 365, `0` keeps it forever |
 | `SETTINGS_ENCRYPTION_KEY` | secret | 32+ characters. Encrypts secrets saved in Settings (SMTP password, API keys), live bank credentials and the FreshBooks import's client secret and tokens. Required to connect a bank through SimpleFIN or Plaid, and to connect FreshBooks in production |
-| `EMAIL_PROVIDER` | var | `smtp` (default), `resend` or `postmark` |
-| `EMAIL_API_KEY` | secret | Resend API key or Postmark server token |
+| `EMAIL_PROVIDER` | var | `smtp` (default), `resend`, `postmark` or `nightmail` |
+| `EMAIL_API_KEY` | secret | Resend API key, Postmark server token or Nightmail API key |
 | `EMAIL_FROM` / `SMTP_FROM` | var | Sender address. Defaults to the business email in Settings |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | secret | SMTP server. Can also be set in Settings → Email |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | secret | Stripe Checkout ("Pay now") on the client portal. Both are required, and Stripe must be switched on in Settings → Payments. Webhook: `/api/webhooks/stripe` (event `checkout.session.completed`). Can also be set in Settings → Payments |
@@ -158,7 +158,7 @@ logs (`npx wrangler tail`).
 
 Email: SMTP works on Workers through Cloudflare TCP sockets, on port 587
 (STARTTLS) or 465 (TLS). Port 25 is blocked by Cloudflare. If your provider
-offers an HTTP API, `EMAIL_PROVIDER=resend` or `postmark` with
+offers an HTTP API, `EMAIL_PROVIDER=resend`, `postmark` or `nightmail` with
 `EMAIL_API_KEY` is the most reliable option. Without any email configuration,
 sending is disabled and the app says so; nothing is marked as sent.
 

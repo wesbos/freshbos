@@ -89,7 +89,7 @@ const DEFAULT_SETTINGS: Record<string, Section> = {
     smtpUser: "",
     smtpPass: "",
     smtpFrom: "",
-    /** "smtp" (default), "resend" or "postmark". */
+    /** "smtp" (default), "resend", "postmark" or "nightmail". */
     provider: "",
     /** API key / server token for the HTTP providers (write-only secret). */
     apiKey: "",
