@@ -1435,7 +1435,11 @@ export function SettingsDetailPage() {
                     value={provider}
                     options={PROVIDER_OPTIONS}
                     // A key typed (or a Remove clicked) for one provider must not carry over to another.
-                    onChange={(v) => setForm((f) => ({ ...f, provider: emailProvider(v), apiKey: "" }))}
+                    onChange={(v) =>
+                      setForm((f) =>
+                        emailProvider(v) === emailProvider(f.provider) ? f : { ...f, provider: emailProvider(v), apiKey: "" },
+                      )
+                    }
                   />
                 </Field>
                 {isSmtp ? (
