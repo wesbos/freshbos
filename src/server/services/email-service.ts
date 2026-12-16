@@ -389,6 +389,7 @@ function createNightmailTransport(apiKey: string): EmailTransport {
         if (!json.id) throw new Error("Nightmail accepted the attachment but returned no id");
         attachments.push(json.id);
       }
+      const subject = sanitizeHeaderValue(m.subject);
       const res = await fetch("https://nightmail.dev/v1/emails/send", {
         method: "POST",
         headers,
@@ -397,8 +398,8 @@ function createNightmailTransport(apiKey: string): EmailTransport {
           to: m.to,
           ...(m.cc.length ? { cc: m.cc } : {}),
           kind: "transactional",
-          subject: sanitizeHeaderValue(m.subject),
-          ...(m.body ? { text: m.body } : {}), // Nightmail refuses an empty text
+          subject,
+          text: m.body || subject, // Nightmail requires text or html, even when a PDF is attached
           ...(attachments.length ? { attachments } : {}),
         }),
         signal: AbortSignal.timeout(20000),

@@ -98,13 +98,20 @@ describe("email transports", () => {
     await expect(transport.send({ ...message, pdfAttachment: null })).rejects.toThrow(/Nightmail rejected the message \(403\): From is not on a verified domain/);
   });
 
-  it("leaves out an empty message body, which Nightmail refuses", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ id: "em_2" }), { status: 202 }));
+  it("sends the subject as text when the message is empty, since Nightmail needs text or html", async () => {
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith("/v1/attachments")) return new Response(JSON.stringify({ id: "att_2" }), { status: 201 });
+      // Nightmail's own rule (api/src/sending/schemas.ts): subject plus html or text, unless a template is used.
+      const body = JSON.parse(String(init.body));
+      return body.subject && (body.text || body.html)
+        ? new Response(JSON.stringify({ id: "em_2" }), { status: 202 })
+        : new Response(JSON.stringify({ error: { code: "VALIDATION", message: "Provide subject and html/text" } }), { status: 422 });
+    });
     vi.stubGlobal("fetch", fetchMock);
     const transport = createEmailTransport({ ...baseConfig, provider: "nightmail", apiKey: "nm_test" })!;
-    await transport.send({ ...message, body: "", pdfAttachment: null });
-    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(JSON.parse(String(init.body))).not.toHaveProperty("text");
+    await expect(transport.send({ ...message, body: "" })).resolves.toMatchObject({ response: "Nightmail id em_2" });
+    const [, init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({ text: "Invoice 0001", attachments: ["att_2"] });
   });
 });
 
