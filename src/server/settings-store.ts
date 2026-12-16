@@ -275,6 +275,14 @@ export function writeSettingsSection(db: DatabaseClient, section: string, body: 
   const row = ensureSettingsRow(db);
   const current = readSettings(db);
   const nextSection = Array.isArray(body) ? body : mergeSection(current[section], body);
+  // The email API key belongs to the provider it was entered for: switching provider without a new key drops it,
+  // so a Resend key is never sent to Postmark or Nightmail.
+  if (section === "emails" && isRecord(body) && isRecord(nextSection) && body.provider !== undefined) {
+    const providerOf = (v: unknown) => String(v ?? "").trim().toLowerCase() || "smtp";
+    const before = isRecord(current.emails) ? current.emails.provider : undefined;
+    const newKey = typeof body.apiKey === "string" && body.apiKey.length > 0;
+    if (providerOf(body.provider) !== providerOf(before) && !newKey) delete nextSection.apiKey;
+  }
 
   const raw = isRecord(row.rawJson) ? { ...row.rawJson } : {};
   const stored = { ...storedSections(row.rawJson) };

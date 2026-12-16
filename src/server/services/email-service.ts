@@ -398,7 +398,7 @@ function createNightmailTransport(apiKey: string): EmailTransport {
           ...(m.cc.length ? { cc: m.cc } : {}),
           kind: "transactional",
           subject: sanitizeHeaderValue(m.subject),
-          text: m.body,
+          ...(m.body ? { text: m.body } : {}), // Nightmail refuses an empty text
           ...(attachments.length ? { attachments } : {}),
         }),
         signal: AbortSignal.timeout(20000),

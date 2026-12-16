@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildMimeMessage, createEmailTransport, type EmailTransportConfig, parseAddressList } from "./email-service";
+import { writeSettingsSection } from "../settings-store";
+import { createTestApp } from "../test-utils";
+import {
+  buildMimeMessage,
+  createEmailTransport,
+  type EmailTransportConfig,
+  parseAddressList,
+  resolveEmailTransportConfig,
+} from "./email-service";
 
 const baseConfig: EmailTransportConfig = {
   provider: "smtp",
@@ -88,6 +96,30 @@ describe("email transports", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(error), { status: 403 })));
     const transport = createEmailTransport({ ...baseConfig, provider: "nightmail", apiKey: "nm_test" })!;
     await expect(transport.send({ ...message, pdfAttachment: null })).rejects.toThrow(/Nightmail rejected the message \(403\): From is not on a verified domain/);
+  });
+
+  it("leaves out an empty message body, which Nightmail refuses", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ id: "em_2" }), { status: 202 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const transport = createEmailTransport({ ...baseConfig, provider: "nightmail", apiKey: "nm_test" })!;
+    await transport.send({ ...message, body: "", pdfAttachment: null });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).not.toHaveProperty("text");
+  });
+});
+
+describe("switching the email provider in Settings", () => {
+  it("drops the saved API key unless a new one is entered, so it never reaches another provider", () => {
+    const { db } = createTestApp();
+    writeSettingsSection(db, "emails", { provider: "resend", apiKey: "re_old", smtpFrom: "billing@example.com" });
+    expect(resolveEmailTransportConfig(db).apiKey).toBe("re_old");
+
+    writeSettingsSection(db, "emails", { provider: "nightmail", smtpFrom: "billing@example.com" });
+    expect(resolveEmailTransportConfig(db)).toMatchObject({ provider: "nightmail", apiKey: null });
+
+    writeSettingsSection(db, "emails", { provider: "nightmail", apiKey: "nm_new" });
+    writeSettingsSection(db, "emails", { provider: "nightmail", smtpFrom: "hello@example.com" });
+    expect(resolveEmailTransportConfig(db).apiKey).toBe("nm_new");
   });
 });
 

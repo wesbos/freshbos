@@ -1454,7 +1454,7 @@ export function SettingsDetailPage() {
                   <SecretField
                     label={EMAIL_API_KEY_LABELS[provider]}
                     value={form.apiKey as string | null | undefined}
-                    isSet={bool("apiKeySet")}
+                    isSet={bool("apiKeySet") && provider === savedProvider}
                     onChange={set("apiKey")}
                   />
                 )}
