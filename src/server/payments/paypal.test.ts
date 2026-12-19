@@ -366,6 +366,17 @@ describe("PayPal", () => {
     expect(paypal.posts(/\/capture$/)).toHaveLength(2);
   });
 
+  it("adds PayPal's fee as an expense when the business records them", async () => {
+    const s = await setup();
+    fakePayPal();
+    writeSettingsSection(s.t.db, "payment-options", { feeExpensesFrom: "2000-01-01" });
+    const p = s.portal(s.sentInvoice(100));
+    await p.pay();
+    for (let i = 0; i < 2; i++) expect((await p.capture("ORDER1")).status).toBe(200);
+    const recorded = s.t.db.select().from(schema.expenses).all();
+    expect(recorded.map((e) => [e.vendor, e.amount])).toEqual([["PayPal", "3.20"]]);
+  });
+
   it("records a tip as Other Income and the rest against the invoice", async () => {
     const s = await setup();
     fakePayPal();

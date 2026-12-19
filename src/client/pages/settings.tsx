@@ -23,6 +23,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import { useToday } from "../lib/business";
 import {
   apiGet,
   useCreateResource,
@@ -813,6 +814,7 @@ function useNormalizedSettings() {
         "payment-options": {
           allowPartial: po.allowPartial === true,
           allowTips: po.allowTips === true,
+          feeExpensesFrom: s(po.feeExpensesFrom).slice(0, 10),
         },
         "time-tracking": {
           roundTo: TIME_ROUNDING_OPTIONS.some((o) => o.value === s(tt.roundTo))
@@ -949,6 +951,7 @@ export function SettingsPage() {
         const on = [
           settings["payment-options"].allowPartial ? "Partial payments" : "",
           settings["payment-options"].allowTips ? "Tips" : "",
+          settings["payment-options"].feeExpensesFrom ? "Fees as expenses" : "",
         ].filter(Boolean);
         return on.length ? on.join(" · ") : "Clients pay the full balance";
       }
@@ -1279,6 +1282,9 @@ export function SettingsDetailPage() {
     /** "" follows the business setting; "yes"/"no" is this tax's own Recoverable setting. */
     recoverable: "" as "" | "yes" | "no",
   };
+  const today = useToday();
+  // Kept apart from the date, so clearing the date to type another doesn't switch it off.
+  const [feeExpensesToggle, setFeeExpensesToggle] = useState<boolean | null>(null);
   const [taxForm, setTaxForm] = useState(emptyTaxForm);
   const [taxErrors, setTaxErrors] = useState<{ name?: string; rate?: string }>({});
   const taxAccountOptions = useAccountMappingOptions("liability", "Sales tax");
@@ -1331,8 +1337,11 @@ export function SettingsDetailPage() {
   const bool = (k: string) => Boolean(form[k]);
 
   const fieldError = (k: string) => (invalid?.field === k ? invalid.message : null);
+  const feeExpensesOn = feeExpensesToggle ?? Boolean(str("feeExpensesFrom"));
   const validate = (): { field: string; message: string } | null => {
     const at = (field: string, message: string) => ({ field, message });
+    if (section === "payment-options" && feeExpensesOn && !str("feeExpensesFrom"))
+      return at("feeExpensesFrom", "Choose the first payment date whose fee is recorded");
     const emailFields: Record<string, string[]> = {
       business: ["email"],
       emails: ["replyToEmail", "smtpFrom"],
@@ -1429,6 +1438,9 @@ export function SettingsDetailPage() {
       await qc.invalidateQueries({ queryKey: ["settings"] });
       await qc.invalidateQueries({ queryKey: ["business-profile"] });
       await qc.invalidateQueries({ queryKey: ["auth-session"] });
+      // Saving can add expenses for fees already paid: lists and reports are read again.
+      if (feeExpensesOn) void qc.invalidateQueries();
+      setFeeExpensesToggle(null);
       toast(`${meta?.title ?? "Settings"} saved`, "success");
       return true;
     } catch (e) {
@@ -2844,6 +2856,30 @@ export function SettingsDetailPage() {
               A tip isn't added to the invoice: it is recorded as Other Income in the Tips category,
               and the rest of the payment pays the invoice.
             </p>
+            <div style={{ marginTop: 24 }}>
+              {sectionHeading(
+                "Processing Fees",
+                "Stripe and PayPal take their fee before they pay you. Record it as an expense, so your profit and cash match what reaches your bank.",
+              )}
+              <ToggleRow
+                label="Add an expense for the processing fee of each online payment"
+                checked={feeExpensesOn}
+                onChange={(on) => {
+                  setFeeExpensesToggle(on);
+                  set("feeExpensesFrom")(on ? str("feeExpensesFrom") || today : "");
+                }}
+              />
+              {feeExpensesOn ? (
+                <div className="form-grid" style={{ marginTop: 12 }}>
+                  <Field
+                    label="For payments from"
+                    hint="Payments from this date on get their expense when you save. Leave out those whose fees you already entered, so they aren't counted twice."
+                  >
+                    <DatePicker value={str("feeExpensesFrom")} onChange={set("feeExpensesFrom")} />
+                  </Field>
+                </div>
+              ) : null}
+            </div>
           </div>
         );
 

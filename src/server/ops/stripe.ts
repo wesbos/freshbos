@@ -56,6 +56,7 @@ import {
   recordVirtualTerminalPayment,
   VIRTUAL_TERMINAL_KIND,
 } from "../payments/virtual-terminal";
+import { recordFeeExpenses } from "../payments/fee-expenses";
 import { stripeFeeFromCharge } from "../payments/stripe-fees";
 import { CARD_SETUP_KIND, markSetupIntentFailed, settleSetupIntent } from "../payments/card-setup";
 import { createTypedResource, inTransaction } from "../repositories/resources";
@@ -189,6 +190,7 @@ async function handleWebhook(
   if (type === "charge.updated") {
     // The charge's balance transaction (Stripe's fee) is ready: fill the fee of the payment it paid.
     const filled = await stripeFeeFromCharge(db, stripe, event.data?.object ?? {});
+    if (filled) recordFeeExpenses(db, services.recordEvent);
     return { ok: true as const, ...(filled ? { feesFilled: filled } : { ignored: true }) };
   }
   if (REFUND_EVENTS.has(type)) return refundEvent(ctx, stripe, type, event.data?.object ?? {});

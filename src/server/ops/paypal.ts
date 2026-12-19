@@ -44,6 +44,7 @@ import {
 import type { PayPalCapture, PayPalConfig, PayPalOrder } from "../paypal";
 import { createTypedResource, inTransaction } from "../repositories/resources";
 import { recordGatewayInvoicePayment, recordTip } from "../payments/unapplied-payment";
+import { recordFeeExpenses } from "../payments/fee-expenses";
 import { settlePriorCheckout } from "../payments/checkout-reconcile";
 import { expireStripeCheckoutSession } from "../stripe";
 import { recordStripeEventOnce } from "../services/auth-store";
@@ -380,7 +381,7 @@ async function captureForInvoice(
  */
 export function recordPayPalCapture(ctx: PayPalRecorder, capture: PayPalCapture): boolean {
   const { db, sqlite, services } = ctx;
-  return inTransaction(db, () => {
+  const recorded = inTransaction(db, () => {
     const inv = loadInvoice(ctx, capture.customId);
     // A capture for something else on the merchant's PayPal account.
     if (!inv) return false;
@@ -451,6 +452,9 @@ export function recordPayPalCapture(ctx: PayPalRecorder, capture: PayPalCapture)
     });
     return true;
   });
+  // PayPal sends its fee with the capture, so it is known now.
+  if (recorded) recordFeeExpenses(db, services.recordEvent);
+  return recorded;
 }
 
 // ---------------------------------------------------------------------------

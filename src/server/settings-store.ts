@@ -182,6 +182,8 @@ const DEFAULT_SETTINGS: Record<string, Section> = {
     allowBankTransfer: false,
     allowPartial: false,
     allowTips: false,
+    /** Processing fees of online payments from this date (YYYY-MM-DD) are recorded as expenses; "" is off. */
+    feeExpensesFrom: "",
   },
   "time-tracking": {
     format: "decimal",

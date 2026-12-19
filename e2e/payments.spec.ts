@@ -90,3 +90,23 @@ test("credit note applied to an invoice", async ({ page }) => {
     .poll(async () => (await invoiceRow(page, invoice.sourceId)).outstanding)
     .toBe("30.00");
 });
+
+test("processing fees as expenses: the date can be cleared and typed again", async ({ page }) => {
+  await page.goto("/settings/payment-options");
+  const toggle = page.getByRole("switch", { name: /processing fee of each online payment/ });
+  await toggle.click();
+  const from = page.getByRole("textbox", { name: "For payments from" });
+  await from.fill("");
+  await page.getByRole("button", { name: "Save", exact: false }).first().click();
+  await expect(page.getByText("Choose the first payment date").first()).toBeVisible();
+  await from.fill("01/01/2020");
+  await from.blur();
+  await page.getByRole("button", { name: "Save", exact: false }).first().click();
+  await expect(page.getByText(/Payment Options saved/).first()).toBeVisible();
+  await page.reload();
+  await expect(from).toHaveValue("01/01/2020");
+
+  await toggle.click();
+  await page.getByRole("button", { name: "Save", exact: false }).first().click();
+  await expect(from).toBeHidden();
+});

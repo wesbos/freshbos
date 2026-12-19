@@ -90,6 +90,7 @@ import type { PitrStorage, RestoreCarry } from "../backups/restore-points";
 import type { SerializedRequest, SerializedResponse } from "../auth/handler";
 import { executeOp } from "../ops/execute";
 import { getPayPalConfig, getStripeCheckoutConfig, getStripeConfig } from "../ops/public-shared";
+import { runFeeExpensesStep } from "../payments/fee-expenses";
 import { runStripeCurrenciesStep, stripeCurrenciesPendingAt } from "../payments/stripe-currencies";
 import { paypalReconcilePendingAt, runPayPalReconcileStep } from "../ops/paypal";
 import { prepareSetupCode } from "../ops/setup";
@@ -559,6 +560,8 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       db: this.db,
       stripe: getStripeCheckoutConfig(this.services),
     });
+    // Those fees as expenses, when the business wants them in its books. Never throws.
+    const feeExpensesAt = runFeeExpensesStep(this.db, this.services.recordEvent);
     // Live bank connections: the daily refresh. A connection that broke queues the owner's email.
     const bankAt = await runBankRefreshStep({
       db: this.db,
@@ -619,7 +622,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
         earliest(retriesAt, earliest(earliest(checkoutsAt, cardSetupsAt), paypalAt)),
       ),
     );
-    const nextWithFees = earliest(earliest(next, stripeFeesAt), alertsAt);
+    const nextWithFees = earliest(earliest(next, earliest(stripeFeesAt, feeExpensesAt)), alertsAt);
     if (nextWithFees !== null) await this.ctx.storage.setAlarm(nextWithFees);
   }
 

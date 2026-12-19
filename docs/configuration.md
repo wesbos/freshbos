@@ -147,6 +147,9 @@ already set is never changed. When your Stripe account settles in another
 currency than the payment's (a EUR payment on a USD account), no fee is filled,
 since Stripe's fee isn't in the payment's currency.
 
+Settings → Payment Options → Processing Fees records each Stripe or PayPal fee as
+an expense, from a date you choose. It is off until you switch it on.
+
 Owners and admins can refund a Stripe payment, in full or in part, from the
 invoice's payments or the Payments list (**Refund**). The payment's amount drops
 by what was refunded and the invoice goes back to Partially Paid, Sent or

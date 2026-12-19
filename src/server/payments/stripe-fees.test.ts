@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { onlinePaymentOrders } from "../../db/schema";
+import { expenses, onlinePaymentOrders } from "../../db/schema";
 import { getStripeCheckoutConfig } from "../ops/public-shared";
 import { writeSettingsSection } from "../settings-store";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
@@ -412,6 +412,18 @@ describe("Stripe processing fees (#447)", () => {
       data: { object: { id: "ch_x", payment_intent: "pi_other", balance_transaction: "txn_x" } },
     });
     expect(calls).toHaveLength(1);
+  });
+
+  it("adds the fee as an expense when the business records them", async () => {
+    const s = await setup();
+    writeSettingsSection(s.t.db, "payment-options", { feeExpensesFrom: "2000-01-01" });
+    s.addOrder({ sourceId: "stripe-cs_w", chargeId: "pi_w", amount: "20.00" });
+    fakeStripe({ pi_w: { id: "txn_w", currency: "usd", amount: 2000, fee: 88, net: 1912 } });
+    const object = { id: "ch_w", payment_intent: "pi_w", balance_transaction: "txn_w" };
+    for (const id of ["evt_1", "evt_2"])
+      expect((await s.webhook({ id, type: "charge.updated", data: { object } })).status).toBe(200);
+    const recorded = s.t.db.select().from(expenses).all();
+    expect(recorded.map((e) => [e.vendor, e.amount])).toEqual([["Stripe", "0.88"]]);
   });
 
   it("applyStripeBalanceTransaction keeps a fee set while it was being read", async () => {

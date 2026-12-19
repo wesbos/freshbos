@@ -3,6 +3,7 @@
  * Secrets never leave the server: they come back as "" plus a `<field>Set` flag (redactSettings).
  */
 import { syncPeriodCloses } from "../repositories/period-closes";
+import { runFeeExpensesStep } from "../payments/fee-expenses";
 import { diffValues } from "../../shared/audit-changes";
 import { normalizeClientAccess, restrictsClients } from "../../shared/client-access";
 import { z } from "zod";
@@ -258,6 +259,12 @@ export const updateSection = defineOp({
           );
         }
       }
+      if (section === "payment-options" && body.feeExpensesFrom !== undefined) {
+        const from = String(body.feeExpensesFrom ?? "").trim();
+        if (from && !isCalendarDate(from))
+          throw new OpError(400, "For payments from must be a date (YYYY-MM-DD), or empty for off");
+        body = { ...body, feeExpensesFrom: from };
+      }
       if (section === "accounting" && body.financialLockDate !== undefined) {
         const lock = String(body.financialLockDate ?? "").trim();
         if (lock && !isCalendarDate(lock))
@@ -370,6 +377,12 @@ export const updateSection = defineOp({
     );
     // A replaced or removed logo: its downscaled document copy goes too (#587).
     if (section === "business") await dropReplacedLogoCopy(ctx, beforeAll.business, data);
+    // Switched on from an earlier date, or the books unlocked: the fees already known are recorded
+    // now, a long history in the alarm.
+    if (section === "payment-options" || section === "accounting") {
+      const nextAt = runFeeExpensesStep(ctx.db, ctx.services.recordEvent);
+      if (nextAt !== null) await ctx.services.scheduleAlarm?.(nextAt);
+    }
     // A new lock date records the settings the newly locked dates post with (#170).
     if (section === "accounting") syncPeriodCloses(ctx.db);
     // A new Stripe key (or Stripe just set up): read the account's currencies now, in the alarm (#461).
