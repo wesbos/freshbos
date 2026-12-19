@@ -2286,8 +2286,12 @@ async function fetchAndImportSimpleFinAccounts(
     // Nor its type: a savings account says so in its name; anything else is treated as checking.
     const accountType = /\bsavings?\b/i.test(acctName) ? "savings" : "checking";
 
-    // No credentials in raw_json: it is returned by the API.
+    // No credentials in raw_json: it is returned by the API. The opening balance set on the
+    // Accounting page is kept.
+    const before = isRecord(current?.rawJson) ? current.rawJson : {};
     const connRaw = {
+      openingBalance: before.openingBalance,
+      openingBalanceDate: before.openingBalanceDate,
       source_id: connId,
       provider: "simplefin",
       simplefinAccountId: acct.id,

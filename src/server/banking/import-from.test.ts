@@ -93,8 +93,16 @@ describe("start importing from (#286)", () => {
     expect(all("SELECT source_id FROM bank_transactions")).toEqual([
       { source_id: "sfin-ACT-1-new" },
     ]);
-    // A later sync keeps the start date.
+    // A later sync keeps the start date, and the opening balance set on the Accounting page.
+    sqlite.exec(
+      `UPDATE bank_connections SET raw_json = json_set(raw_json, '$.openingBalance', '250.00', '$.openingBalanceDate', '2026-11-01')`,
+    );
     await syncBankConnection(db, "simplefin-ACT-1");
+    expect(
+      all(
+        "SELECT json_extract(raw_json, '$.openingBalance') AS b, json_extract(raw_json, '$.openingBalanceDate') AS d FROM bank_connections",
+      ),
+    ).toEqual([{ b: "250.00", d: "2026-11-01" }]);
     expect(all("SELECT json_extract(raw_json, '$.importFrom') AS d FROM bank_connections")).toEqual(
       [{ d: "2026-11-01" }],
     );
