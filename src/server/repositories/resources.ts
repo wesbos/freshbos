@@ -180,7 +180,11 @@ import {
 import { monthlyProfitLoss, summarizeUnbilledTime } from "./reports";
 import { expenseCost, loadRecoverableExpenseTaxMinor } from "./income";
 import { transactionMatch } from "../services/reconciliation-service";
-import { isUncategorizedName, UNCATEGORIZED_LABEL } from "../../shared/uncategorized";
+import {
+  canonicalUncategorized,
+  isUncategorizedName,
+  UNCATEGORIZED_LABEL,
+} from "../../shared/uncategorized";
 import { entryHours, isFlatRateProject, normalizeBillingMethod } from "../../shared/time-rates";
 import { startEndToEntry, timeInvoiceFormat } from "../../shared/time-entry-times";
 import { timeInvoiceLines } from "../../shared/time-invoice-lines";
@@ -6412,6 +6416,25 @@ function checkedCategoryName(
     .all()
     .find((r) => r.sourceId !== selfSourceId);
   if (clash) throw httpError(409, `A category named "${name}" already exists`);
+  // One Uncategorized Expenses category (#430, #687): "Uncategorised", "uncategorized expense"…
+  // would be a second one that pickers fold away and reports merge into the first.
+  if (isUncategorizedName(name)) {
+    const other = db
+      .select({
+        sourceId: expenseCategories.sourceId,
+        category: expenseCategories.category,
+        visibilityState: expenseCategories.visibilityState,
+      })
+      .from(expenseCategories)
+      .all()
+      .filter((r) => r.sourceId !== selfSourceId);
+    const existing = canonicalUncategorized(other);
+    if (existing)
+      throw httpError(
+        409,
+        `"${existing.category}" already exists: choose it instead of adding another Uncategorized category`,
+      );
+  }
   return name;
 }
 
