@@ -5,6 +5,7 @@ import {
   IncompleteBackupError,
   parseBackupSql,
   restoreBackup,
+  sortTablesForRestore,
 } from "../scripts/lib/backup-file";
 import type { ParsedBackup, Row } from "../scripts/lib/backup-file";
 import { appTables, exportTablePage, listExportTables, MAX_SQL_STATEMENT_BYTES } from "./ops/admin";
@@ -101,6 +102,15 @@ function syntheticPdf(size: number): Uint8Array {
 }
 
 describe("backup export and restore", () => {
+  it("loads a bank transaction's match before the records it is made of", () => {
+    const tables = ["bank_transaction_match_records", "bank_transaction_matches", "clients"];
+    expect(sortTablesForRestore(tables.map((name) => ({ name }))).map((t) => t.name)).toEqual([
+      "bank_transaction_matches",
+      "bank_transaction_match_records",
+      "clients",
+    ]);
+  });
+
   it("exports every table through the admin endpoints and restores it into a fresh database", async () => {
     const source = app();
     await setUp(source);

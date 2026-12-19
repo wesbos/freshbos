@@ -31,10 +31,11 @@ export type BackupTable = { name: string; columns: string[]; rows: Row[] };
 export type ParsedBackup = { tables: BackupTable[]; rowCount: number };
 
 /**
- * Restore order for the tables other tables reference: source_exports before source_records, and
- * Better Auth's auth_user before auth_account and auth_two_factor.
+ * Restore order for the tables other tables reference: source_exports before source_records,
+ * Better Auth's auth_user before auth_account and auth_two_factor, and bank_transaction_matches
+ * before bank_transaction_match_records.
  */
-const FIRST_TABLES = ["source_exports", "auth_user"];
+const FIRST_TABLES = ["source_exports", "auth_user", "bank_transaction_matches"];
 
 export function sortTablesForRestore<T extends { name: string }>(tables: T[]): T[] {
   return [...tables].sort((a, b) => {

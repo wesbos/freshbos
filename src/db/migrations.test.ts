@@ -176,6 +176,8 @@ describe("migrateDatabase", () => {
       "SELECT * FROM recurring_runs WHERE invoice_source_id = ?",
       "SELECT * FROM bank_transactions WHERE bank_connection_source_id = ?",
       "SELECT * FROM bank_transactions WHERE matched_expense_source_id = ?",
+      "SELECT * FROM bank_transaction_match_records WHERE bank_transaction_source_id = ?",
+      "SELECT * FROM bank_transaction_match_records WHERE match_type = ? AND match_source_id = ?",
       "SELECT * FROM sent_emails WHERE entity_type = ? AND entity_source_id = ?",
       "SELECT * FROM app_events WHERE received_at >= ?",
     ];

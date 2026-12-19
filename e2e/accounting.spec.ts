@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { api, create, createClient, createInvoice, expect, test, uniq } from "./helpers";
+import { api, create, createClient, createInvoice, expect, test, today, uniq } from "./helpers";
 
 /**
  * Reports are business-wide, so these post in their own past year, where no other spec writes, and
@@ -118,4 +118,47 @@ test("the lock date blocks a backdated edit", async ({ page }) => {
   // A record after the lock date can still be added.
   await create(page, "expenses", { vendor, amount: 40, date: `${LOCK_YEAR}-07-01` });
   await clearLock(page);
+});
+
+test("a payout is matched to its payments less the fee", async ({ page }) => {
+  const bank = await create(page, "bankConnections", {
+    institutionName: "Example Bank",
+    accountName: uniq("Payout Checking"),
+  });
+  const payer = uniq("Example Buyer");
+  for (const amount of ["150.00", "100.00"])
+    await create(page, "otherIncome", { source: payer, category: "Other", date: today(), amount });
+  await create(page, "expenses", { vendor: payer, date: today(), amount: "10.00" });
+  await create(page, "bankTransactions", {
+    bankConnectionSourceId: bank.sourceId,
+    date: today(),
+    amount: -240,
+    merchant: "Example Payout",
+  });
+  const { reconciliation } = await api(page, "POST", "/api/banking/reconciliations", {
+    bankConnectionSourceId: bank.sourceId,
+    statementStartDate: today(-1),
+    statementEndDate: today(),
+    openingBalance: "0",
+    endingBalance: "240.00",
+  });
+
+  await page.goto(`/banking/reconcile/${reconciliation.sourceId}`);
+  await page
+    .getByRole("row", { name: /Example Payout/ })
+    .getByRole("button", { name: /Match/ })
+    .click();
+  await page.getByRole("button", { name: "Match several records…" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("searchbox", { name: "Search records" }).fill(payer);
+  const boxes = dialog.getByRole("checkbox");
+  await expect(boxes).toHaveCount(3);
+  const match = dialog.getByRole("button", { name: "Match", exact: true });
+  await boxes.nth(0).check();
+  await boxes.nth(1).check();
+  await expect(match).toBeDisabled();
+  await boxes.nth(2).check();
+  await expect(dialog).toContainText("3 chosen: $240.00 of $240.00");
+  await match.click();
+  await expect(page.getByRole("row", { name: /Example Payout/ })).toContainText("3 records");
 });

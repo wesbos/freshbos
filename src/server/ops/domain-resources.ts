@@ -69,6 +69,7 @@ import {
   runRetainersStep,
 } from "../recurring/retainers";
 import { recordLockedSkips } from "../recurring/locked-skips";
+import { transactionsMatchedTo } from "../repositories/bank-match-records";
 import type { LockedSkip } from "../recurring/locked-skips";
 import { getBusinessProfile } from "../settings-store";
 import { loadDocumentAttachments } from "./document-attachments";
@@ -412,6 +413,7 @@ function createBankTransaction(
   const matchedExpenseSourceId = stringOrNull(
     body.matchedExpenseSourceId ?? body.matched_expense_source_id,
   );
+  if (matchedExpenseSourceId) assertExpenseUnmatched(ctx.db, matchedExpenseSourceId, sourceId);
   ctx.db
     .insert(bankTransactions)
     .values({
@@ -654,6 +656,12 @@ export const update = defineOp({
   },
 });
 
+/** An expense accounts for one bank transaction. */
+function assertExpenseUnmatched(db: DatabaseClient, expenseSourceId: string, txSourceId: string) {
+  if (transactionsMatchedTo(db, "expense", expenseSourceId).some((id) => id !== txSourceId))
+    throw new OpError(409, "That expense is already matched to another bank transaction");
+}
+
 async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResourceInput>) {
   const { db } = ctx;
   const resource = writableResource(input.resource);
@@ -734,6 +742,8 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
     if (!newExpenseMatch && bankTransactionPosts(db, sourceId))
       assertDateUnlocked(db, stringOrNull(body.date), "bank transaction");
     // An expense match replaces any other match (payment, transfer, ...).
+    if (newExpenseMatch && newExpenseMatch !== existingRecord.matchedExpenseSourceId)
+      assertExpenseUnmatched(db, newExpenseMatch, sourceId);
     if (newExpenseMatch)
       db.delete(bankTransactionMatches)
         .where(eq(bankTransactionMatches.bankTransactionSourceId, sourceId))

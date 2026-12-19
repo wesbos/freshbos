@@ -4,6 +4,7 @@ import { lineTimeEntryIds } from "../../shared/line-time-entries";
 import type { DatabaseClient } from "../../db/client";
 import { allocateBillCash, billsOutstandingAsOf } from "./bill-tax";
 import { transactionMatch } from "../services/reconciliation-service";
+import { MULTIPLE_MATCH } from "./bank-match-records";
 import { isUncategorizedName, UNCATEGORIZED_LABEL } from "../../shared/uncategorized";
 import {
   appEvents,
@@ -5371,7 +5372,10 @@ function buildReport(
       // transfer, owner's equity or loan (bank_transaction_matches).
       const otherMatches = new Map(
         db
-          .select()
+          .select({
+            bankTransactionSourceId: bankTransactionMatches.bankTransactionSourceId,
+            matchType: bankTransactionMatches.matchType,
+          })
           .from(bankTransactionMatches)
           .all()
           .map((m) => [m.bankTransactionSourceId, m.matchType]),
@@ -5401,6 +5405,7 @@ function buildReport(
         // Bill #RENT-01)", "Matched (payment: Acme Inc., Invoice #12)", "Matched (transfer)".
         const kind = (otherMatches.get(t.sourceId) ?? "").replaceAll("_", " ");
         const label = transactionMatch(db, t, baseCurrency)?.label ?? "";
+        if (otherMatches.get(t.sourceId) === MULTIPLE_MATCH) return `Matched (${label})`;
         // A transfer recorded with both sides names the other account: "Transfer to Savings".
         if (/^Transfer (to|from) /.test(label))
           return `Matched (${label.toLowerCase().slice(0, 1)}${label.slice(1)})`;

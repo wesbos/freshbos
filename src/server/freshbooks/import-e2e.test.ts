@@ -508,6 +508,37 @@ describe("FreshBooks import end to end", () => {
     expectReconciled(app, "USD");
   });
 
+  it("leaves an expense with the bank transaction it was matched to here with others", async () => {
+    const { app, run } = await setup({ perPage: 50 });
+    expect((await run()).status).toBe("completed");
+    const bankLine = () =>
+      app.sqlite
+        .prepare(
+          "SELECT status, matched_expense_source_id AS expense FROM bank_transactions WHERE source_id = '88001'",
+        )
+        .get();
+    expect(bankLine()).toEqual({ status: "imported", expense: "91008" });
+
+    // 91008 is now one of several records of another transaction, and 88001 another expense's.
+    app.sqlite.exec("UPDATE bank_transactions SET matched_expense_source_id = '91007'");
+    app.sqlite.exec(
+      "INSERT INTO bank_transactions (source_id, amount, raw_json) VALUES ('tx-1', '100.00', '{}')",
+    );
+    app.sqlite.exec(
+      "INSERT INTO bank_transaction_matches (bank_transaction_source_id, match_type, created_at) VALUES ('tx-1', 'multiple', '2025-06-01')",
+    );
+    app.sqlite.exec(
+      "INSERT INTO bank_transaction_match_records (match_type, match_source_id, bank_transaction_source_id) VALUES ('expense', '91008', 'tx-1')",
+    );
+    expect((await run("refresh")).status).toBe("completed");
+    expect(bankLine()).toEqual({ status: "imported", expense: "91007" });
+
+    // A transaction imported for the first time isn't matched to it either.
+    app.sqlite.exec("DELETE FROM bank_transactions WHERE source_id = '88001'");
+    expect((await run("refresh")).status).toBe("completed");
+    expect(bankLine()).toEqual({ status: "unmatched", expense: null });
+  });
+
   it("marks records deleted in FreshBooks as deleted on a re-run, unless locked or used here", async () => {
     const { app, fb, run } = await setup({ perPage: 50 });
     const first = await run();
@@ -546,6 +577,13 @@ describe("FreshBooks import end to end", () => {
     fb.deleteRecord("invoices", 73013); // open period, unpaid
     fb.deleteRecord("payments", 81006); // 2025-03-20: in the closed period
     fb.deleteRecord("invoices", 73012); // has the payment recorded in Freshbos
+    fb.deleteRecord("otherIncomes", 1501); // one of several records of a bank transaction
+    app.sqlite.exec(
+      "INSERT INTO bank_transaction_matches (bank_transaction_source_id, match_type, created_at) VALUES ('tx-1', 'multiple', '2025-06-01')",
+    );
+    app.sqlite.exec(
+      "INSERT INTO bank_transaction_match_records (match_type, match_source_id, bank_transaction_source_id) VALUES ('other_income', '1501', 'tx-1')",
+    );
 
     // A merge re-run (keep existing records) still picks up the deletions.
     const rerun = await run("merge");
@@ -559,6 +597,7 @@ describe("FreshBooks import end to end", () => {
       expect.objectContaining({ reason: "locked", ids: ["81006"] }),
     ]);
     expect(res("invoices").inUse).toBe(1);
+    expect(res("otherIncomes").inUse).toBe(1);
     expect(res("invoices").notImported).toEqual([
       expect.objectContaining({ reason: "in_use", ids: ["73012"] }),
     ]);

@@ -27,6 +27,7 @@ import {
   financialLockDate,
   isDateLocked,
 } from "./lock-date";
+import { transactionsMatchedTo, unmatchFromOthers } from "./bank-match-records";
 import {
   assertRecordDeletable,
   assertRecordUpdatable,
@@ -132,18 +133,7 @@ export function taxPaymentAmount(p: Pick<TaxPaymentRow, "amountMinor" | "currenc
 }
 
 function describe(db: DatabaseClient, row: TaxPaymentRow): TaxPayment {
-  const matched = Boolean(
-    db
-      .select({ id: bankTransactionMatches.bankTransactionSourceId })
-      .from(bankTransactionMatches)
-      .where(
-        and(
-          eq(bankTransactionMatches.matchType, "tax_payment"),
-          eq(bankTransactionMatches.matchSourceId, row.sourceId),
-        ),
-      )
-      .get(),
-  );
+  const matched = transactionsMatchedTo(db, "tax_payment", row.sourceId).length > 0;
   return {
     sourceId: row.sourceId,
     taxName: row.taxName,
@@ -294,23 +284,14 @@ export function deleteTaxPayment(db: DatabaseClient, sourceId: string): { delete
     loadRow(db, sourceId);
     assertTransactionUnlocked(db, "taxPayments", sourceId);
     assertRecordDeletable(db, "taxPayments", sourceId);
-    const matches = db
-      .select({ id: bankTransactionMatches.bankTransactionSourceId })
-      .from(bankTransactionMatches)
-      .where(
-        and(
-          eq(bankTransactionMatches.matchType, "tax_payment"),
-          eq(bankTransactionMatches.matchSourceId, sourceId),
-        ),
-      )
-      .all();
-    for (const m of matches) {
+    unmatchFromOthers(db, "tax_payment", sourceId);
+    for (const id of transactionsMatchedTo(db, "tax_payment", sourceId)) {
       db.delete(bankTransactionMatches)
-        .where(eq(bankTransactionMatches.bankTransactionSourceId, m.id))
+        .where(eq(bankTransactionMatches.bankTransactionSourceId, id))
         .run();
       db.update(bankTransactions)
         .set({ status: "unmatched" })
-        .where(eq(bankTransactions.sourceId, m.id))
+        .where(eq(bankTransactions.sourceId, id))
         .run();
     }
     db.delete(taxPayments).where(eq(taxPayments.sourceId, sourceId)).run();

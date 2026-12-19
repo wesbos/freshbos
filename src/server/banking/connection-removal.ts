@@ -18,6 +18,7 @@ import { eq } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import { bankConnections, bankTransactions, expenses } from "../../db/schema";
 import { parseMinor } from "../../shared/money";
+import { unmatchFromOthers } from "../repositories/bank-match-records";
 import { isDateLocked } from "../repositories/lock-date";
 import {
   forgetBankTransaction,
@@ -199,6 +200,7 @@ export async function removeBankConnection(
     prepareBankConnectionDelete(db, sourceId);
     const now = new Date().toISOString();
     for (const id of deleteExpenses) {
+      unmatchFromOthers(db, "expense", id);
       const exp = db.select().from(expenses).where(eq(expenses.sourceId, id)).get();
       const raw = isRecord(exp?.rawJson) ? exp.rawJson : {};
       db.update(expenses)
@@ -215,6 +217,11 @@ export async function removeBankConnection(
       db.update(expenses).set({ transactionSourceId: null }).where(eq(expenses.sourceId, id)).run();
     }
     for (const tx of txs) {
+      // An expense made from it can now be one of several records it is matched to.
+      db.update(expenses)
+        .set({ transactionSourceId: null })
+        .where(eq(expenses.transactionSourceId, tx.sourceId))
+        .run();
       forgetBankTransaction(db, tx.sourceId);
       db.delete(bankTransactions).where(eq(bankTransactions.sourceId, tx.sourceId)).run();
     }

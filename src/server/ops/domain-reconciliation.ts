@@ -13,7 +13,9 @@ import {
   getReconciliation,
   listReconciliations,
   MATCH_TYPES,
+  RECORD_MATCH_TYPES,
   matchBankTransaction,
+  matchBankTransactionToSeveral,
   setCleared,
   startReconciliation,
   suggestExpenseForTransaction,
@@ -129,10 +131,14 @@ export const TransactionIdInput = z.object({ transactionId: PathId });
 
 export const matchCandidates = defineOp({
   access: "session",
-  input: TransactionIdInput,
-  run: (ctx, { transactionId }) =>
+  input: TransactionIdInput.extend({
+    several: z.boolean().optional(),
+    search: z.string().max(200).optional(),
+  }),
+  run: (ctx, { transactionId, several, search }) =>
     asClientError(() => {
-      const result = findMatchCandidates(ctx.db, transactionId);
+      const result = findMatchCandidates(ctx.db, transactionId, { several, search });
+      if (several) return result;
       // The other side of a transfer in another of your accounts comes first (#339); matching one
       // posts to …/transfer, which records both sides.
       return {
@@ -158,6 +164,30 @@ export const match = defineOp({
       transactionId,
       type: body.type,
       sourceId: body.sourceId ?? null,
+    });
+    return result;
+  },
+});
+
+export const MatchSeveralBody = z.object({
+  records: z
+    .array(z.object({ type: z.enum(RECORD_MATCH_TYPES), sourceId: z.string().min(1).max(300) }))
+    .min(2, "Choose at least two records to match")
+    .max(500),
+});
+
+/** Matches a transaction to several records that add up to it (a payout less its fees). */
+export const matchSeveral = defineOp({
+  access: "session",
+  input: TransactionIdInput.extend({ body: MatchSeveralBody }),
+  run: async (ctx, { transactionId, body }) => {
+    const result = await asClientError(() =>
+      matchBankTransactionToSeveral(ctx.db, transactionId, body.records),
+    );
+    ctx.services.recordEvent("banking.transaction.match", "reconciliation", {
+      transactionId,
+      type: "multiple",
+      records: body.records,
     });
     return result;
   },

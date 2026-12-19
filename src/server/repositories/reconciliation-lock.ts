@@ -15,6 +15,7 @@ import {
   bankTransactions,
 } from "../../db/schema";
 import { parseMinor } from "../../shared/money";
+import { transactionsMatchedTo } from "./bank-match-records";
 
 export const RECONCILED_LOCK_MESSAGE =
   "This transaction is part of a completed bank reconciliation. Undo that reconciliation first.";
@@ -66,27 +67,8 @@ const MATCH_TYPE_BY_RESOURCE: Record<string, string> = {
 
 /** The bank transactions a record is matched to. */
 function matchedTransactionIds(db: DatabaseClient, resource: string, sourceId: string): string[] {
-  if (resource === "expenses") {
-    return db
-      .select({ id: bankTransactions.sourceId })
-      .from(bankTransactions)
-      .where(eq(bankTransactions.matchedExpenseSourceId, sourceId))
-      .all()
-      .map((r) => r.id);
-  }
-  const type = MATCH_TYPE_BY_RESOURCE[resource];
-  if (!type) return [];
-  return db
-    .select({ id: bankTransactionMatches.bankTransactionSourceId })
-    .from(bankTransactionMatches)
-    .where(
-      and(
-        eq(bankTransactionMatches.matchType, type),
-        eq(bankTransactionMatches.matchSourceId, sourceId),
-      ),
-    )
-    .all()
-    .map((r) => r.id);
+  const type = resource === "expenses" ? "expense" : MATCH_TYPE_BY_RESOURCE[resource];
+  return type ? transactionsMatchedTo(db, type, sourceId) : [];
 }
 
 /** True when the record is matched to a bank transaction in a completed reconciliation. */

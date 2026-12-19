@@ -15,6 +15,10 @@ import {
 } from "../db/merge-uncategorized";
 import { isUncategorizedName } from "../shared/uncategorized";
 
+/** A transaction the owner matched to something else since an earlier import stays matched to it. */
+const MATCHED_HERE = `EXISTS (SELECT 1 FROM bank_transaction_matches m
+            WHERE m.bank_transaction_source_id = bank_transactions.source_id)`;
+
 export function importExpense(ctx: ImportContext, raw: JsonRecord) {
   const expenseSourceId = sourceId(raw);
   const amount = money(raw.amount);
@@ -139,6 +143,14 @@ export function importExpense(ctx: ImportContext, raw: JsonRecord) {
       stringOrNull(raw.account_name),
       amount.code ?? ctx.identity.baseCurrency,
     );
+    // An expense that is now one of several records of another transaction stays with that one.
+    const matchedWithOthers = Boolean(
+      ctx.sqlite
+        .prepare(
+          "SELECT 1 FROM bank_transaction_match_records WHERE match_type = 'expense' AND match_source_id = ?",
+        )
+        .get(expenseSourceId),
+    );
     ctx.sqlite
       .prepare(
         `INSERT INTO bank_transactions (
@@ -155,9 +167,13 @@ export function importExpense(ctx: ImportContext, raw: JsonRecord) {
           merchant = excluded.merchant,
           amount = excluded.amount,
           currency_code = excluded.currency_code,
-          status = excluded.status,
-          matched_expense_source_id = excluded.matched_expense_source_id,
-          raw_json = excluded.raw_json`,
+          status = CASE WHEN @matchedWithOthers OR ${MATCHED_HERE}
+            THEN status ELSE excluded.status END,
+          matched_expense_source_id = CASE WHEN @matchedWithOthers OR ${MATCHED_HERE}
+            THEN matched_expense_source_id ELSE excluded.matched_expense_source_id END,
+          raw_json = json_patch(excluded.raw_json, json_object('deletedMatch', COALESCE(
+            json_extract(bank_transactions.raw_json, '$.deletedMatch'),
+            json_extract(excluded.raw_json, '$.deletedMatch'))))`,
       )
       .run({
         sourceId: bankTxSourceId,
@@ -167,8 +183,9 @@ export function importExpense(ctx: ImportContext, raw: JsonRecord) {
         merchant: stringOrNull(raw.vendor),
         amount: amount.amount ?? "0.00",
         currencyCode: amount.code ?? ctx.identity.baseCurrency,
-        status: "imported",
-        matchedExpenseSourceId: expenseSourceId,
+        status: matchedWithOthers ? "unmatched" : "imported",
+        matchedExpenseSourceId: matchedWithOthers ? null : expenseSourceId,
+        matchedWithOthers: matchedWithOthers ? 1 : 0,
         rawJson: JSON.stringify({
           expenseSourceId,
           transactionid: raw.transactionid,
@@ -178,6 +195,8 @@ export function importExpense(ctx: ImportContext, raw: JsonRecord) {
           amount: raw.amount,
           date: raw.date,
           category_source_id: refOrNull(raw.categoryid),
+          // So a sync doesn't book a second expense for it.
+          ...(matchedWithOthers ? { deletedMatch: { matchType: "multiple" } } : {}),
         }),
       });
   }

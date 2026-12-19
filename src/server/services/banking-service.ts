@@ -40,6 +40,7 @@ import {
 } from "../repositories/reconciliation-lock";
 import { assertDateUnlocked, financialLockDate, isDateLocked } from "../repositories/lock-date";
 import { createTypedResource } from "../repositories/resources";
+import { multipleMatchIds } from "../repositories/bank-match-records";
 import { lookalikeManualExpense } from "../repositories/expense-duplicates";
 import { readSettings } from "../settings-store";
 import { parseCsvStatement } from "./bank-statement-csv";
@@ -563,6 +564,14 @@ export function autoExpenseSkipReason(input: {
   return TRANSFER_TEXT.test(text) ? "transfer" : null;
 }
 
+/**
+ * Its expense, or the record it was matched to, was deleted: no expense is booked for it behind the
+ * user's back. "Create expense" still can, and restoring the record matches it again.
+ */
+function recordWasDeleted(rawJson: unknown): boolean {
+  return isRecord(rawJson) && Boolean(rawJson.deletedExpenseSourceId ?? rawJson.deletedMatch);
+}
+
 /** The reason stored on a bank transaction that was held back from becoming an expense. */
 export function reviewReasonOf(rawJson: unknown): string | null {
   const raw = isRecord(rawJson) ? rawJson : {};
@@ -907,6 +916,7 @@ export function runExpenseCategorizer(
       !matchedExpId &&
       Number(tx.amount) > 0 &&
       !reviewReasonOf(tx.rawJson) &&
+      !recordWasDeleted(tx.rawJson) &&
       canAutoCreateExpense(db, tx.date)
     ) {
       // An expense entered by hand for the same spending: held with a Match suggestion (#301).
@@ -922,6 +932,7 @@ export function runExpenseCategorizer(
       !matchedExpId &&
       Number(tx.amount) > 0 &&
       !reviewReasonOf(tx.rawJson) &&
+      !recordWasDeleted(tx.rawJson) &&
       canAutoCreateExpense(db, tx.date)
     ) {
       matchedExpId = createExpenseFromBankTx(db, {
@@ -1262,8 +1273,10 @@ export function parseStatementRaw(
     const sig = statementSignature(tx.date, tx.amount, tx.merchant || tx.description);
     existingBySig.set(sig, entry);
   }
+  // One of several records of another transaction: it is accounted for already.
+  const matchedWithOthers = new Set(multipleMatchIds(db, "expense"));
   for (const exp of existingExpenses) {
-    if (exp.visibilityState === 1) continue;
+    if (exp.visibilityState === 1 || matchedWithOthers.has(exp.sourceId)) continue;
     if (exp.transactionSourceId) {
       const tx = txById.get(exp.transactionSourceId);
       // An expense made from another account's transaction is never a match for this account.
@@ -2006,11 +2019,9 @@ export async function syncBankConnection(db: DatabaseClient, connectionSourceId:
       matchedExpenses++;
       continue;
     }
-    // An expense the user deleted isn't booked again behind their back: "Create expense" still can.
-    const expenseWasDeleted = isRecord(tx.rawJson) && Boolean(tx.rawJson.deletedExpenseSourceId);
     if (
       Number(tx.amount) > 0 &&
-      !expenseWasDeleted &&
+      !recordWasDeleted(tx.rawJson) &&
       !reviewReasonOf(tx.rawJson) &&
       canAutoCreateExpense(db, tx.date)
     ) {

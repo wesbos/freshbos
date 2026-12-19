@@ -1874,6 +1874,24 @@ export const MIGRATIONS: Migration[] = [
       ).run(now, now);
     },
   },
+  {
+    id: 54,
+    name: "bank_transaction_match_records",
+    // The records of a bank transaction matched to several (also in ./schema.ts). Safe to re-run.
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS bank_transaction_match_records (
+          match_type TEXT NOT NULL,
+          match_source_id TEXT NOT NULL,
+          bank_transaction_source_id TEXT NOT NULL
+            REFERENCES bank_transaction_matches(bank_transaction_source_id) ON DELETE CASCADE,
+          PRIMARY KEY (match_type, match_source_id)
+        );
+        CREATE INDEX IF NOT EXISTS bank_transaction_match_records_transaction_idx
+          ON bank_transaction_match_records (bank_transaction_source_id);
+      `);
+    },
+  },
 ];
 
 /** Migration 51's indexes (also in ./schema.ts). */

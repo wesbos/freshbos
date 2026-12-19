@@ -16,7 +16,7 @@
  * payment). All arithmetic is in integer minor units.
  */
 import { isRealIsoDay } from "../../shared/iso-date";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, gte, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import {
   bankConnections,
@@ -39,6 +39,14 @@ import { billPaymentLabel, clientDisplayName } from "../repositories/record-labe
 import { currencyDecimals, formatMinor, parseMinor, parseScaled } from "../../shared/money";
 import { createTypedResource, inTransaction, updateTypedResource } from "../repositories/resources";
 import { getBusinessProfile } from "../settings-store";
+import {
+  matchedRecords,
+  MULTIPLE_MATCH,
+  multipleMatchIds,
+  removeMultipleMatch,
+  saveMultipleMatch,
+  transactionsMatchedTo,
+} from "../repositories/bank-match-records";
 import {
   assertBankTransactionUnlocked,
   isBankTransactionReconciled,
@@ -75,9 +83,17 @@ export const RECORD_MATCH_TYPES = [
 export const MARK_MATCH_TYPES = ["transfer", "owner_equity", "loan", "expense_refund"] as const;
 export const MATCH_TYPES = [...RECORD_MATCH_TYPES, ...MARK_MATCH_TYPES] as const;
 export type MatchType = (typeof MATCH_TYPES)[number];
-type RecordMatchType = (typeof RECORD_MATCH_TYPES)[number];
+export type RecordMatchType = (typeof RECORD_MATCH_TYPES)[number];
 
-export type TransactionMatch = { type: MatchType; sourceId: string | null; label: string };
+/** One of the records a transaction is matched to, when it is matched to several. */
+export type MatchedRecordInfo = { type: RecordMatchType; sourceId: string; label: string };
+export type TransactionMatch = {
+  type: MatchType | typeof MULTIPLE_MATCH;
+  sourceId: string | null;
+  label: string;
+  /** Matched to several records (a payout less its fees, one deposit of several cheques). */
+  records?: MatchedRecordInfo[];
+};
 
 export type ReconciliationActor = { userSourceId: string; name: string };
 
@@ -177,9 +193,9 @@ function requireDate(value: unknown, field: string): string {
   return text;
 }
 
-function nextDay(date: string): string {
+function addDays(date: string, days: number): string {
   const d = new Date(`${date}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
+  d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
 
@@ -261,7 +277,17 @@ function loadRecord(
 ): RecordInfo | null {
   const cur = (c: string | null | undefined) => (c || baseCurrency).toUpperCase();
   if (type === "expense") {
-    const e = db.select().from(expenses).where(eq(expenses.sourceId, sourceId)).get();
+    const e = db
+      .select({
+        vendor: expenses.vendor,
+        amount: expenses.amount,
+        currencyCode: expenses.currencyCode,
+        date: expenses.date,
+        visibilityState: expenses.visibilityState,
+      })
+      .from(expenses)
+      .where(eq(expenses.sourceId, sourceId))
+      .get();
     if (!e || e.visibilityState === 1) return null;
     return {
       sourceId,
@@ -272,7 +298,19 @@ function loadRecord(
     };
   }
   if (type === "payment") {
-    const p = db.select().from(payments).where(eq(payments.sourceId, sourceId)).get();
+    const p = db
+      .select({
+        amount: payments.amount,
+        currencyCode: payments.currencyCode,
+        date: payments.date,
+        visibilityState: payments.visibilityState,
+        fromCredit: payments.fromCredit,
+        invoiceSourceId: payments.invoiceSourceId,
+        clientSourceId: payments.clientSourceId,
+      })
+      .from(payments)
+      .where(eq(payments.sourceId, sourceId))
+      .get();
     if (!p || p.visibilityState === 1 || p.fromCredit) return null;
     const inv = p.invoiceSourceId
       ? db
@@ -396,6 +434,19 @@ export function transactionMatch(
     .where(eq(bankTransactionMatches.bankTransactionSourceId, tx.sourceId))
     .get();
   if (!row) return null;
+  if (row.matchType === MULTIPLE_MATCH) {
+    const records = matchedRecords(db, tx.sourceId).map((r) => {
+      const type = r.type as RecordMatchType;
+      const rec = loadRecord(db, type, r.sourceId, baseCurrency);
+      return { type, sourceId: r.sourceId, label: rec?.label ?? "Record (deleted)" };
+    });
+    return {
+      type: MULTIPLE_MATCH,
+      sourceId: null,
+      label: `${records.length} records`,
+      records,
+    };
+  }
   const type = row.matchType as MatchType;
   if (type === "transfer" && row.matchSourceId) {
     // A transfer recorded with both sides (src/server/banking/transfers.ts): name the other account.
@@ -437,23 +488,19 @@ export function transactionMatch(
 
 /** Source ids of records of `type` already matched to some bank transaction. */
 function matchedRecordIds(db: DatabaseClient, type: RecordMatchType): Set<string> {
-  if (type === "expense") {
-    return new Set(
-      db
-        .select({ id: bankTransactions.matchedExpenseSourceId })
-        .from(bankTransactions)
-        .all()
-        .flatMap((r) => (r.id ? [r.id] : [])),
-    );
-  }
-  return new Set(
-    db
-      .select({ id: bankTransactionMatches.matchSourceId })
-      .from(bankTransactionMatches)
-      .where(eq(bankTransactionMatches.matchType, type))
-      .all()
-      .flatMap((r) => (r.id ? [r.id] : [])),
-  );
+  const alone =
+    type === "expense"
+      ? db
+          .select({ id: bankTransactions.matchedExpenseSourceId })
+          .from(bankTransactions)
+          .where(isNotNull(bankTransactions.matchedExpenseSourceId))
+          .all()
+      : db
+          .select({ id: bankTransactionMatches.matchSourceId })
+          .from(bankTransactionMatches)
+          .where(eq(bankTransactionMatches.matchType, type))
+          .all();
+  return new Set([...alone.flatMap((r) => (r.id ? [r.id] : [])), ...multipleMatchIds(db, type)]);
 }
 
 // ---------------------------------------------------------------------------
@@ -479,77 +526,132 @@ function daysBetween(a: string, b: string): number {
   return Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
 }
 
+/** How many records "Match several records" lists: the ones dated closest to the transaction. */
+const SEVERAL_LIMIT = 200;
+
 /**
  * Records that could stand for a bank transaction: same direction, currency and amount, not
- * matched to another transaction, dated within 90 days. Closest date first.
+ * matched to another transaction, dated within 90 days. Closest date first. With `several`, records
+ * of any amount and direction, to match more than one of them (matchBankTransactionToSeveral);
+ * `search` finds those whose name, invoice number, amount or date contains it.
  */
-export function findMatchCandidates(db: DatabaseClient, txSourceId: string) {
+export function findMatchCandidates(
+  db: DatabaseClient,
+  txSourceId: string,
+  opts: { several?: boolean; search?: string } = {},
+) {
   const tx = getTransaction(db, txSourceId);
   const baseCurrency = getBusinessProfile(db).currency;
   const currency = (tx.currencyCode || baseCurrency).toUpperCase();
   const decimals = currencyDecimals(currency);
   const txMinor = parseMinor(tx.amount, decimals);
   const wanted = Math.abs(txMinor);
-  const types = txMinor > 0 ? MONEY_OUT_TYPES : MONEY_IN_TYPES;
+  const types = opts.several ? RECORD_MATCH_TYPES : txMinor > 0 ? MONEY_OUT_TYPES : MONEY_IN_TYPES;
   const txDate = (tx.date ?? "").slice(0, 10);
+  const limit = opts.several ? SEVERAL_LIMIT : 25;
+  const search = opts.several ? (opts.search ?? "").trim().toLowerCase() : "";
+  const distance = (date: string) => (txDate && date ? daysBetween(txDate, date) : 1e9);
   const out: Array<{
     type: RecordMatchType;
     sourceId: string;
     date: string;
     label: string;
     amount: string;
+    moneyIn: boolean;
   }> = [];
+  // The records it is matched to now are offered too, to change the match.
+  const ours = opts.several ? ownRecords(transactionMatch(db, tx, baseCurrency)) : [];
   for (const type of types) {
     const taken = matchedRecordIds(db, type);
-    const ids = recordIds(db, type);
-    for (const id of ids) {
-      if (taken.has(id)) continue;
+    const own = new Set(ours.flatMap((r) => (r.type === type ? [r.sourceId] : [])));
+    const near = recordsNear(db, type, txDate)
+      .filter(
+        (r) =>
+          !own.has(r.id) &&
+          !taken.has(r.id) &&
+          (opts.several || r.amount == null || parseMinor(r.amount, decimals) === wanted),
+      )
+      .sort((a, b) => distance(a.date) - distance(b.date));
+    // Closest first, so the rest needn't be read once there are enough.
+    let found = 0;
+    for (const id of [...own, ...near.map((r) => r.id)]) {
+      if (found >= limit) break;
       const rec = loadRecord(db, type, id, baseCurrency, decimals);
-      if (!rec || rec.currencyCode !== currency || rec.amountMinor !== wanted) continue;
-      if (recordIsMoneyIn(type, rec) !== txMinor < 0) continue;
-      if (txDate && rec.date && daysBetween(txDate, rec.date) > CANDIDATE_WINDOW_DAYS) continue;
-      out.push({
-        type,
-        sourceId: id,
-        date: rec.date,
-        label: rec.label,
-        amount: formatMinor(rec.amountMinor, decimals),
-      });
+      if (!rec || rec.currencyCode !== currency) continue;
+      const moneyIn = recordIsMoneyIn(type, rec);
+      if (!opts.several && (rec.amountMinor !== wanted || moneyIn !== txMinor < 0)) continue;
+      const amount = formatMinor(rec.amountMinor, decimals);
+      if (search && !`${rec.label} ${amount} ${rec.date}`.toLowerCase().includes(search)) continue;
+      found += 1;
+      out.push({ type, sourceId: id, date: rec.date, label: rec.label, amount, moneyIn });
     }
   }
-  out.sort(
-    (a, b) =>
-      (txDate && a.date ? daysBetween(txDate, a.date) : 1e9) -
-      (txDate && b.date ? daysBetween(txDate, b.date) : 1e9),
-  );
+  const isOwn = new Set(ours.map((r) => `${r.type} ${r.sourceId}`));
+  const rank = (c: (typeof out)[number]) => (isOwn.has(`${c.type} ${c.sourceId}`) ? 0 : 1);
+  out.sort((a, b) => rank(a) - rank(b) || distance(a.date) - distance(b.date));
   return {
     transaction: describeTransaction(db, tx, baseCurrency),
-    candidates: out.slice(0, 25),
+    candidates: out.slice(0, limit),
   };
 }
 
-function recordIds(db: DatabaseClient, type: RecordMatchType): string[] {
+/** The records a match is made of: several, one, or none (a transfer, a loan). */
+function ownRecords(match: TransactionMatch | null): Array<{ type: string; sourceId: string }> {
+  if (match?.records) return match.records;
+  return match?.sourceId ? [{ type: match.type, sourceId: match.sourceId }] : [];
+}
+
+/** The records of `type` dated within the window of `near`, or without a date. */
+function recordsNear(
+  db: DatabaseClient,
+  type: RecordMatchType,
+  near: string,
+): Array<{ id: string; date: string; amount?: string | null }> {
+  const inWindow = (date: string) =>
+    !near || !date || daysBetween(near, date) <= CANDIDATE_WINDOW_DAYS;
+  const day = (date: string | null | undefined) => (date ?? "").slice(0, 10);
   if (type === "credit_refund")
     return db
       .select({ id: creditNotes.sourceId, rawJson: creditNotes.rawJson })
       .from(creditNotes)
       .all()
-      .flatMap((cn) => creditRefunds(cn.rawJson).map((r) => creditRefundMatchId(cn.id, r.id)));
-  const table =
-    type === "expense"
-      ? expenses
-      : type === "payment"
-        ? payments
-        : type === "other_income"
-          ? otherIncomes
-          : type === "tax_payment"
-            ? taxPayments
-            : billPayments;
+      .flatMap((cn) =>
+        creditRefunds(cn.rawJson).map((r) => ({
+          id: creditRefundMatchId(cn.id, r.id),
+          date: day(r.date),
+        })),
+      )
+      .filter((r) => inWindow(r.date));
+  // A range of plain dates, so it is found through the date indexes; a date may have a time after it.
+  const window = (date: typeof expenses.date | typeof taxPayments.date) =>
+    near
+      ? or(
+          isNull(date),
+          eq(date, ""),
+          and(
+            gte(date, addDays(near, -CANDIDATE_WINDOW_DAYS)),
+            lt(date, addDays(near, CANDIDATE_WINDOW_DAYS + 1)),
+          ),
+        )
+      : undefined;
+  if (type === "tax_payment")
+    return db
+      .select({ id: taxPayments.sourceId, date: taxPayments.date })
+      .from(taxPayments)
+      .where(window(taxPayments.date))
+      .all();
+  const table = {
+    expense: expenses,
+    payment: payments,
+    other_income: otherIncomes,
+    bill_payment: billPayments,
+  }[type];
   return db
-    .select({ id: table.sourceId })
+    .select({ id: table.sourceId, date: table.date, amount: table.amount })
     .from(table)
+    .where(window(table.date as typeof expenses.date))
     .all()
-    .map((r) => r.id);
+    .map((r) => ({ ...r, date: day(r.date) }));
 }
 
 /** True when an expense was created automatically from this bank transaction by the import. */
@@ -614,7 +716,9 @@ export function matchBankTransaction(
           `The record's amount (${formatMinor(rec.amountMinor, decimals)}) doesn't equal the transaction's (${formatMinor(Math.abs(txMinor), decimals)})`,
         );
       const current = transactionMatch(db, tx, baseCurrency);
-      const alreadyOurs = current?.type === type && current.sourceId === recordId;
+      const alreadyOurs = ownRecords(current).some(
+        (r) => r.type === type && r.sourceId === recordId,
+      );
       if (!alreadyOurs && matchedRecordIds(db, recType).has(recordId))
         throw fail(409, "That record is already matched to another bank transaction");
     }
@@ -635,27 +739,13 @@ export function matchBankTransaction(
       }
     }
 
-    // Lock Date (#211): marking a line as owner's equity or a loan posts it on its date, and
-    // replacing such a mark (or the expense made from the line) removes a posting.
-    assertTransactionUnlocked(db, "bankTransactions", tx.sourceId);
     if (POSTING_BANK_MATCH_TYPES.includes(type))
       assertDateUnlocked(db, tx.date, "bank transaction");
-    let deletedExpenseSourceId: string | null = null;
-    const oldExpense = tx.matchedExpenseSourceId;
-    if (oldExpense && !(type === "expense" && recordId === oldExpense)) {
-      if (isAutoCreatedExpense(db, oldExpense, tx.sourceId)) {
-        assertTransactionUnlocked(db, "expenses", oldExpense);
-        db.update(expenses)
-          .set({ visibilityState: 1, updatedAt: new Date().toISOString() })
-          .where(eq(expenses.sourceId, oldExpense))
-          .run();
-        deletedExpenseSourceId = oldExpense;
-      }
-    }
-
-    db.delete(bankTransactionMatches)
-      .where(eq(bankTransactionMatches.bankTransactionSourceId, tx.sourceId))
-      .run();
+    const deletedExpenseSourceId = dropCurrentMatch(
+      db,
+      tx,
+      type === "expense" && recordId ? [recordId] : [],
+    );
     if (type === "expense") {
       db.update(bankTransactions)
         .set({ matchedExpenseSourceId: recordId, status: "imported" })
@@ -675,6 +765,96 @@ export function matchBankTransaction(
         .where(eq(bankTransactions.sourceId, tx.sourceId))
         .run();
     }
+    return {
+      transaction: describeTransaction(db, getTransaction(db, tx.sourceId), baseCurrency),
+      deletedExpenseSourceId,
+    };
+  });
+}
+
+/**
+ * Removes a transaction's match before another replaces it. An expense created automatically from the
+ * transaction is deleted, unless the new match keeps it (`keepExpenses`); returns its id.
+ */
+function dropCurrentMatch(db: DatabaseClient, tx: BankTransactionRow, keepExpenses: string[]) {
+  // Lock Date (#211): marking a line as owner's equity or a loan posts it on its date, and
+  // replacing such a mark (or the expense made from the line) removes a posting.
+  assertTransactionUnlocked(db, "bankTransactions", tx.sourceId);
+  let deletedExpenseSourceId: string | null = null;
+  const oldExpense = tx.matchedExpenseSourceId;
+  if (
+    oldExpense &&
+    !keepExpenses.includes(oldExpense) &&
+    isAutoCreatedExpense(db, oldExpense, tx.sourceId)
+  ) {
+    assertTransactionUnlocked(db, "expenses", oldExpense);
+    db.update(expenses)
+      .set({ visibilityState: 1, updatedAt: new Date().toISOString() })
+      .where(eq(expenses.sourceId, oldExpense))
+      .run();
+    deletedExpenseSourceId = oldExpense;
+  }
+  db.delete(bankTransactionMatches)
+    .where(eq(bankTransactionMatches.bankTransactionSourceId, tx.sourceId))
+    .run();
+  return deletedExpenseSourceId;
+}
+
+/**
+ * Matches a bank transaction to several records that add up to it, as FreshBooks does for a deposit
+ * made of more than one entry: money in less money out, so a payout of $240 is a $250 payment and a
+ * $10 fee. Replaces any earlier match.
+ */
+export function matchBankTransactionToSeveral(
+  db: DatabaseClient,
+  txSourceId: string,
+  records: Array<{ type: RecordMatchType; sourceId: string }>,
+) {
+  return inTransaction(db, () => {
+    const tx = getTransaction(db, txSourceId);
+    assertBankTransactionUnlocked(db, txSourceId);
+    const baseCurrency = getBusinessProfile(db).currency;
+    const currency = (tx.currencyCode || baseCurrency).toUpperCase();
+    const decimals = currencyDecimals(currency);
+    if (records.length < 2) throw fail(400, "Choose at least two records to match");
+    if (new Set(records.map((r) => `${r.type} ${r.sourceId}`)).size !== records.length)
+      throw fail(400, "Each record can be matched once");
+    // Its own records are free to be matched again when the match is changed.
+    const ours = ownRecords(transactionMatch(db, tx, baseCurrency));
+    let totalMinor = 0;
+    for (const { type, sourceId } of records) {
+      const rec = loadRecord(db, type, sourceId, baseCurrency, decimals);
+      if (!rec) throw fail(404, "Record to match not found");
+      if (rec.currencyCode !== currency)
+        throw fail(400, `${rec.label} is in ${rec.currencyCode}, the transaction in ${currency}`);
+      if (
+        !ours.some((o) => o.type === type && o.sourceId === sourceId) &&
+        transactionsMatchedTo(db, type, sourceId).length > 0
+      )
+        throw fail(409, `${rec.label} is already matched to another bank transaction`);
+      // A bank transaction's amount is positive for money out.
+      totalMinor += recordIsMoneyIn(type, rec) ? -rec.amountMinor : rec.amountMinor;
+    }
+    const txMinor = parseMinor(tx.amount, decimals);
+    if (txMinor === 0) throw fail(400, "A transaction of zero has nothing to match");
+    if (totalMinor !== txMinor) {
+      // Shown as the bank does: a withdrawal of 50.00, not of -50.00.
+      const way = txMinor < 0 ? -1 : 1;
+      throw fail(
+        400,
+        `The records add up to ${formatMinor(totalMinor * way, decimals)}, the transaction is ${formatMinor(txMinor * way, decimals)}`,
+      );
+    }
+    const deletedExpenseSourceId = dropCurrentMatch(
+      db,
+      tx,
+      records.flatMap((r) => (r.type === "expense" ? [r.sourceId] : [])),
+    );
+    saveMultipleMatch(db, tx.sourceId, records);
+    db.update(bankTransactions)
+      .set({ matchedExpenseSourceId: null, status: "matched" })
+      .where(eq(bankTransactions.sourceId, tx.sourceId))
+      .run();
     return {
       transaction: describeTransaction(db, getTransaction(db, tx.sourceId), baseCurrency),
       deletedExpenseSourceId,
@@ -871,6 +1051,7 @@ export function unmatchBankTransaction(db: DatabaseClient, txSourceId: string) {
     assertBankTransactionUnlocked(db, txSourceId);
     // Lock Date: unmarking owner's equity or a loan removes its posting.
     assertTransactionUnlocked(db, "bankTransactions", tx.sourceId);
+    if (matchedRecords(db, tx.sourceId).length > 0) removeMultipleMatch(db, tx.sourceId);
     db.delete(bankTransactionMatches)
       .where(eq(bankTransactionMatches.bankTransactionSourceId, tx.sourceId))
       .run();
@@ -1127,7 +1308,7 @@ export function startReconciliation(
           `The statement must end after the last reconciled statement (${last.statementEndDate})`,
         );
       openingMinor = last.endingBalanceMinor;
-      startDate = nextDay(last.statementEndDate);
+      startDate = addDays(last.statementEndDate, 1);
     } else {
       openingMinor =
         input.openingBalance === undefined ||

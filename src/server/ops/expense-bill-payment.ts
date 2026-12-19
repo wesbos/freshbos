@@ -12,6 +12,8 @@
  * still owes refuses the whole batch.
  */
 import { eq } from "drizzle-orm";
+import { replaceMatchedRecord } from "../repositories/bank-match-records";
+import { assertRecordDeletable } from "../repositories/reconciliation-lock";
 import { z } from "zod";
 import { bankTransactions, bills, billVendors, expenses } from "../../db/schema";
 import { isSameVendor } from "../../shared/bill-vendor-match";
@@ -179,6 +181,14 @@ export const markAsBillPayment = defineOp({
               type: "bill_payment",
               sourceId: paymentSourceId,
             });
+          else {
+            assertRecordDeletable(ctx.db, "expenses", expenseSourceId);
+            replaceMatchedRecord(
+              ctx.db,
+              { type: "expense", sourceId: expenseSourceId },
+              { type: "bill_payment", sourceId: paymentSourceId },
+            );
+          }
           const current = ctx.db
             .select({ v: expenses.visibilityState, raw: expenses.rawJson })
             .from(expenses)

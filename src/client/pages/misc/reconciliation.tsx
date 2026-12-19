@@ -16,13 +16,20 @@ import { useToast } from "../../components/toast";
 import { formatDate, money } from "../../lib/format";
 import { useCanRequest } from "../../lib/can";
 import { BankExpenseDialog } from "./BankExpenseDialog";
+import { MatchSeveralModal } from "./match-several";
 import { useDuplicateExpenseCheck } from "../../components/duplicate-expense-check";
 
 // ---------------------------------------------------------------------------
 // API types (src/server/services/reconciliation-service.ts)
 // ---------------------------------------------------------------------------
 
-type Match = { type: string; sourceId: string | null; label: string };
+type Match = {
+  type: string;
+  sourceId: string | null;
+  label: string;
+  /** Matched to several records. */
+  records?: Array<{ type: string; sourceId: string; label: string }>;
+};
 
 type Account = {
   sourceId: string;
@@ -72,7 +79,7 @@ type ListResponse = {
   reconciliations: Array<Header & { summary: Summary }>;
 };
 
-type Tx = {
+export type Tx = {
   sourceId: string;
   date: string;
   merchant: string;
@@ -695,6 +702,7 @@ export function ReconciliationDetailPage({ reconciliationId }: { reconciliationI
             await qc.invalidateQueries({ queryKey: key });
             await qc.invalidateQueries({ queryKey: ["resources", "bankTransactions"] });
             await qc.invalidateQueries({ queryKey: ["expenses"] });
+            await qc.invalidateQueries({ queryKey: ["bank-tx-candidates"] });
             toast(message, "success");
           }}
         />
@@ -762,12 +770,14 @@ function Figure({ label, value, tone }: { label: string; value: string; tone?: "
   );
 }
 
-type Candidate = {
+export type Candidate = {
   type: string;
   sourceId: string;
   date: string;
   label: string;
   amount: string;
+  /** Money coming into the account (records only). */
+  moneyIn?: boolean;
   /** Transfer candidates (#339): the pair Banking would suggest. */
   suggested?: boolean;
 };
@@ -853,7 +863,19 @@ function MatchModal({
         "Matched to the expense",
       );
   };
+  const [matchingSeveral, setMatchingSeveral] = useState(false);
   if (duplicates.dialog) return <>{duplicates.dialog}</>;
+  if (matchingSeveral)
+    return (
+      <MatchSeveralModal
+        tx={tx}
+        busy={busy}
+        onBack={() => setMatchingSeveral(false)}
+        onMatch={(records) =>
+          void send(`${txUrl}/match-several`, { records }, `Matched to ${records.length} records`)
+        }
+      />
+    );
   if (creatingExpense)
     return (
       <BankExpenseDialog
@@ -889,6 +911,17 @@ function MatchModal({
         {money(Math.abs(amount), tx.currencyCode)}
         {tx.match ? ` · Now: ${tx.match.label}` : ""}
       </p>
+      {tx.match?.records ? (
+        <ul
+          aria-label="Matched records"
+          className="muted"
+          style={{ margin: "0 0 12px", paddingLeft: 18, fontSize: 13 }}
+        >
+          {tx.match.records.map((r) => (
+            <li key={`${r.type}-${r.sourceId}`}>{r.label}</li>
+          ))}
+        </ul>
+      ) : null}
       <h4 style={{ margin: "8px 0" }}>Records with the same amount</h4>
       {q.isLoading ? (
         <div className="muted">Looking for records…</div>
@@ -928,6 +961,21 @@ function MatchModal({
           </tbody>
         </table>
       )}
+      {amount !== 0 ? (
+        <p style={{ margin: "12px 0 0", fontSize: 13 }}>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={busy}
+            onClick={() => setMatchingSeveral(true)}
+          >
+            Match several records…
+          </button>{" "}
+          <span className="muted">
+            For a payout less its fees, or one deposit of several payments.
+          </span>
+        </p>
+      ) : null}
       {amount !== 0 && !tx.match ? (
         <>
           <h4 style={{ margin: "16px 0 8px" }}>Or record it</h4>

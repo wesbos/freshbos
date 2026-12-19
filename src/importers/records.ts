@@ -415,7 +415,10 @@ export function importDeletedRecords(
   if (matchType)
     usedBy.push({
       check: sqlite.prepare(
-        `SELECT 1 FROM bank_transaction_matches WHERE match_type = '${matchType}' AND match_source_id = ? LIMIT 1`,
+        `SELECT 1 FROM (SELECT ? AS id) c WHERE EXISTS (SELECT 1 FROM bank_transaction_matches
+                                 WHERE match_type = '${matchType}' AND match_source_id = c.id)
+                OR EXISTS (SELECT 1 FROM bank_transaction_match_records
+                            WHERE match_type = '${matchType}' AND match_source_id = c.id)`,
       ),
       why: "a bank transaction matched in Freshbos",
     });

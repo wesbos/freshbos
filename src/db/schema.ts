@@ -1573,6 +1573,27 @@ export const bankTransactionMatches = sqliteTable(
 );
 
 /**
+ * The records of a bank transaction matched to several (match_type "multiple",
+ * src/server/repositories/bank-match-records.ts). A record is in one match at most. Migration 54.
+ */
+export const bankTransactionMatchRecords = sqliteTable(
+  "bank_transaction_match_records",
+  {
+    matchType: text("match_type").notNull(),
+    matchSourceId: text("match_source_id").notNull(),
+    bankTransactionSourceId: text("bank_transaction_source_id")
+      .notNull()
+      .references(() => bankTransactionMatches.bankTransactionSourceId, { onDelete: "cascade" }),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.matchType, table.matchSourceId] }),
+    transactionIdx: index("bank_transaction_match_records_transaction_idx").on(
+      table.bankTransactionSourceId,
+    ),
+  }),
+);
+
+/**
  * One statement period of one bank account (src/server/services/reconciliation-service.ts).
  * Balances are minor units. `status` is "in_progress" or "completed"; a completed one locks its items.
  */
