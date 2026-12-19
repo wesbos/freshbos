@@ -357,6 +357,29 @@ describe("paying with the saved method in the client portal", () => {
     expect(s.paymentsOf("a1")).toHaveLength(1);
   });
 
+  it("emails the owner that the client paid, as for any online payment (#697)", async () => {
+    const s = await setup();
+    const sends: Array<{ to: string; subject: string; text: string }> = [];
+    configureEmailBinding({
+      send: vi.fn(async (m) => {
+        sends.push({ to: m.to.join(","), subject: m.subject, text: String(m.text ?? "") });
+        return { messageId: `<m${sends.length}@example.com>` };
+      }),
+    });
+    writeSettingsSection(s.t.db, "emails", {
+      provider: "cloudflare",
+      smtpFrom: "billing@example.com",
+    });
+    fakeStripe();
+    storeSavedCard(s.t.db, "c-acme", visa);
+    expect((await s.pay(s.tokens.a1)).status).toBe(200);
+    await deliverNotificationEmails({ db: s.t.db, sqlite: s.t.sqlite });
+    const owner = sends.find((m) => m.to !== "ap@acme.example.com");
+    expect(owner?.subject).toBe("Acme Inc. has paid invoice A1");
+    expect(owner?.text).toContain("paid $100.00 online for invoice A1");
+    expect(sends.filter((m) => m.to === "ap@acme.example.com")).toHaveLength(1);
+  });
+
   it("two clicks at once are one charge", async () => {
     const s = await setup();
     let release!: () => void;

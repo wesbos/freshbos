@@ -184,7 +184,9 @@ function recordVirtualTerminalPaymentOnce(
       paymentSourceId: String(payment.sourceId),
       amount: amountText,
       currencyCode: currency,
-      virtualTerminal: true,
+      // Staff charged the card (only the client's receipt), or the client paid with their saved
+      // method in the portal, which the owner is told about as any online payment (#697).
+      ...(meta.client_portal === "1" ? { portal: true } : { virtualTerminal: true }),
       ...(saved ? { savedMethod: true } : {}),
     });
     return { recorded: true, replaced, clientSourceId: inv.clientSourceId };

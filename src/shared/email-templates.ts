@@ -113,7 +113,11 @@ export const EMAIL_TEMPLATE_TYPES: EmailTemplateType[] = [
     fields: [
       ...CLIENT_FIELDS,
       { name: "invoice_number", description: "The invoice number" },
-      { name: "amount_paid", description: "The amount paid" },
+      { name: "amount_paid", description: "The amount paid, including any tip" },
+      {
+        name: "payment_breakdown",
+        description: "The tip or card rounding included in the amount paid (empty without one)",
+      },
       { name: "payment_date", description: "The payment date" },
       { name: "amount_outstanding", description: "What's still owed on the invoice" },
       { name: "link", description: "The link to view the invoice online" },
@@ -379,7 +383,13 @@ export function resolveEmailTemplate(
  * Merge fields whose line is left out when they're empty (no link without APP_URL, no reason when
  * the bank gave none).
  */
-const LINE_FIELDS = new Set(["link", "account_link", "reason", "saved_method"]);
+const LINE_FIELDS = new Set([
+  "link",
+  "account_link",
+  "reason",
+  "saved_method",
+  "payment_breakdown",
+]);
 
 /**
  * Fills {{merge_fields}} (case-insensitive, spaces allowed inside the braces). A line built around

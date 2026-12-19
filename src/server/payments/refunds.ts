@@ -198,7 +198,14 @@ function extraIncomeFor(db: DatabaseClient, order: OrderRow, kind: ExtraKind): I
     rows.find((r) => {
       if ((r.visibilityState ?? 0) === 1) return false;
       const meta = isRecord(r.rawJson) ? r.rawJson[kind.key] : null;
-      if (isRecord(meta)) return meta.transaction_id === tx;
+      // One charge can pay several invoices (the portal): the income is the invoice's own.
+      if (isRecord(meta))
+        return (
+          meta.transaction_id === tx &&
+          (!order.invoiceSourceId ||
+            !meta.invoice_source_id ||
+            meta.invoice_source_id === order.invoiceSourceId)
+        );
       return (r.note ?? "").endsWith(` ${tx})`);
     }) ?? null
   );
@@ -212,6 +219,27 @@ export function cardRoundingIncomeFor(db: DatabaseClient, order: OrderRow): Inco
 /** The Tips income booked with a payment's charge (#548); null if none. */
 export function tipIncomeFor(db: DatabaseClient, order: OrderRow): IncomeRow | null {
   return extraIncomeFor(db, order, EXTRA_KINDS[1]);
+}
+
+/**
+ * What a payment's charge booked beside it (#703): the tip and the Card Rounding, as charged (before
+ * any refund). The client was charged the payment plus these.
+ */
+export function chargeExtrasFor(
+  db: DatabaseClient,
+  paymentSourceId: string,
+): { tipMinor: number; roundingMinor: number } {
+  const order =
+    stripeOrderForPayment(db, paymentSourceId) ?? paypalOrderForPayment(db, paymentSourceId);
+  if (!order) return { tipMinor: 0, roundingMinor: 0 };
+  const booked = (kind: ExtraKind) => {
+    const income = extraIncomeFor(db, order, kind);
+    if (!income) return 0;
+    const meta = isRecord(income.rawJson) ? income.rawJson[kind.key] : null;
+    const original = isRecord(meta) ? (meta.original_amount as string | undefined) : undefined;
+    return toThousandths(original ?? income.amount);
+  };
+  return { roundingMinor: booked(EXTRA_KINDS[0]), tipMinor: booked(EXTRA_KINDS[1]) };
 }
 
 export type RefundState = {

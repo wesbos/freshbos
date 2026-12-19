@@ -529,6 +529,8 @@ export async function chargeSavedMethod(
           payment_method_type: card.methodType ?? "card",
           // Lets Stripe's webhook, when it comes before this answer, clear this charge's state.
           request_id: requestId,
+          // The client paid in the portal, not staff: the owner hears about it (#697).
+          ...(actor.source === "client-portal" ? { client_portal: "1" } : {}),
         },
       });
     // A lost answer isn't a decline: asking again with the same key returns the first charge.

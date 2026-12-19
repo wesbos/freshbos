@@ -67,6 +67,8 @@ import {
 } from "../services/email-service";
 import { formatMoney, getBusinessProfile, readSettings } from "../settings-store";
 import { cardLabel, getSavedCard } from "../payments/saved-cards";
+import { chargeExtrasFor } from "../payments/refunds";
+import { fromThousandths, toThousandths } from "../../shared/money";
 import { isBankMethodType } from "../stripe";
 import { hasPushSubscriptions, queueOwnerPushes } from "./push";
 import { listDocumentAttachments } from "../repositories/files";
@@ -1992,7 +1994,23 @@ function paymentMessages(ctx: Context, type: string, p: Record<string, unknown>)
   const who = clientName(client, inv.organization || text(p.customerName));
   const number = inv.invoiceNumber || inv.sourceId;
   const currency = payment?.currencyCode || text(p.currencyCode) || inv.currencyCode;
-  const amount = ctx.money(payment?.amount ?? p.amount, currency);
+  // What the client was charged (#703): the payment plus the tip and card rounding its charge
+  // booked beside it (a $50.10 payment with a $7.77 tip was a $57.87 charge).
+  const extras = online && payment ? chargeExtrasFor(db, payment.sourceId) : null;
+  const paidMinor =
+    toThousandths(payment?.amount ?? (p.amount as string | undefined)) +
+    (extras ? extras.tipMinor + extras.roundingMinor : 0);
+  const paid = fromThousandths(paidMinor);
+  const amount = ctx.money(paid, currency);
+  const ownerExtras = extras
+    ? [
+        extras.tipMinor > 0 ? `a ${ctx.money(fromThousandths(extras.tipMinor), currency)} tip` : "",
+        extras.roundingMinor > 0
+          ? `${ctx.money(fromThousandths(extras.roundingMinor), currency)} of card rounding`
+          : "",
+      ].filter(Boolean)
+    : [];
+  const including = ownerExtras.length ? `, including ${ownerExtras.join(" and ")}` : "";
   const outstandingNum = Number(inv.outstanding ?? 0);
   const balanceLine =
     outstandingNum > 0
@@ -2031,8 +2049,8 @@ function paymentMessages(ctx: Context, type: string, p: Record<string, unknown>)
             owner,
             [
               autoBill
-                ? `${who}'s saved ${bankDebit ? "bank account was debited" : "card was charged"} ${amount} for invoice ${number}.`
-                : `${who} paid ${amount} online for invoice ${number}.`,
+                ? `${who}'s saved ${bankDebit ? "bank account was debited" : "card was charged"} ${amount} for invoice ${number}${including}.`
+                : `${who} paid ${amount} online for invoice ${number}${including}.`,
               balanceLine,
               ...(link ? ["", `View the invoice: ${link}`] : []),
             ],
@@ -2047,6 +2065,7 @@ function paymentMessages(ctx: Context, type: string, p: Record<string, unknown>)
   if (clientEmail && (!online || ctx.settings.clientPaymentReceipt)) {
     // In the client's language and number format, from the payment receipt template.
     const { language, locale, quotes } = clientDocumentLocale(db, client?.sourceId);
+    const t = documentTranslator(language);
     const email = composeClientEmail(ctx, "payment_receipt", {
       client,
       builtIn: defaultClientEmail({
@@ -2059,7 +2078,31 @@ function paymentMessages(ctx: Context, type: string, p: Record<string, unknown>)
       }),
       vars: {
         invoice_number: number,
-        amount_paid: formatMoney(Number(payment?.amount ?? p.amount) || 0, text(currency), locale),
+        amount_paid: formatMoney(Number(paid) || 0, text(currency), locale),
+        payment_breakdown: extras
+          ? [
+              extras.tipMinor > 0
+                ? t("receiptIncludesTip", {
+                    amount: formatMoney(
+                      Number(fromThousandths(extras.tipMinor)),
+                      text(currency),
+                      locale,
+                    ),
+                  })
+                : "",
+              extras.roundingMinor > 0
+                ? t("receiptIncludesRounding", {
+                    amount: formatMoney(
+                      Number(fromThousandths(extras.roundingMinor)),
+                      text(currency),
+                      locale,
+                    ),
+                  })
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" ")
+          : "",
         payment_date: clientDate(ctx, payment?.date || new Date().toISOString(), locale),
         amount_outstanding: formatMoney(
           Math.max(0, outstandingNum),

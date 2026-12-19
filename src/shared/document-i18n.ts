@@ -464,6 +464,8 @@ const EN = {
   receiptBalance: "Amount outstanding: {amount}",
   receiptPaidInFull: "The invoice is now paid in full.",
   receiptView: "View the invoice: {link}",
+  receiptIncludesTip: "This includes a tip of {amount}.",
+  receiptIncludesRounding: "This includes {amount} of card rounding.",
   thankYouSubject: "Thank you for your payment, from {business}",
   thankYouLine:
     "Thank you for your payment of {amount} for invoice {number} on {date}. We appreciate your business.",
@@ -915,6 +917,8 @@ const FR: Dictionary = {
   receiptBalance: "Montant restant dû : {amount}",
   receiptPaidInFull: "La facture est maintenant entièrement payée.",
   receiptView: "Voir la facture : {link}",
+  receiptIncludesTip: "Ce montant comprend un pourboire de {amount}.",
+  receiptIncludesRounding: "Ce montant comprend {amount} d'arrondi de carte.",
   thankYouSubject: "Merci pour votre paiement, de la part de {business}",
   thankYouLine:
     "Merci pour votre paiement de {amount} pour la facture {number} le {date}. Nous apprécions votre confiance.",
@@ -1358,6 +1362,8 @@ const ES: Dictionary = {
   receiptBalance: "Importe pendiente: {amount}",
   receiptPaidInFull: "La factura ya está pagada en su totalidad.",
   receiptView: "Ver la factura: {link}",
+  receiptIncludesTip: "Este importe incluye una propina de {amount}.",
+  receiptIncludesRounding: "Este importe incluye {amount} de redondeo de la tarjeta.",
   thankYouSubject: "Gracias por su pago, de parte de {business}",
   thankYouLine:
     "Gracias por su pago de {amount} de la factura {number} el {date}. Agradecemos su confianza.",
@@ -1815,6 +1821,8 @@ const DE: Dictionary = {
   receiptBalance: "Offener Betrag: {amount}",
   receiptPaidInFull: "Die Rechnung ist jetzt vollständig bezahlt.",
   receiptView: "Rechnung ansehen: {link}",
+  receiptIncludesTip: "Darin ist ein Trinkgeld von {amount} enthalten.",
+  receiptIncludesRounding: "Darin sind {amount} Kartenrundung enthalten.",
   thankYouSubject: "Vielen Dank für Ihre Zahlung, von {business}",
   thankYouLine:
     "Vielen Dank für Ihre Zahlung von {amount} für Rechnung {number} am {date}. Wir schätzen die Zusammenarbeit mit Ihnen.",
@@ -2260,6 +2268,8 @@ const IT: Dictionary = {
   receiptBalance: "Importo da pagare: {amount}",
   receiptPaidInFull: "La fattura è ora interamente pagata.",
   receiptView: "Visualizza la fattura: {link}",
+  receiptIncludesTip: "L'importo include una mancia di {amount}.",
+  receiptIncludesRounding: "L'importo include {amount} di arrotondamento della carta.",
   thankYouSubject: "Grazie per il pagamento, da {business}",
   thankYouLine:
     "Grazie per il pagamento di {amount} per la fattura {number} del {date}. Apprezziamo la sua fiducia.",
@@ -2704,6 +2714,8 @@ const NL: Dictionary = {
   receiptBalance: "Openstaand bedrag: {amount}",
   receiptPaidInFull: "De factuur is nu volledig betaald.",
   receiptView: "Bekijk de factuur: {link}",
+  receiptIncludesTip: "Dit is inclusief een fooi van {amount}.",
+  receiptIncludesRounding: "Dit is inclusief {amount} kaartafronding.",
   thankYouSubject: "Bedankt voor uw betaling, van {business}",
   thankYouLine:
     "Bedankt voor uw betaling van {amount} voor factuur {number} op {date}. We waarderen uw vertrouwen.",
@@ -3142,6 +3154,8 @@ const PT: Dictionary = {
   receiptBalance: "Valor em dívida: {amount}",
   receiptPaidInFull: "A fatura está agora totalmente paga.",
   receiptView: "Ver a fatura: {link}",
+  receiptIncludesTip: "Este valor inclui uma gorjeta de {amount}.",
+  receiptIncludesRounding: "Este valor inclui {amount} de arredondamento do cartão.",
   thankYouSubject: "Obrigado pelo seu pagamento, de {business}",
   thankYouLine:
     "Obrigado pelo seu pagamento de {amount} da fatura {number} em {date}. Agradecemos a sua preferência.",
@@ -3580,6 +3594,8 @@ const SV: Dictionary = {
   receiptBalance: "Utestående belopp: {amount}",
   receiptPaidInFull: "Fakturan är nu helt betald.",
   receiptView: "Visa fakturan: {link}",
+  receiptIncludesTip: "Beloppet inkluderar dricks på {amount}.",
+  receiptIncludesRounding: "Beloppet inkluderar {amount} i kortavrundning.",
   thankYouSubject: "Tack för din betalning, från {business}",
   thankYouLine:
     "Tack för din betalning på {amount} för faktura {number} den {date}. Vi uppskattar ditt förtroende.",
@@ -4018,6 +4034,8 @@ const DA: Dictionary = {
   receiptBalance: "Udestående beløb: {amount}",
   receiptPaidInFull: "Fakturaen er nu betalt fuldt ud.",
   receiptView: "Se fakturaen: {link}",
+  receiptIncludesTip: "Beløbet inkluderer drikkepenge på {amount}.",
+  receiptIncludesRounding: "Beløbet inkluderer {amount} i kortafrunding.",
   thankYouSubject: "Tak for din betaling, fra {business}",
   thankYouLine:
     "Tak for din betaling på {amount} for faktura {number} den {date}. Vi sætter pris på samarbejdet.",
@@ -4454,6 +4472,8 @@ const NB: Dictionary = {
   receiptBalance: "Utestående beløp: {amount}",
   receiptPaidInFull: "Fakturaen er nå betalt i sin helhet.",
   receiptView: "Se fakturaen: {link}",
+  receiptIncludesTip: "Beløpet inkluderer tips på {amount}.",
+  receiptIncludesRounding: "Beløpet inkluderer {amount} i kortavrunding.",
   thankYouSubject: "Takk for betalingen, fra {business}",
   thankYouLine:
     "Takk for betalingen på {amount} for faktura {number} den {date}. Vi setter pris på samarbeidet.",
@@ -4897,6 +4917,8 @@ const HR: Dictionary = {
   receiptBalance: "Preostali iznos: {amount}",
   receiptPaidInFull: "Račun je sada u potpunosti plaćen.",
   receiptView: "Pogledajte račun: {link}",
+  receiptIncludesTip: "Iznos uključuje napojnicu od {amount}.",
+  receiptIncludesRounding: "Iznos uključuje {amount} zaokruživanja kartice.",
   thankYouSubject: "Hvala na uplati, {business}",
   thankYouLine:
     "Hvala na uplati od {amount} za račun {number} dana {date}. Cijenimo vaše povjerenje.",
@@ -5329,6 +5351,8 @@ const ET: Dictionary = {
   receiptBalance: "Tasumata summa: {amount}",
   receiptPaidInFull: "Arve on nüüd täielikult tasutud.",
   receiptView: "Vaata arvet: {link}",
+  receiptIncludesTip: "Summa sisaldab {amount} jootraha.",
+  receiptIncludesRounding: "Summa sisaldab {amount} kaardi ümardust.",
   thankYouSubject: "Täname makse eest, {business}",
   thankYouLine:
     "Täname teid {amount} makse eest arve {number} eest kuupäeval {date}. Hindame teie usaldust.",
@@ -5779,6 +5803,8 @@ const EL: Dictionary = {
   receiptBalance: "Υπόλοιπο προς πληρωμή: {amount}",
   receiptPaidInFull: "Το τιμολόγιο έχει πλέον εξοφληθεί πλήρως.",
   receiptView: "Δείτε το τιμολόγιο: {link}",
+  receiptIncludesTip: "Το ποσό περιλαμβάνει φιλοδώρημα {amount}.",
+  receiptIncludesRounding: "Το ποσό περιλαμβάνει στρογγυλοποίηση κάρτας {amount}.",
   thankYouSubject: "Σας ευχαριστούμε για την πληρωμή σας, από {business}",
   thankYouLine:
     "Σας ευχαριστούμε για την πληρωμή σας ύψους {amount} για το τιμολόγιο {number} στις {date}. Εκτιμούμε τη συνεργασία μας.",
@@ -6227,6 +6253,8 @@ const RO: Dictionary = {
   receiptBalance: "Sumă de plată rămasă: {amount}",
   receiptPaidInFull: "Factura este acum plătită integral.",
   receiptView: "Vedeți factura: {link}",
+  receiptIncludesTip: "Suma include un bacșiș de {amount}.",
+  receiptIncludesRounding: "Suma include {amount} rotunjire de card.",
   thankYouSubject: "Vă mulțumim pentru plată, din partea {business}",
   thankYouLine:
     "Vă mulțumim pentru plata de {amount} pentru factura {number} din {date}. Apreciem încrederea dumneavoastră.",
@@ -6667,6 +6695,8 @@ const RU: Dictionary = {
   receiptBalance: "Остаток к оплате: {amount}",
   receiptPaidInFull: "Счёт полностью оплачен.",
   receiptView: "Посмотреть счёт: {link}",
+  receiptIncludesTip: "Сумма включает чаевые в размере {amount}.",
+  receiptIncludesRounding: "Сумма включает {amount} округления по карте.",
   thankYouSubject: "Спасибо за оплату, от {business}",
   thankYouLine:
     "Спасибо за оплату {amount} по счёту {number} от {date}. Мы ценим сотрудничество с вами.",
@@ -7103,6 +7133,8 @@ export function defaultClientEmail(opts: {
               : "receiptLine",
             vars,
           ),
+          // The tip or card rounding in what was charged (#703); the line is left out without one.
+          "{{payment_breakdown}}",
           opts.asCredit
             ? t("receiptAsCredit", { amount: "{{amount_paid}}" })
             : opts.paidInFull
