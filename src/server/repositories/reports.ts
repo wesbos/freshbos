@@ -74,6 +74,7 @@ import {
   readAudit,
 } from "../../shared/audit-changes";
 import { isRecord } from "../app-helpers";
+import { loadReportRefunds } from "./report-refunds";
 import {
   creditRefunds,
   isOverpaymentCreditType,
@@ -3737,19 +3738,19 @@ function buildReport(
         params.paymentFor === "invoice" || params.paymentFor === "other-income"
           ? params.paymentFor
           : "all";
+      // Cash basis (#700): a refunded online payment (and the rounding or tip booked with it) shows
+      // what was received on its own date, and each refund is money out on the day it was made, so
+      // a refund never changes a past period's total. See ./report-refunds.ts.
+      const refunds = loadReportRefunds(db);
+      const received = (table: "payments" | "otherIncomes", sourceId: string, now: number) =>
+        refunds.received.get(`${table}:${sourceId}`) ?? now;
       // Credit-note applications are recorded as payments but no money was received.
-      const pays =
-        paymentFor === "other-income"
-          ? []
-          : getPayments().filter(
-              (p) =>
-                p.visibilityState !== 1 &&
-                !p.fromCredit &&
-                p.currencyCode === currency &&
-                inRange(p.date, period.start, period.end),
-            );
+      const paymentCounts = (p: EnrichedPayment) =>
+        p.visibilityState !== 1 && !p.fromCredit && p.currencyCode === currency;
+      const allPays = paymentFor === "other-income" ? [] : getPayments().filter(paymentCounts);
+      const pays = allPays.filter((p) => inRange(p.date, period.start, period.end));
       // Other income is money received too (#362): listed under its client, or its source.
-      const incomes =
+      const allIncomes =
         paymentFor === "invoice"
           ? []
           : db
@@ -3761,52 +3762,104 @@ function buildReport(
                   o.visibilityState !== 1 &&
                   Boolean(o.date) &&
                   (o.currencyCode || baseCurrency).toUpperCase() === currency &&
-                  inRange(o.date, period.start, period.end) &&
                   (!allowClient || (o.clientSourceId !== null && allowClient(o.clientSourceId))),
               );
+      const incomes = allIncomes.filter((o) => inRange(o.date, period.start, period.end));
+      const payById = new Map(allPays.map((p) => [p.sourceId, p]));
+      const incomeById = new Map(allIncomes.map((o) => [o.sourceId, o]));
 
-      const lines: Array<{ date: string; amount: number; row: ReportRow }> = [
-        ...pays.map((p) => ({
-          date: p.date,
-          amount: p.amount,
-          row: {
-            label: p.date,
-            cells: [
-              clientName(p.clientSourceId, p.clientFallbackName),
-              "Invoice",
-              p.invoiceNumber ? `#${p.invoiceNumber}` : "—",
-              p.type || "Payment",
-              p.note || "—",
-              p.amount,
-            ],
-            kind: "line" as const,
-            clickable: true,
-          },
-        })),
+      const paymentRow = (
+        p: EnrichedPayment,
+        date: string,
+        method: string,
+        note: string,
+        amount: number,
+      ) => ({
+        label: date,
+        cells: [
+          clientName(p.clientSourceId, p.clientFallbackName),
+          "Invoice",
+          p.invoiceNumber ? `#${p.invoiceNumber}` : "—",
+          method,
+          note,
+          amount,
+        ],
+        kind: "line" as const,
+        clickable: true,
+      });
+      const incomeRow = (
+        o: (typeof allIncomes)[number],
+        date: string,
+        method: string,
+        note: string,
+        amount: number,
+      ) => ({
+        label: date,
+        cells: [
+          o.clientSourceId ? clientName(o.clientSourceId) : o.sourceName || "Other Income",
+          "Other Income",
+          "—",
+          method,
+          note,
+          amount,
+        ],
+        kind: "line" as const,
+      });
+      const incomeNote = (o: (typeof allIncomes)[number]) =>
+        o.note || [o.sourceName, o.categoryName].filter(Boolean).join(" — ") || "—";
+
+      const lines: Array<{ date: string; amount: number; row: ReportRow; refund?: boolean }> = [
+        ...pays.map((p) => {
+          const amount = received("payments", p.sourceId, p.amount);
+          return {
+            date: p.date,
+            amount,
+            row: paymentRow(p, p.date, p.type || "Payment", p.note || "—", amount),
+          };
+        }),
         ...incomes.map((o) => {
           const date = (o.date ?? "").slice(0, 10);
-          const amount = n(o.amount);
+          const amount = received("otherIncomes", o.sourceId, n(o.amount));
           return {
             date,
             amount,
-            row: {
-              label: date,
-              cells: [
-                o.clientSourceId ? clientName(o.clientSourceId) : o.sourceName || "Other Income",
-                "Other Income",
-                "—",
-                o.paymentType || "Other",
-                o.note || [o.sourceName, o.categoryName].filter(Boolean).join(" — ") || "—",
-                amount,
-              ],
-              kind: "line" as const,
-            },
+            row: incomeRow(o, date, o.paymentType || "Other", incomeNote(o), amount),
           };
+        }),
+        // Each refund on its own day, as money going out.
+        ...refunds.lines.flatMap((r) => {
+          if (!inRange(r.date, period.start, period.end)) return [];
+          const amount = -r.amount;
+          if (r.table === "payments") {
+            const p = payById.get(r.sourceId);
+            if (!p) return [];
+            const note = `Refund of the ${p.date} payment`;
+            return [
+              {
+                date: r.date,
+                amount,
+                refund: true,
+                row: paymentRow(p, r.date, "Refund", note, amount),
+              },
+            ];
+          }
+          const o = incomeById.get(r.sourceId);
+          if (!o) return [];
+          const note = `Refund of ${o.categoryName || "other income"} received ${(o.date ?? "").slice(0, 10)}`;
+          return [
+            {
+              date: r.date,
+              amount,
+              refund: true,
+              row: incomeRow(o, r.date, "Refund", note, amount),
+            },
+          ];
         }),
       ].sort((a, b) => b.date.localeCompare(a.date));
 
       const rows: ReportRow[] = lines.map((l) => l.row);
       const totalCollected = sumMoney(lines.map((l) => l.amount));
+      const refundLines = lines.filter((l) => l.refund);
 
       rows.push({
         label: `Total Collected (${currency})`,
@@ -3836,7 +3889,17 @@ function buildReport(
         rows,
         summaryCards: [
           { label: "Total Collected", value: totalCollected, isMoney: true },
-          { label: "Payment Count", value: lines.length },
+          // Payments received, not the refund lines.
+          { label: "Payment Count", value: lines.filter((l) => !l.refund).length },
+          ...(refundLines.length > 0
+            ? [
+                {
+                  label: "Refunded",
+                  value: sumMoney(refundLines.map((l) => -l.amount)),
+                  isMoney: true,
+                },
+              ]
+            : []),
         ],
       };
     }
