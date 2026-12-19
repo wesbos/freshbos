@@ -605,8 +605,9 @@ export function createTeamMemberRecord(
  * A member's billable or cost rate from a create/update body: blank or 0 is no rate; anything
  * else must be a plain, non-negative number of at most 2 decimals and 999,999,999.99 (#602 review).
  */
-function memberRate(value: unknown, label: string): number {
-  const checked = checkedHourlyRate(value, label);
+function memberRate(value: unknown, label: string, stored?: number): number {
+  // The member's saved rate is accepted unchanged, even with 3 decimals from before v0.7.2 (#680).
+  const checked = checkedHourlyRate(value, label, { stored });
   if ("error" in checked) throw new TeamMemberError(checked.error);
   return checked.rate ?? 0;
 }
@@ -744,10 +745,12 @@ export function updateTeamMemberRecord(
       : member.jobTitle;
   const billableRate =
     body.billableRate !== undefined || body.rate !== undefined
-      ? memberRate(body.billableRate ?? body.rate, "the billable rate")
+      ? memberRate(body.billableRate ?? body.rate, "the billable rate", member.billableRate)
       : member.billableRate;
   const costRate =
-    body.costRate !== undefined ? memberRate(body.costRate, "the cost rate") : member.costRate;
+    body.costRate !== undefined
+      ? memberRate(body.costRate, "the cost rate", member.costRate)
+      : member.costRate;
   const capacityHours =
     body.capacityHours !== undefined
       ? normalizeCapacityHours(body.capacityHours)

@@ -1856,7 +1856,11 @@ export function TeamMembersPage() {
         : {}),
       role: roleKey,
       jobTitle: values.jobTitle.trim(),
-      billableRate: parseNum(values.billableRate),
+      // Sent only when it changed on an edit: an unchanged rate from before v0.7.2 can have 3
+      // decimals (#680), and the server keeps the saved rate when none is sent.
+      ...(!existing || parseNum(values.billableRate) !== existing.billableRate
+        ? { billableRate: parseNum(values.billableRate) }
+        : {}),
       // Cost rates are for owners and admins: sent only when it changed (others never see it).
       ...(parseNum(values.costRate) !== (existing?.costRate ?? 0)
         ? { costRate: parseNum(values.costRate) }
@@ -2874,14 +2878,21 @@ function TeamMemberFormModal({
       focusFirstInvalid();
       return;
     }
-    const rateIssue = hourlyRateProblem(
-      parseLocalizedAmount(billableRate, defaultLocale()) ?? billableRate,
-      "the billable rate",
-    );
-    const costIssue = hourlyRateProblem(
-      parseLocalizedAmount(costRate, defaultLocale()) ?? costRate,
-      "the cost rate",
-    );
+    // A rate left as saved isn't checked: one from before v0.7.2 can have 3 decimals (#680).
+    const rateIssue =
+      member && amountOf(billableRate) === member.billableRate
+        ? null
+        : hourlyRateProblem(
+            parseLocalizedAmount(billableRate, defaultLocale()) ?? billableRate,
+            "the billable rate",
+          );
+    const costIssue =
+      member && amountOf(costRate) === member.costRate
+        ? null
+        : hourlyRateProblem(
+            parseLocalizedAmount(costRate, defaultLocale()) ?? costRate,
+            "the cost rate",
+          );
     if (rateIssue || costIssue) {
       toast(rateIssue || costIssue || "", "error");
       return;

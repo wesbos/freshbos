@@ -3,7 +3,8 @@
  * FreshBooks. The create body carries `duplicateOf` (the source project's id). The source's default
  * expense markup and service hour budgets are copied unless the body sets them. For members who
  * manage the team (owners, admins), its team assignments and each member's project billable and
- * cost rates (project_member_rates) are copied too, so the copy bills the same rates.
+ * cost rates (project_member_rates) are copied too, so the copy bills the same rates; a rate frozen
+ * at "no rate" (0) isn't: the copy uses that member's profile rate (#683).
  */
 import { eq } from "drizzle-orm";
 import { projectMemberRates, projects } from "../../db/schema";
@@ -53,13 +54,19 @@ export function copyProjectTeam(ctx: OpContext, fromId: string, toId: string): v
     .from(projectMemberRates)
     .where(eq(projectMemberRates.projectSourceId, fromId))
     .all()) {
+    // A rate frozen at 0 ("no rate") only keeps the source's unbilled time at its fallback rate
+    // (#602 review). The copy is a new project, so that member takes their current profile rate
+    // instead, as a profile rate change applies to new projects (#683).
+    const billableRate = r.billableRate === 0 ? null : r.billableRate;
+    const costRate = r.costRate === 0 ? null : r.costRate;
+    if (billableRate === null && costRate === null) continue;
     ctx.db
       .insert(projectMemberRates)
       .values({
         projectSourceId: toId,
         userSourceId: r.userSourceId,
-        billableRate: r.billableRate,
-        costRate: r.costRate,
+        billableRate,
+        costRate,
         updatedAt: now,
       })
       .onConflictDoNothing()

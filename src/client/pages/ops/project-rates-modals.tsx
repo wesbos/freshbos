@@ -25,28 +25,97 @@ export type ProjectTeamRateRow = {
 
 const rateText = (v: number | null) => (v !== null && v > 0 ? String(v) : "");
 
-/** The rates to send: only rows whose billable or cost rate changed (blank = profile rate). */
+/**
+ * One member's typed Team Rates fields. `profileBillable` / `profileCost`: the editor chose "Use
+ * profile rate" for a rate frozen at no rate (0, #683), which a blank field alone keeps.
+ */
+export type TeamRateEdit = {
+  billable: string;
+  cost: string;
+  profileBillable?: boolean;
+  profileCost?: boolean;
+};
+
+type RateChange = {
+  userSourceId: string;
+  billableRate?: string | null;
+  costRate?: string | null;
+};
+
+/**
+ * What one field asks for: a typed rate (text), the profile rate (null) or, for a rate frozen at
+ * no rate, to keep it (0). Undefined when it's what is already saved, so it isn't sent (#680: an
+ * unchanged rate from before v0.7.2 with 3 decimals must not block saving other rates).
+ */
+function fieldChange(
+  text: string,
+  stored: number | null,
+  useProfile: boolean | undefined,
+): string | null | undefined {
+  const typed = text.trim();
+  if (typed) return Number(typed) === stored ? undefined : typed;
+  if (stored === 0) return useProfile ? null : undefined;
+  return stored === null ? undefined : null;
+}
+
+/** The rates to send: only the fields that changed (null = back to the profile rate). */
 export function changedTeamRates(
   rows: ProjectTeamRateRow[],
-  edits: Record<string, { billable: string; cost: string }>,
-): Array<{ userSourceId: string; billableRate: string | null; costRate: string | null }> {
-  const out: Array<{ userSourceId: string; billableRate: string | null; costRate: string | null }> =
-    [];
+  edits: Record<string, TeamRateEdit>,
+): RateChange[] {
+  const out: RateChange[] = [];
   for (const r of rows) {
     const e = edits[r.userSourceId];
     if (!e) continue;
-    const billable = e.billable.trim();
-    const cost = e.cost.trim();
-    const same = (text: string, v: number | null) =>
-      (Number(text || 0) || 0) === (v !== null && v > 0 ? v : 0);
-    if (same(billable, r.billableRate) && same(cost, r.costRate)) continue;
+    const billable = fieldChange(e.billable, r.billableRate, e.profileBillable);
+    const cost = fieldChange(e.cost, r.costRate, e.profileCost);
+    if (billable === undefined && cost === undefined) continue;
     out.push({
       userSourceId: r.userSourceId,
-      billableRate: billable || null,
-      costRate: cost || null,
+      ...(billable === undefined ? {} : { billableRate: billable }),
+      ...(cost === undefined ? {} : { costRate: cost }),
     });
   }
   return out;
+}
+
+/**
+ * A rate frozen at no rate (0): the member had no rate when their profile rate changed, so their
+ * time here is billed at the project's rate (#602 review, #683). Says so, and offers the profile rate.
+ */
+function FrozenNoRate({
+  usingProfile,
+  profileRate,
+  currency,
+  billable,
+  onUseProfile,
+}: {
+  usingProfile: boolean;
+  profileRate: number;
+  currency: string;
+  billable: boolean;
+  onUseProfile: (use: boolean) => void;
+}) {
+  return (
+    <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+      {usingProfile ? (
+        <>
+          Will use the profile rate
+          {profileRate > 0 ? ` (${money(profileRate, currency)})` : ""}.{" "}
+          <button type="button" className="link-btn" onClick={() => onUseProfile(false)}>
+            Undo
+          </button>
+        </>
+      ) : (
+        <>
+          {billable ? "No rate (billed at the project rate)" : "No cost rate"}.{" "}
+          <button type="button" className="link-btn" onClick={() => onUseProfile(true)}>
+            Use profile rate{profileRate > 0 ? ` (${money(profileRate, currency)})` : ""}
+          </button>
+        </>
+      )}
+    </div>
+  );
 }
 
 export function ProjectTeamRatesModal({
@@ -77,23 +146,24 @@ export function ProjectTeamRatesModal({
     },
   });
   const rows = q.data ?? [];
-  const [edits, setEdits] = useState<Record<string, { billable: string; cost: string }>>({});
+  const [edits, setEdits] = useState<Record<string, TeamRateEdit>>({});
   const [saving, setSaving] = useState(false);
-  const valueOf = (r: ProjectTeamRateRow) =>
+  const valueOf = (r: ProjectTeamRateRow): TeamRateEdit =>
     edits[r.userSourceId] ?? { billable: rateText(r.billableRate), cost: rateText(r.costRate) };
-  const edit = (r: ProjectTeamRateRow, field: "billable" | "cost", v: string) =>
-    setEdits((s) => ({ ...s, [r.userSourceId]: { ...valueOf(r), [field]: v } }));
+  const edit = (r: ProjectTeamRateRow, change: Partial<TeamRateEdit>) =>
+    setEdits((s) => ({ ...s, [r.userSourceId]: { ...valueOf(r), ...change } }));
 
   const save = async () => {
     const rates = changedTeamRates(rows, edits);
     for (const r of rates) {
+      const name = rows.find((row) => row.userSourceId === r.userSourceId)?.name ?? "";
       for (const [value, label] of [
         [r.billableRate, "the billable rate"],
         [r.costRate, "the cost rate"],
       ] as const) {
         const checked = checkedHourlyRate(value, label, { allowZero: false });
         if ("error" in checked) {
-          toast(checked.error, "error");
+          toast(name ? `${name}: ${checked.error}` : checked.error, "error");
           return;
         }
       }
@@ -149,7 +219,9 @@ export function ProjectTeamRatesModal({
         Rates for this project only. The billable rate values time on projects billed at "Team
         member rates": a change re-prices this project's time that isn't invoiced yet, and time
         already on an invoice keeps its rate. The cost rate is what Project Profitability subtracts
-        as labour. Leave a field blank to use the rate on the member's profile.
+        as labour. Leave a field blank to use the rate on the member's profile. A member who had no
+        rate when their profile rate changed keeps "No rate" here, so their time is billed at the
+        project's rate until you choose their profile rate.
       </p>
       {q.isLoading ? (
         <p className="muted">Loading…</p>
@@ -183,32 +255,50 @@ export function ProjectTeamRatesModal({
                     <td>
                       <MoneyInput
                         value={v.billable}
-                        onChange={(x) => edit(r, "billable", x)}
+                        onChange={(x) => edit(r, { billable: x, profileBillable: false })}
                         currency={currency}
                         ariaLabel={`Billable rate for ${r.name}`}
                         placeholder={
-                          r.billableRate === 0
-                            ? "No member rate"
+                          r.billableRate === 0 && !v.profileBillable
+                            ? "No rate"
                             : r.profileBillableRate > 0
                               ? `Profile: ${money(r.profileBillableRate, currency)}`
                               : "No rate"
                         }
                       />
+                      {r.billableRate === 0 && !v.billable.trim() ? (
+                        <FrozenNoRate
+                          billable
+                          usingProfile={!!v.profileBillable}
+                          profileRate={r.profileBillableRate}
+                          currency={currency}
+                          onUseProfile={(use) => edit(r, { profileBillable: use })}
+                        />
+                      ) : null}
                     </td>
                     <td>
                       <MoneyInput
                         value={v.cost}
-                        onChange={(x) => edit(r, "cost", x)}
+                        onChange={(x) => edit(r, { cost: x, profileCost: false })}
                         currency={currency}
                         ariaLabel={`Cost rate for ${r.name}`}
                         placeholder={
-                          r.costRate === 0
+                          r.costRate === 0 && !v.profileCost
                             ? "No cost rate"
                             : r.profileCostRate > 0
                               ? `Profile: ${money(r.profileCostRate, currency)}`
                               : "No rate"
                         }
                       />
+                      {r.costRate === 0 && !v.cost.trim() ? (
+                        <FrozenNoRate
+                          billable={false}
+                          usingProfile={!!v.profileCost}
+                          profileRate={r.profileCostRate}
+                          currency={currency}
+                          onUseProfile={(use) => edit(r, { profileCost: use })}
+                        />
+                      ) : null}
                     </td>
                   </tr>
                 );

@@ -279,11 +279,16 @@ export function hourlyRateProblem(value: MoneyInput, label = "the rate"): string
  * (null); otherwise a plain number with at most HOURLY_RATE_DECIMALS decimals, not negative and
  * not above MAX_MONEY_TEXT. `allowZero: false` refuses 0 (use blank to clear). Returns the rate or
  * an error message.
+ *
+ * `stored` is the rate already saved for this field. A value equal to it is accepted as is, even
+ * with more decimals (#680): rates saved before v0.7.2 can have 3 ("75.555"), and an edit that
+ * doesn't touch the rate must still save. They are never rounded silently, because the rate prices
+ * unbilled time; a new value must follow the rules.
  */
 export function checkedHourlyRate(
   value: unknown,
   label = "the rate",
-  options: { allowZero?: boolean } = {},
+  options: { allowZero?: boolean; stored?: number | null } = {},
 ): { rate: number | null } | { error: string } {
   if (value === null || value === undefined) return { rate: null };
   if (typeof value === "number" && !Number.isFinite(value))
@@ -293,6 +298,7 @@ export function checkedHourlyRate(
   const text = typeof value === "number" ? String(value) : value.trim();
   if (!text) return { rate: null };
   if (text.startsWith("-")) return { error: `${capitalize(label)} can't be negative.` };
+  if (isStoredRate(text, options.stored)) return { rate: options.stored };
   const problem = hourlyRateProblem(text, label);
   if (problem) return { error: problem };
   const minor = parseMinor(text, HOURLY_RATE_DECIMALS);
@@ -301,6 +307,13 @@ export function checkedHourlyRate(
   if (minor === 0 && options.allowZero === false)
     return { error: `Enter ${label} above 0, or leave it blank.` };
   return { rate: minor / 10 ** HOURLY_RATE_DECIMALS };
+}
+
+/** True when typed rate text is exactly a positive rate already saved (a legacy 3-decimal one, #680). */
+export function isStoredRate(text: string, stored: number | null | undefined): stored is number {
+  if (typeof stored !== "number" || !Number.isFinite(stored) || stored <= 0) return false;
+  const t = text.trim();
+  return /^\d*(\.\d*)?$/.test(t) && /\d/.test(t) && Number(t) === stored;
 }
 
 function capitalize(text: string): string {

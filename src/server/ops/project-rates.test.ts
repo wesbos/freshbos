@@ -431,3 +431,111 @@ describe("review of #602", () => {
     expect(await rates()).toEqual(before);
   });
 });
+
+describe("legacy 3-decimal member rates (#680)", () => {
+  it("saves a profile or Team Rates edit that leaves a rate from before v0.7.2 unchanged", async () => {
+    const lee = (
+      await call(ownerCookie, "POST", "/api/team-members", {
+        firstName: "Lee",
+        lastName: "Example",
+        email: "lee@example.com",
+        role: "employee",
+        billableRate: 75,
+        costRate: 40,
+      })
+    ).json.data.userSourceId as string;
+    const p = await newProject("Legacy rates");
+    expect(
+      (await call(ownerCookie, "PUT", `/api/team-members/${lee}`, { assignedProjectIds: [p] }))
+        .status,
+    ).toBe(200);
+    // What v0.7.1 could save: 3 decimals on the profile and on the project (migration 50).
+    for (const table of ["users", "memberships"]) {
+      const col = table === "users" ? "source_id" : "user_source_id";
+      t.sqlite
+        .prepare(
+          `UPDATE ${table} SET raw_json = json_set(raw_json, '$.billableRate', 75.555, '$.costRate', 40.125) WHERE ${col} = ?`,
+        )
+        .run(lee);
+    }
+    t.sqlite
+      .prepare(
+        "UPDATE project_member_rates SET billable_rate = 75.555, cost_rate = 40.125 WHERE project_source_id = ? AND user_source_id = ?",
+      )
+      .run(p, lee);
+
+    // Profile: the form sends the rates back as they are with another change.
+    const profile = await call(ownerCookie, "PUT", `/api/team-members/${lee}`, {
+      jobTitle: "Designer",
+      billableRate: 75.555,
+      costRate: "40.125",
+    });
+    expect(profile.status, JSON.stringify(profile.json)).toBe(200);
+    expect(profile.json.data.billableRate).toBe(75.555);
+    expect(profile.json.data.costRate).toBe(40.125);
+    // A new value still follows the rules.
+    const changed = await call(ownerCookie, "PUT", `/api/team-members/${lee}`, {
+      billableRate: "75.556",
+    });
+    expect(changed.status).toBe(400);
+
+    // Team Rates: the unchanged rate saves as is, next to a change to the cost rate.
+    const put = await call(ownerCookie, "PUT", `/api/projects/${p}/team-rates`, {
+      rates: [{ userSourceId: lee, billableRate: "75.555", costRate: "41" }],
+    });
+    expect(put.status, JSON.stringify(put.json)).toBe(200);
+    const row = (put.json.data as Array<Record<string, unknown>>).find(
+      (r) => r.userSourceId === lee,
+    );
+    expect(row).toMatchObject({ billableRate: 75.555, costRate: 41 });
+    const bad = await call(ownerCookie, "PUT", `/api/projects/${p}/team-rates`, {
+      rates: [{ userSourceId: lee, billableRate: "75.554" }],
+    });
+    expect(bad.status).toBe(400);
+  });
+});
+
+describe("a rate frozen at no rate (#683)", () => {
+  it("isn't copied by Duplicate: the copy uses the member's current profile rate", async () => {
+    const ray = (
+      await call(ownerCookie, "POST", "/api/team-members", {
+        firstName: "Ray",
+        lastName: "Example",
+        email: "ray@example.com",
+        role: "employee",
+      })
+    ).json.data.userSourceId as string;
+    const source = await newProject("Frozen");
+    const put = (body: Record<string, unknown>) =>
+      call(ownerCookie, "PUT", `/api/team-members/${ray}`, body);
+    expect((await put({ assignedProjectIds: [source] })).status).toBe(200);
+    expect((await put({ billableRate: 88.12 })).status).toBe(200);
+    const rateOn = async (project: string) =>
+      (
+        (await call(ownerCookie, "GET", `/api/projects/${project}/team-rates`)).json.data as Array<
+          Record<string, unknown>
+        >
+      ).find((r) => r.userSourceId === ray);
+    expect(await rateOn(source)).toMatchObject({ billableRate: 0 });
+
+    const copy = await newProject("Frozen (Copy)", { duplicateOf: source });
+    expect(await rateOn(copy)).toMatchObject({ billableRate: null, profileBillableRate: 88.12 });
+    const res = await call(ownerCookie, "POST", "/api/resources/timeEntries", {
+      duration: 7200,
+      isLogged: true,
+      startedAt: "2026-12-02T12:00:00",
+      identitySourceId: ray,
+      projectSourceId: copy,
+      clientSourceId: clientId,
+    });
+    expect(res.status, JSON.stringify(res.json)).toBe(201);
+    expect(await previewRates(copy)).toEqual([88.12]);
+
+    // Team Rates' "Use profile rate" sends null for the frozen rate.
+    const use = await call(ownerCookie, "PUT", `/api/projects/${source}/team-rates`, {
+      rates: [{ userSourceId: ray, billableRate: null }],
+    });
+    expect(use.status).toBe(200);
+    expect(await rateOn(source)).toMatchObject({ billableRate: null });
+  });
+});

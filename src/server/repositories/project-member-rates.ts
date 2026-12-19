@@ -29,9 +29,16 @@ const key = (projectSourceId: string, userSourceId: string) =>
 
 const nowIso = () => new Date().toISOString().slice(0, 19);
 
-/** A project rate typed in Team Rates: a positive rate, or null (blank: use the profile rate). */
-export function projectRateValue(value: unknown, label = "the rate"): number | null {
-  const checked = checkedHourlyRate(value, label, { allowZero: false });
+/**
+ * A project rate typed in Team Rates: a positive rate, or null (blank: use the profile rate). The
+ * rate already saved (`stored`) is accepted unchanged, even with 3 decimals from before v0.7.2 (#680).
+ */
+export function projectRateValue(
+  value: unknown,
+  label = "the rate",
+  stored?: number | null,
+): number | null {
+  const checked = checkedHourlyRate(value, label, { allowZero: false, stored });
   if ("error" in checked) throw new ProjectRateError(checked.error);
   return checked.rate;
 }
@@ -293,30 +300,48 @@ export function setProjectMemberRates(
   projectSourceId: string,
   entries: Array<{ userSourceId: string; billableRate?: unknown; costRate?: unknown }>,
 ): void {
-  // Every rate is checked before any is saved, so a bad one saves nothing.
-  for (const e of entries) {
-    if (e.billableRate !== undefined) projectRateValue(e.billableRate, "the billable rate");
-    if (e.costRate !== undefined) projectRateValue(e.costRate, "the cost rate");
-  }
-  for (const e of entries) {
-    const existing = db
+  const existingOf = (userSourceId: string) =>
+    db
       .select()
       .from(projectMemberRates)
       .where(
         and(
           eq(projectMemberRates.projectSourceId, projectSourceId),
-          eq(projectMemberRates.userSourceId, e.userSourceId),
+          eq(projectMemberRates.userSourceId, userSourceId),
         ),
       )
       .get();
-    const billableRate =
-      e.billableRate !== undefined
-        ? projectRateValue(e.billableRate, "the billable rate")
-        : (existing?.billableRate ?? null);
-    const costRate =
-      e.costRate !== undefined
-        ? projectRateValue(e.costRate, "the cost rate")
-        : (existing?.costRate ?? null);
+  // Every rate is checked before any is saved, so a bad one saves nothing. A rate already saved
+  // here or on the member's profile is accepted unchanged (#680: 3 decimals from before v0.7.2).
+  const profile = new Map(
+    listTeamMembers(db).map((m) => [
+      m.userSourceId,
+      { billable: m.billableRate, cost: m.costRate },
+    ]),
+  );
+  const checked = entries.map((e) => {
+    const existing = existingOf(e.userSourceId);
+    const known = (saved: number | null | undefined, fromProfile: number | undefined) =>
+      saved !== null && saved !== undefined && saved > 0 ? saved : fromProfile;
+    const p = profile.get(e.userSourceId);
+    return {
+      e,
+      existing,
+      billableRate:
+        e.billableRate !== undefined
+          ? projectRateValue(
+              e.billableRate,
+              "the billable rate",
+              known(existing?.billableRate, p?.billable),
+            )
+          : (existing?.billableRate ?? null),
+      costRate:
+        e.costRate !== undefined
+          ? projectRateValue(e.costRate, "the cost rate", known(existing?.costRate, p?.cost))
+          : (existing?.costRate ?? null),
+    };
+  });
+  for (const { e, existing, billableRate, costRate } of checked) {
     if (existing) {
       db.update(projectMemberRates)
         .set({ billableRate, costRate, updatedAt: nowIso() })
