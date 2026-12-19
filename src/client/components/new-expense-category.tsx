@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Plus } from "lucide-react";
 import type { GenericRow } from "../lib/api";
 import { useCreateResource } from "../lib/api";
+import { canonicalUncategorized, isUncategorizedName } from "../../shared/uncategorized";
 import { useToast } from "./toast";
 
 type CategoryRow = GenericRow & { parentSourceId?: string | null; visibilityState?: number | null };
@@ -53,6 +54,20 @@ export function NewExpenseCategory({
   const save = async () => {
     const trimmed = name.trim();
     if (!trimmed) return;
+    // "Uncategorised", "uncategorized"…: pick the one Uncategorized Expenses category (#687).
+    if (isUncategorizedName(trimmed)) {
+      const canonical = canonicalUncategorized(
+        categories.map((c) => ({ ...c, category: categoryName(c) })),
+      );
+      if (canonical) {
+        onCreated(String(canonical.sourceId), canonical.category);
+        toast(`Selected the existing "${canonical.category}" category`, "success");
+        setName("");
+        setParent("");
+        setOpen(false);
+        return;
+      }
+    }
     if (
       categories.some(
         (c) => categoryName(c).toLowerCase() === trimmed.toLowerCase() && parentOf(c) === parent,

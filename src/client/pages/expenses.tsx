@@ -65,8 +65,14 @@ import { validateExpenseListSearch } from "../lib/expense-search";
 import type { ExpenseListSearch } from "../lib/expense-search";
 import { useBusinessProfile, useToday } from "../lib/business";
 import { fromMinor, toMinor } from "../../shared/business";
-import { currencyMinor, formatCurrencyMinor, storedMoney } from "../../shared/money";
 import {
+  currencyMinor,
+  formatCurrencyMinor,
+  roundMinorToCurrency,
+  storedMoney,
+} from "../../shared/money";
+import {
+  canonicalUncategorized,
   foldUncategorized,
   isUncategorizedName,
   UNCATEGORIZED_LABEL,
@@ -3346,6 +3352,26 @@ function ImportExpensesCsvModal({
     }
     return m;
   }, [categoriesQuery.data]);
+  const categoryNameById = useMemo(
+    () =>
+      new Map(
+        (categoriesQuery.data ?? []).map((c) => {
+          const raw = parseRaw(c);
+          return [String(c.sourceId), String(c.title ?? raw.category ?? raw.name ?? "").trim()];
+        }),
+      ),
+    [categoriesQuery.data],
+  );
+  const uncategorizedId = useMemo(() => {
+    const canonical = canonicalUncategorized(
+      (categoriesQuery.data ?? []).map((c) => ({
+        sourceId: String(c.sourceId ?? ""),
+        category: String(c.title ?? parseRaw(c).category ?? parseRaw(c).name ?? ""),
+        visibilityState: (c as { visibilityState?: number | null }).visibilityState ?? 0,
+      })),
+    );
+    return canonical?.sourceId || null;
+  }, [categoriesQuery.data]);
 
   // Step 2: the rows to import, each with its duplicate check and whether it is ticked.
   const [preview, setPreview] = useState<{
@@ -3379,9 +3405,19 @@ function ImportExpensesCsvModal({
     rows.forEach((r, i) => {
       const line = i + 2;
       const vendor = (r.vendor ?? r.merchant ?? "").trim();
-      const amount = parseAmount(r.amount);
       const date = (r.date ?? "").trim() || today;
       const currency = (r.currency ?? "").trim().toUpperCase() || baseCurrency;
+      // Rounded to what the currency holds before the "positive" check (#687): 0.01 JPY is ¥0.
+      const parsedAmount = parseAmount(r.amount);
+      const amount =
+        parsedAmount === null
+          ? null
+          : Number(
+              formatCurrencyMinor(
+                roundMinorToCurrency(currencyMinor(parsedAmount, currency), currency),
+                currency,
+              ),
+            );
       if (!vendor) problems.push(`Line ${line}: missing vendor`);
       if (amount === null || amount <= 0)
         problems.push(`Line ${line}: amount must be a positive number`);
@@ -3390,14 +3426,24 @@ function ImportExpensesCsvModal({
       if (!/^[A-Z]{3}$/.test(currency))
         problems.push(`Line ${line}: currency must be a 3-letter code`);
       const catName = (r.category ?? "").trim();
-      const catId = catName ? categoryIdByName.get(catName.toLowerCase()) : undefined;
-      if (catName && !catId) problems.push(`Line ${line}: unknown category "${catName}"`);
+      // Every Uncategorized spelling is the one Uncategorized Expenses category (#687), or none.
+      const catId = !catName
+        ? undefined
+        : isUncategorizedName(catName)
+          ? (uncategorizedId ?? "")
+          : categoryIdByName.get(catName.toLowerCase());
+      if (catName && catId === undefined)
+        problems.push(`Line ${line}: unknown category "${catName}"`);
       valid.push({
         date,
         vendor,
         title: vendor,
         ...(catId
-          ? { categorySourceId: catId, category_source_id: catId, category_name: catName }
+          ? {
+              categorySourceId: catId,
+              category_source_id: catId,
+              category_name: categoryNameById.get(catId) ?? catName,
+            }
           : {}),
         amount,
         currency_code: currency,

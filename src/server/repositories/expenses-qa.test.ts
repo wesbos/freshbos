@@ -325,6 +325,26 @@ describe("expense validation", () => {
 });
 
 describe("expense categories", () => {
+  it("refuses a second Uncategorized category under another spelling (#687)", () => {
+    const db = setup();
+    const canon = any(
+      createTypedResource(db, "expenseCategories", { category: "Uncategorized Expenses" }),
+    );
+    for (const name of ["uncategorised", "UNCATEGORIZED", "Uncategorized expense"])
+      expect(() => createTypedResource(db, "expenseCategories", { category: name })).toThrow(
+        /"Uncategorized Expenses" already exists/,
+      );
+    const other = any(createTypedResource(db, "expenseCategories", { category: "Travel" }));
+    expect(() =>
+      updateTypedResource(db, "expenseCategories", other.sourceId, { category: "Uncategorised" }),
+    ).toThrow(/already exists/);
+    // Renaming the one Uncategorized category itself is fine.
+    updateTypedResource(db, "expenseCategories", canon.sourceId, { category: "Uncategorized" });
+    expect(any(getResource(db, "expenseCategories", canon.sourceId)).category).toBe(
+      "Uncategorized",
+    );
+  });
+
   // Was a bug: categories could not be renamed, hidden or deleted.
   it("renames, hides and shows a category", () => {
     const db = setup();
