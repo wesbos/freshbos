@@ -18,7 +18,7 @@ const SECTION_TITLES: Record<string, string> = {
   expenses: "Expenses",
   bills: "Bills",
   vendors: "Vendors",
-  uploads: "Uploads",
+  uploads: "Document inbox",
   projects: "Projects",
   "time-tracking": "Time Tracking",
   accounting: "Accounting",

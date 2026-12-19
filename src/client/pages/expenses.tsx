@@ -107,11 +107,21 @@ import { MarkAsBillPaymentModal } from "./expense-bill-payment";
 import { bulkExpenseInvoice } from "./expense-bulk-invoice";
 import { ExportExpensesModal, expensesToExport } from "./expense-export";
 import type { ExportFilter } from "./expense-export";
+import {
+  DocumentInbox,
+  InboxPayment,
+  inboxItems,
+  OpenBillNotice,
+  OriginalDocument,
+  documentRef,
+} from "./document-inbox";
+import type { InboxItem, InboxAction, PaymentDetails } from "./document-inbox";
 import { DecimalInput } from "../components/decimal-input";
 
 // ─── Local Types & Hooks for Expenses / Files ────────────────────────────────
 
 export type FileRow = {
+  inbox_origin?: "email" | "upload" | null;
   id?: number;
   source_id: string;
   original_filename?: string | null;
@@ -2439,7 +2449,12 @@ function ExpenseDetailReceiptDrawer({
   }
 
   async function handleRemoveReceipt() {
-    if (!window.confirm("Remove the receipt from this expense? The file stays in Uploads.")) return;
+    if (
+      !window.confirm(
+        "Remove the receipt from this expense? The file stays in the document inbox under All files.",
+      )
+    )
+      return;
     try {
       await updateExpense.mutateAsync({ sourceId, patch: { receiptFileSourceId: null } });
       setUploadedPreviewUrl(null);
@@ -3743,7 +3758,7 @@ type ReceiptScanResponse =
   | { scanned: false; reason: string };
 
 /** An emailed receipt waiting for review (GET /api/expenses/drafts). Not an expense yet. */
-type ExpenseDraft = {
+export type ExpenseDraft = {
   sourceId: string;
   staffName: string | null;
   fileSourceId: string | null;
@@ -3844,27 +3859,30 @@ function UploadReceiptToExpenseModal({
   categoryOptions,
   onClose,
   onCreated,
-  initialFile,
+  inboxItem,
   draft,
+  onReviewPayment,
 }: {
   categoryOptions: Array<{ id: string; name: string }>;
   onClose: () => void;
   onCreated: () => void;
-  initialFile?: { name: string; sourceId?: string; mediaType?: string };
+  inboxItem?: InboxItem;
+  onReviewPayment?: (details: PaymentDetails) => void;
   /** An emailed receipt to review: the form starts from what was read, and saving posts it. */
   draft?: ExpenseDraft;
 }) {
   const toast = useToast();
   const qc = useQueryClient();
-  const createExpense = useCreateResource("expenses");
+  const initialFile = inboxItem?.file;
+  const createExpense = useCreateResource("expenses", { idempotent: Boolean(inboxItem) });
   const duplicates = useDuplicateExpenseCheck();
   const today = useToday();
   const [file, setFile] = useState<File | null>(null);
   const [vendor, setVendor] = useState(() =>
     draft
       ? draftText(draft, "vendor")
-      : initialFile?.name
-        ? initialFile.name.replace(/\.[^.]+$/, "").replaceAll(/[-_]/g, " ")
+      : initialFile?.original_filename
+        ? initialFile.original_filename.replace(/\.[^.]+$/, "").replaceAll(/[-_]/g, " ")
         : "",
   );
   const [category, setCategory] = useState(() => draftText(draft, "categorySourceId"));
@@ -3929,8 +3947,8 @@ function UploadReceiptToExpenseModal({
 
   // A document picked from Uploads is read as soon as scanning is known to be available.
   useEffect(() => {
-    if (!draft && scanAvailable && initialFile?.sourceId) void scan(initialFile.sourceId);
-  }, [scanAvailable, initialFile?.sourceId, draft]);
+    if (!draft && scanAvailable && initialFile?.source_id) void scan(initialFile.source_id);
+  }, [scanAvailable, initialFile?.source_id, draft]);
 
   /** Saves the reviewed draft: the expense is created now, and the lock date is checked now. */
   async function saveDraft(d: ExpenseDraft, amountNum: number) {
@@ -3960,7 +3978,7 @@ function UploadReceiptToExpenseModal({
   async function discardDraft(d: ExpenseDraft) {
     if (
       !window.confirm(
-        "Discard this receipt? It won't become an expense. The file stays in Uploads.",
+        "Discard this receipt? It won't become an expense. The document will stay in the inbox for manual review.",
       )
     )
       return;
@@ -4019,8 +4037,8 @@ function UploadReceiptToExpenseModal({
       taxInclusive: true,
       ...(draft
         ? { draftSourceId: draft.sourceId }
-        : uploadedId || initialFile?.sourceId
-          ? { receiptFileSourceId: uploadedId ?? initialFile?.sourceId }
+        : uploadedId || initialFile?.source_id
+          ? { receiptFileSourceId: uploadedId ?? initialFile?.source_id }
           : {}),
     });
     if (decision !== "save") return;
@@ -4028,7 +4046,7 @@ function UploadReceiptToExpenseModal({
       await saveDraft(draft, amountNum);
       return;
     }
-    if (!file && !initialFile?.sourceId) {
+    if (!file && !initialFile?.source_id) {
       toast("Choose a receipt file", "error");
       return;
     }
@@ -4038,7 +4056,7 @@ function UploadReceiptToExpenseModal({
       // A document already in Uploads is linked as it is; only a newly picked file is uploaded.
       // A file already uploaded for scanning is linked too, not uploaded a second time.
       const existingFileId =
-        uploadedId ?? (!file && initialFile?.sourceId ? initialFile.sourceId : null);
+        uploadedId ?? (!file && initialFile?.source_id ? initialFile.source_id : null);
       let createdId = "";
       try {
         const res = (await createExpense.mutateAsync({
@@ -4053,7 +4071,11 @@ function UploadReceiptToExpenseModal({
           currencyCode: currency,
           notes,
           ...(tax ? { taxName1: tax.name, taxAmount1: tax.amount, taxInclusive: true } : {}),
-          ...(existingFileId ? { receiptFileSourceId: existingFileId } : {}),
+          ...(inboxItem?.file.inbox_origin
+            ? { inboxDocument: documentRef(inboxItem) }
+            : existingFileId
+              ? { receiptFileSourceId: existingFileId }
+              : {}),
         })) as { data?: { sourceId?: string; source_id?: string } };
         createdId = String(res?.data?.sourceId ?? res?.data?.source_id ?? "");
       } catch (err) {
@@ -4118,7 +4140,7 @@ function UploadReceiptToExpenseModal({
               Read from an emailed receipt
               {draft.staffName ? ` sent by ${draft.staffName}` : ""}. It isn't in your books until
               you save it.{" "}
-              {draft.fileSourceId ? (
+              {draft.fileSourceId && !inboxItem ? (
                 <a
                   href={`/api/files/${encodeURIComponent(draft.fileSourceId)}/content`}
                   target="_blank"
@@ -4129,6 +4151,13 @@ function UploadReceiptToExpenseModal({
               ) : null}
             </div>
           ) : null}
+          {inboxItem && <OriginalDocument item={inboxItem} />}
+          {onReviewPayment && (
+            <OpenBillNotice
+              details={{ vendor, amount, currency, date }}
+              onReview={onReviewPayment}
+            />
+          )}
           {!initialFile && !draft && (
             <div className="field">
               <CameraCaptureButton
@@ -4750,8 +4779,18 @@ export function BillsPage() {
 }
 
 /** New Bill or Edit Bill in a dialog: the shared bill form (src/client/pages/bill-form.tsx). */
-function BillEditorModal({ bill, onClose }: { bill?: GenericRow; onClose: () => void }) {
-  const form = useBillForm({ bill, onSaved: onClose });
+function BillEditorModal({
+  bill,
+  inboxItem,
+  onClose,
+  onSaved,
+}: {
+  bill?: GenericRow;
+  inboxItem?: InboxItem;
+  onClose: () => void;
+  onSaved?: () => void;
+}) {
+  const form = useBillForm({ bill, inboxItem, onSaved: onSaved ?? onClose });
   return (
     <LocalModal
       title={bill ? `Edit Bill ${String(parseRaw(bill).bill_number ?? bill.sourceId)}` : "New Bill"}
@@ -5366,7 +5405,20 @@ export function UploadsPage() {
   const [mediaFilter, setMediaFilter] = useState("");
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");
   const [previewFile, setPreviewFile] = useState<FileRow | null>(null);
-  const [expenseModalFile, setExpenseModalFile] = useState<FileRow | null>(null);
+  const draftsQuery = useExpenseDrafts();
+  const [review, setReview] = useState<{
+    item: InboxItem;
+    action: InboxAction;
+    details?: PaymentDetails;
+  } | null>(null);
+  const [archive, setArchive] = useState(false);
+  const can = useCanRequest();
+  const close = () => setReview(null);
+  function saved() {
+    close();
+    void qc.invalidateQueries({ queryKey: ["files"] });
+    void qc.invalidateQueries({ queryKey: ["expenses"] });
+  }
   const [uploading, setUploading] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -5409,19 +5461,14 @@ export function UploadsPage() {
     return list;
   }, [categoriesQuery.data]);
 
-  // Documents not yet linked to an expense/bill (server state, survives reloads).
-  const unlinkedFiles = useMemo(() => {
-    const linked = new Set(allFiles.filter((f) => f.entity_source_id).map((f) => f.source_id));
-    const seen = new Set<string>();
-    return allFiles.filter((f) => {
-      if (linked.has(f.source_id) || seen.has(f.source_id)) return false;
-      seen.add(f.source_id);
-      return true;
-    });
-  }, [allFiles]);
+  const items = useMemo(
+    () => inboxItems(allFiles, draftsQuery.data ?? []),
+    [allFiles, draftsQuery.data],
+  );
 
-  async function handleUploadFiles(fileList: FileList | null) {
-    if (!fileList || fileList.length === 0) return;
+  async function handleUploadFiles(fileList: FileList | File[] | null) {
+    if (uploading || !fileList?.length) return;
+    setArchive(false);
     setUploading(true);
     let ok = 0;
     const failures: string[] = [];
@@ -5524,9 +5571,9 @@ export function UploadsPage() {
       render: (f) => (
         <div>
           <div className="ui-cell-primary" style={{ fontWeight: 500 }}>
-            {f.entity_type ? `${f.entity_type} #${f.entity_source_id ?? ""}` : "Expense Attachment"}
+            {f.entity_type ? `${f.entity_type} #${f.entity_source_id ?? ""}` : "Unfiled"}
           </div>
-          <div className="ui-cell-sub">{f.relation || "receipt"}</div>
+          <div className="ui-cell-sub">{f.relation || ""}</div>
         </div>
       ),
     },
@@ -5562,177 +5609,13 @@ export function UploadsPage() {
           <button type="button" className="btn sm" onClick={() => setPreviewFile(f)}>
             <Eye size={13} /> Preview
           </button>
-          <button
-            type="button"
-            className="btn sm"
-            onClick={() => setExpenseModalFile(f)}
-            title="New Expense from Receipt"
-          >
-            <Plus size={13} /> Expense
-          </button>
         </div>
       ),
     },
   ];
 
-  return (
+  const allDocuments = archive && (
     <>
-      <PageHeader
-        title="Documents"
-        actions={
-          <>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept={RECEIPT_ACCEPT}
-              style={{ display: "none" }}
-              onChange={(e) => handleUploadFiles(e.target.files)}
-            />
-            <button
-              type="button"
-              className="btn primary"
-              style={{ background: "#22a722", borderColor: "#1d921d" }}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <Upload size={15} /> Upload Documents
-            </button>
-          </>
-        }
-      />
-
-      {/* 3-Step Onboarding Banner */}
-      <OnboardingBanner
-        storageKey="fb-onboard-documents-v2"
-        headline="Accounting Documents Made Simple"
-        columns={[
-          {
-            title: "Upload Documents",
-            description: "Upload receipts and bills (PDF, JPEG, PNG) to keep them with your books.",
-            ctaLabel: "Upload now",
-            onCtaClick: () => fileInputRef.current?.click(),
-            illustration: "expense-receipt",
-          },
-          {
-            title: "Review the Details",
-            description: "Turn each uploaded document into an expense with its receipt attached.",
-            ctaLabel: "Upload now",
-            onCtaClick: () => fileInputRef.current?.click(),
-            illustration: "expense-categories",
-          },
-          {
-            title: "Keep a digital copy",
-            description: "Stay organized and store a copy of your receipts for tax.",
-            ctaLabel: "Upload now",
-            onCtaClick: () => fileInputRef.current?.click(),
-            illustration: "expense-bank",
-          },
-        ]}
-      />
-
-      {/* Documents to Review Section */}
-      <section className="card" style={{ marginBottom: 22 }}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "16px 20px",
-            borderBottom: "1px solid #e2e8f0",
-          }}
-        >
-          <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: "#0f172a" }}>
-            Documents to Review
-          </h2>
-          <button type="button" className="btn sm" onClick={() => fileInputRef.current?.click()}>
-            <Plus size={14} /> Upload Document
-          </button>
-        </div>
-
-        <div style={{ overflowX: "auto" }}>
-          <table className="ui-table">
-            <thead>
-              <tr>
-                <th>Document</th>
-                <th>Type</th>
-                <th>Uploaded</th>
-                <th style={{ textAlign: "right" }}>Size</th>
-                <th style={{ width: 160 }} />
-              </tr>
-            </thead>
-            <tbody>
-              {unlinkedFiles.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={5}
-                    style={{ textAlign: "center", padding: "28px 16px", color: "#64748b" }}
-                  >
-                    {uploading
-                      ? "Uploading…"
-                      : allFiles.length === 0
-                        ? "No documents yet. Upload a receipt or bill to get started."
-                        : "Nothing to review: every document is attached to an expense or bill."}
-                  </td>
-                </tr>
-              ) : (
-                unlinkedFiles.map((f) => {
-                  const mime = String(f.media_type ?? "").toLowerCase();
-                  return (
-                    <tr key={f.source_id}>
-                      <td className="ui-cell-primary">
-                        <button
-                          type="button"
-                          style={{
-                            border: 0,
-                            background: "transparent",
-                            padding: 0,
-                            cursor: "pointer",
-                            color: "inherit",
-                            fontWeight: 600,
-                          }}
-                          onClick={() => setPreviewFile(f)}
-                        >
-                          {f.original_filename || f.source_id}
-                        </button>
-                      </td>
-                      <td>
-                        {mime.includes("pdf")
-                          ? "PDF"
-                          : mime.startsWith("image/")
-                            ? "Image"
-                            : mime || "—"}
-                      </td>
-                      <td>{f.downloaded_at ? formatDate(f.downloaded_at) : "—"}</td>
-                      <td style={{ textAlign: "right" }} className="ui-cell-sub">
-                        {formatBytes(f.byte_length)}
-                      </td>
-                      <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                        <button
-                          type="button"
-                          className="btn sm"
-                          onClick={() => setExpenseModalFile(f)}
-                        >
-                          <Receipt size={13} /> Create Expense
-                        </button>{" "}
-                        <button
-                          type="button"
-                          className="btn sm ghost"
-                          aria-label={`Delete ${f.original_filename || f.source_id}`}
-                          title="Delete"
-                          onClick={() => handleDeleteFile(f)}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
       {/* All uploaded / imported documents */}
       <div
         style={{
@@ -5788,7 +5671,7 @@ export function UploadsPage() {
 
       {viewMode === "table" ? (
         <DataTable<FileRow>
-          title={`All Reviewed & Downloaded Documents (${filteredFiles.length.toLocaleString()})`}
+          title={`All documents (${filteredFiles.length.toLocaleString()})`}
           rows={filteredFiles}
           columns={fileColumns}
           rowKey={(f) => f.source_id}
@@ -5883,7 +5766,71 @@ export function UploadsPage() {
           </div>
         </div>
       )}
+    </>
+  );
 
+  return (
+    <>
+      <PageHeader
+        title="Document inbox"
+        actions={
+          <div className="inbox-upload">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={RECEIPT_ACCEPT}
+              style={{ display: "none" }}
+              onChange={(e) => void handleUploadFiles(e.target.files)}
+            />
+            <CameraCaptureButton
+              disabled={uploading}
+              onFile={(file) => void handleUploadFiles([file])}
+            />
+            <button
+              type="button"
+              className="btn primary"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload size={15} /> {uploading ? "Uploading…" : "Upload files"}
+            </button>
+          </div>
+        }
+      />
+      <div className="inbox-switch">
+        <button type="button" aria-pressed={!archive} onClick={() => setArchive(false)}>
+          To review ({items.length})
+        </button>
+        <button type="button" aria-pressed={archive} onClick={() => setArchive(true)}>
+          All files
+        </button>
+      </div>
+      {archive ? (
+        allDocuments
+      ) : filesQuery.isError || draftsQuery.isError ? (
+        <div role="alert" className="notice">
+          Could not load the inbox.{" "}
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => {
+              void filesQuery.refetch();
+              void draftsQuery.refetch();
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      ) : filesQuery.isLoading || draftsQuery.isLoading ? (
+        <p role="status">Loading documents…</p>
+      ) : (
+        <DocumentInbox
+          items={items}
+          onReview={(item, action) => setReview({ item, action })}
+          onDelete={handleDeleteFile}
+        />
+      )}
       {/* Live Document Binary Preview Modal */}
       {previewFile && (
         <LocalModal
@@ -5892,24 +5839,29 @@ export function UploadsPage() {
           wide
           footer={
             <>
-              <button
-                type="button"
-                className="btn danger"
-                onClick={() => handleDeleteFile(previewFile)}
-              >
-                <Trash2 size={14} /> Delete
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  const target = previewFile;
-                  setPreviewFile(null);
-                  setExpenseModalFile(target);
-                }}
-              >
-                <Plus size={14} /> New Expense from Receipt
-              </button>
+              {can("DELETE", "/api/files/" + encodeURIComponent(previewFile.source_id)) &&
+                draftsQuery.isSuccess &&
+                !draftsQuery.data.some((d) => d.fileSourceId === previewFile.source_id) && (
+                  <button
+                    type="button"
+                    className="btn danger"
+                    onClick={() => handleDeleteFile(previewFile)}
+                  >
+                    <Trash2 size={14} /> Delete
+                  </button>
+                )}
+              {!previewFile.entity_source_id && previewFile.storage_status === "downloaded" && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setReview({ item: { file: previewFile }, action: "expense" });
+                    setPreviewFile(null);
+                  }}
+                >
+                  Create Expense
+                </button>
+              )}
               <a
                 href={`/api/files/${encodeURIComponent(previewFile.source_id)}/content`}
                 download={previewFile.original_filename || previewFile.source_id}
@@ -5970,20 +5922,24 @@ export function UploadsPage() {
         </LocalModal>
       )}
 
-      {/* Create Expense from Selected File Modal */}
-      {expenseModalFile && (
+      {review?.action === "bill" && (
+        <BillEditorModal inboxItem={review.item} onClose={close} onSaved={saved} />
+      )}
+      {review?.action === "payment" && (
+        <InboxPayment item={review.item} details={review.details} onClose={close} onSaved={saved} />
+      )}
+      {review?.action === "expense" && (
         <UploadReceiptToExpenseModal
           categoryOptions={categoryOptions}
-          initialFile={{
-            name: expenseModalFile.original_filename || expenseModalFile.source_id,
-            sourceId: expenseModalFile.source_id,
-            mediaType: expenseModalFile.media_type ?? undefined,
-          }}
-          onClose={() => setExpenseModalFile(null)}
-          onCreated={async () => {
-            await qc.invalidateQueries({ queryKey: ["expenses"] });
-            setExpenseModalFile(null);
-          }}
+          draft={review.item.draft}
+          onReviewPayment={
+            can("POST", "/api/resources/billPayments")
+              ? (details) => setReview({ item: review.item, action: "payment", details })
+              : undefined
+          }
+          inboxItem={review.item}
+          onClose={close}
+          onCreated={saved}
         />
       )}
     </>

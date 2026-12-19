@@ -151,10 +151,49 @@ function fileLinksOf(ctx: OpContext, fileSourceId: string): LinkRef[] {
   ).map((l) => ({ entityType: l.entity_type, entitySourceId: l.entity_source_id }));
 }
 
+/** A new capture has no parent yet. Keep project files, logos and imports out of the inbox. */
+function uploadMetadata(row: Record<string, unknown>): Record<string, unknown> {
+  try {
+    return JSON.parse(String(row.raw_json ?? "{}")) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+export function inboxOrigin(row: Record<string, unknown>) {
+  const meta = uploadMetadata(row);
+  if (row.storage_status !== "stored" || !row.local_path || meta.entitySourceId) return null;
+  if (meta.origin === "email") return "email";
+  return meta.origin === "upload" && (meta.entityType === "expense" || meta.entityType === "bill")
+    ? "upload"
+    : null;
+}
+
+// Unfiled documents have no file_links yet. Apply the sender's expense scope here too.
+function unfiledAccess(ctx: OpContext) {
+  const permissions = ctx.session?.member.permissions;
+  const scope = scopeOf(ctx);
+  return (row: Record<string, unknown>) => {
+    const meta = uploadMetadata(row);
+    if (meta.entityType === "bill") return Boolean(permissions?.modules.bills);
+    if (meta.origin !== "email" && meta.entityType !== "expense") return true;
+    if (meta.origin === "email" && !permissions?.modules.expenses) return false;
+    return (
+      !meta.uploadedBy || scope.expenses === "all" || scope.ownerIds.has(String(meta.uploadedBy))
+    );
+  };
+}
+
 /** 404 (not 403, so IDs leak nothing) when the file is linked to a record the member can't use. */
 export function assertFileAllowed(ctx: OpContext, fileSourceId: string, access: FileAccess): void {
-  if (!linksAllowed(ctx, fileLinksOf(ctx, fileSourceId), access))
-    throw new OpError(404, "File not found");
+  const links = fileLinksOf(ctx, fileSourceId);
+  if (!links.length) {
+    const row = ctx.sqlite
+      .prepare("SELECT raw_json FROM files WHERE source_id = ?")
+      .get(fileSourceId) as Record<string, unknown> | undefined;
+    if (row && !unfiledAccess(ctx)(row)) throw new OpError(404, "File not found");
+  }
+  if (!linksAllowed(ctx, links, access)) throw new OpError(404, "File not found");
 }
 
 export const list = defineOp({
@@ -182,7 +221,14 @@ export const list = defineOp({
     const allowed = new Set(
       [...linksByFile].filter(([, links]) => linksAllowed(ctx, links, "read")).map(([id]) => id),
     );
-    return { data: rows.filter((row) => allowed.has(String(row.source_id))) };
+    const visible = unfiledAccess(ctx);
+    return {
+      data: rows
+        .filter(
+          (row) => allowed.has(String(row.source_id)) && (row.entity_source_id || visible(row)),
+        )
+        .map((row) => ({ ...row, inbox_origin: row.entity_source_id ? null : inboxOrigin(row) })),
+    };
   },
 });
 
@@ -208,7 +254,13 @@ export const upload = defineOp({
       )
     )
       throw new OpError(404, `${input.entityType} not found`);
-    const file = await storeUpload(ctx, input);
+    const file = await storeUpload(
+      ctx,
+      input,
+      !input.entitySourceId && input.entityType === "expense"
+        ? { uploadedBy: ctx.session?.userSourceId }
+        : {},
+    );
     ctx.services.recordEvent("files.upload", "domain-api", {
       fileSourceId: file.sourceId,
       entityType: input.entityType,

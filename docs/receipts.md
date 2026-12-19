@@ -2,13 +2,21 @@
 
 Freshbos can read receipts for you, like FreshBooks' [receipt scanning](https://support.freshbooks.com/hc/en-us/articles/4411170164109-How-do-I-scan-my-expense-receipts): upload a photo or PDF of a receipt and the merchant, date, total, tax and currency are filled in for you to check. Team members can also email receipts to an address and find them waiting in Expenses.
 
-Both are optional. With AI off, uploading a receipt works as before (you type the details in), and emailed receipts land in **Expenses → Uploads** for you to turn into expenses.
+## Document inbox
+
+Open **Expenses → Document inbox** (`/uploads`) to review uploaded files, photos and emailed receipts together. On a phone, **Take a photo** opens the camera on supported devices. Scanning is optional. Uploading, previewing or cancelling leaves the books unchanged.
+
+- **New expense** records a purchase that has no bill. Check any possible duplicate before saving.
+- **Unpaid bill** creates a supplier bill with the original attached.
+- **Bill payment** records money already paid toward an existing bill. Choose the bill, amount, date and method. A partial payment reduces the balance. Both the original bill and proof of payment stay on that bill.
+
+The last two actions require access to Bills. Saving removes the document from **To review**. **All files** includes filed documents and imports. If a save fails, the document stays available for review.
 
 ## Receipt scanning
 
 1. In **Settings → AI**, choose a provider and save it. Receipt scanning uses the same provider and API key as [AI categorization](ai-categorization.md).
 2. Under **Receipt scanning**, read what is sent and to whom, tick the acknowledgement and click **Turn on receipt scanning**.
-3. In **Expenses**, use **Create Expense from Receipt** (or open a document in **Uploads**). Freshbos reads the receipt as soon as you pick it and fills in the merchant, date, amount, currency, the tax and a category. Check them, then click **Create Expense**.
+3. In **Expenses**, use **Create Expense from Receipt** (or choose **New expense** in the **Document inbox**). Freshbos reads the receipt as soon as you pick it and fills in the merchant, date, amount, currency, the tax and a category. Check them, then click **Create Expense**.
 
 The whole receipt image or PDF is sent to the provider. Changing the provider turns receipt scanning off again, so a new provider never receives receipts you didn't agree to send it.
 
@@ -32,10 +40,7 @@ Bills are read the same way. In **Bills → New Bill → Upload Bill**, pick the
 
 ## Emailing receipts in
 
-Team members forward or send receipts to one address, for example `receipts@books.example.com`. Each PDF or image attached becomes:
-
-- a **draft** for the person who sent it, when receipt scanning is on and a total could be read. It's listed under **Receipts to review** on the Expenses page with a **Review** badge. Open it, check what was read, and **Save Expense** to create the expense, or **Discard** it (the file stays in Uploads);
-- otherwise a document in **Expenses → Uploads**, to turn into an expense with **Create Expense**.
+Team members can forward receipts to one address, for example `receipts@books.example.com`. Each supported attachment appears once in the **Document inbox**. If scanning reads a total, the document also appears under **Receipts to review** on the Expenses page as a draft for the sender. Both views use the same draft. Saving from either clears the review in both. Discarding a scan removes the draft and keeps the document in the inbox for manual review.
 
 A draft is not an expense. It doesn't reach the ledger, reports, the tax summary, bank matching or expense webhooks until it's saved. Saving checks the lock date (Settings → Accounting) at that moment, so a receipt dated in a locked period can't be saved into it. Employees see, save and discard only their own drafts. Discarding a draft doesn't need the Delete Records permission, because a draft was never in the books.
 
@@ -61,7 +66,7 @@ Emailed receipts use [Cloudflare Email Routing](https://developers.cloudflare.co
 
 Nothing needs adding to `cloudflare.config.ts` for the Worker to receive mail: the `email()` handler in `src/server.ts` is part of every deploy.
 
-To check it, send a receipt from your own sign-in address. A rejected message bounces with the reason; accepted ones show up in **Expenses** (or **Uploads**) within a few seconds. **Email → Email Routing → Activity log** in the dashboard shows each message and whether the Worker handled or rejected it.
+To check it, send a receipt from your own sign-in address. A rejected message bounces with the reason; accepted ones show up in the **Document inbox** within a few seconds. **Email → Email Routing → Activity log** in the dashboard shows each message and whether the Worker handled or rejected it.
 
 ### Local development
 
@@ -72,14 +77,16 @@ curl -X POST 'http://localhost:5173/cdn-cgi/local/email?from=jane@example.com&to
   --data-binary @receipt.eml
 ```
 
-The `From:` header of the message must be a team member of your local install. Without remote bindings the receipt lands in Uploads, since Workers AI doesn't run locally (see [AI categorization → Local development](ai-categorization.md#local-development)).
+The `From:` header of the message must be a team member of your local install. Without remote bindings the receipt lands in the document inbox, since Workers AI doesn't run locally (see [AI categorization → Local development](ai-categorization.md#local-development)).
 
 ## API
+
+`GET /api/files` marks eligible unfiled rows with `inbox_origin` (`upload` or `email`). Join drafts by file ID. To file a document, include `inboxDocument: { fileSourceId, draftSourceId? }` when creating an expense, bill or bill payment through `/api/resources`. For a scanned email, pass its draft ID for bills and payments, or use the existing draft save endpoint for an expense. The server checks access, the current link and the draft within the create transaction. A stale review returns 409.
 
 - `GET /api/expenses/scan-receipt`: whether scanning is available, and if not, why.
 - `POST /api/expenses/scan-receipt` `{ fileSourceId }`: reads an uploaded file (from `POST /api/files/upload`) and returns `{ scanned: true, fields: { vendor, date, total, tax, taxName, currency }, category }`, or `{ scanned: false, reason }`. Nothing is saved.
 - `POST /api/bills/uploads` (multipart `file`): stores a vendor's bill to scan, not yet attached to a bill. Returns `{ data: { sourceId } }`.
-- `POST /api/bills/scan` `{ fileSourceId }`: reads a bill uploaded with `POST /api/bills/uploads` and returns `{ scanned: true, fields: { vendor, billNumber, date, dueDate, total, tax, taxName, currency } }`, or `{ scanned: false, reason }`. Nothing is saved. Other uploads (receipts, invoice attachments) answer 404.
+- `POST /api/bills/scan` `{ fileSourceId }`: reads a bill uploaded with `POST /api/bills/uploads` and returns `{ scanned: true, fields: { vendor, billNumber, date, dueDate, total, tax, taxName, currency } }`, or `{ scanned: false, reason }`. Nothing is saved. Users with both Expenses and Bills can also scan an unfiled document in their inbox. Unrelated attachments still return 404.
 - `POST /api/bills/:id/files/:fileSourceId` attaches that upload to the saved bill. `GET /api/bills/:id/files` lists a bill's documents, `GET` and `DELETE /api/bills/:id/files/:fileSourceId` open and remove one, and `POST /api/bills/:id/files` uploads one straight to the bill.
 
 Bill documents follow the Bills permission: a role with Bills but not Expenses can upload, scan, view and remove them, and a role without Bills can't open them, even through `/api/files`.

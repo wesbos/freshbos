@@ -96,7 +96,7 @@ const PRIMARY_NAV: NavEntry[] = [
       { label: "Mileage", to: "/mileage", moduleKey: "expenses" },
       { label: "Bills", to: "/bills", moduleKey: "bills" },
       { label: "Vendors", to: "/vendors", moduleKey: "vendors" },
-      { label: "Uploads", to: "/uploads", moduleKey: "expenses" },
+      { label: "Document inbox", to: "/uploads", moduleKey: "expenses" },
     ],
   },
   { label: "Projects", to: "/projects", moduleKey: "projects", icon: FolderKanban },

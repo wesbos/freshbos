@@ -66,6 +66,7 @@ import { recordLockedSkips } from "../recurring/locked-skips";
 import type { LockedSkip } from "../recurring/locked-skips";
 import { getBusinessProfile } from "../settings-store";
 import { loadDocumentAttachments } from "./document-attachments";
+import { prepareInboxDocument, fileInboxDocument } from "./document-inbox";
 import { assertFileAllowed } from "./domain-files";
 import { proposalSectionFileIds } from "../../shared/rich-text";
 import {
@@ -416,13 +417,16 @@ async function createResource(ctx: OpContext, input: z.infer<typeof CreateResour
     data = createBankTransaction(ctx, body, defaultCurrency);
   } else if (isTypedResource(resource)) {
     const before = auditSnapshot(ctx.db, resource, null);
+    let inbox: ReturnType<typeof prepareInboxDocument>;
     const created = await asClientError(() =>
       // Settings → Accounting → Lock Date: a transaction dated in the locked period is rolled back.
       inTransaction(ctx.db, () => {
+        inbox = prepareInboxDocument(ctx, resource, body);
         const row = createTypedResource(ctx.db, resource, body, { actor: actorOf(ctx) }) as
           | Record<string, unknown>
           | undefined;
         assertTransactionUnlocked(ctx.db, resource, stringOrNull(row?.sourceId));
+        if (inbox && row) fileInboxDocument(ctx, resource, inbox, row);
         return row;
       }),
     );
@@ -442,6 +446,7 @@ async function createResource(ctx: OpContext, input: z.infer<typeof CreateResour
       userSourceId: ctx.session?.userSourceId ?? null,
       resource,
       sourceId: created?.sourceId ?? null,
+      ...(inbox ? { inboxDocument: inbox } : {}),
       ...recordAudit(ctx.db, resource, stringOrNull(created?.sourceId), before),
       // A credit: "Email the client about this credit" (src/server/notifications).
       ...(resource === "creditNotes" && sendsClientNotification(body)
