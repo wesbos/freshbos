@@ -233,6 +233,7 @@ const NOTIFYING_EVENTS = new Set([
   "invoice.autobill_failed",
   "invoice.autobill_retrying",
   "invoice.card_charge_failed",
+  "client_portal.saved_method_charge_failed",
   "estimate.accepted",
   "agreements.signed",
   "agreements.declined",
@@ -641,7 +642,15 @@ function buildMessages(
 
   if (type === "invoice.card_charge_failed") {
     // Declines staff saw in the Charge Card modal email no one; a bank debit that fails days later does.
-    return p.later === true ? cardChargeFailureMessages(ctx, p) : [];
+    if (p.later === true) return cardChargeFailureMessages(ctx, p);
+    // A client's own charge in the portal, declined there and then: the owner hears (#696).
+    if (typeof p.portalEmail === "string")
+      return portalChargeDeclinedMessages(ctx, { ...p, invoiceSourceIds: [p.invoiceSourceId] });
+    return [];
+  }
+
+  if (type === "client_portal.saved_method_charge_failed") {
+    return portalChargeDeclinedMessages(ctx, p);
   }
 
   if (type === "estimate.accepted") {
@@ -1883,6 +1892,62 @@ function sharedChargeFailureMessages(
   );
   if (email) out.push(email);
   return out;
+}
+
+/**
+ * A saved card or bank account the client charged in the portal was declined there and then (#696):
+ * the client saw it on the page, so only the owners hear, with the amount, card and invoices, as for
+ * a debit that fails later (#620).
+ */
+function portalChargeDeclinedMessages(ctx: Context, p: Record<string, unknown>): QueuedEmail[] {
+  const { db } = ctx.deps;
+  const ids = Array.isArray(p.invoiceSourceIds) ? p.invoiceSourceIds.map(String) : [];
+  const rows = ids.map((id) => loadInvoice(db, id)).filter((r): r is InvoiceRow => Boolean(r));
+  if (!rows.length) return [];
+  const first = rows[0];
+  const who = clientName(loadClient(db, first.clientSourceId), first.organization);
+  const list = rows.map((r) => r.invoiceNumber || r.sourceId).join(", ");
+  const many = rows.length > 1;
+  const card = text(p.card);
+  const what = p.method === "bank" ? "debit" : "charge";
+  const amount = ctx.money(text(p.amount), first.currencyCode);
+  const reason = text(p.message);
+  const key = text(p.paymentIntentId) || `${ids.join(",")}:${Date.now()}`;
+  const path =
+    many && first.clientSourceId
+      ? `/clients/${first.clientSourceId}`
+      : `/invoices/${first.sourceId}`;
+  const summary = `The ${amount} ${what}${card ? ` from ${card}` : ""} for invoice${many ? "s" : ""} ${list} didn't go through.`;
+  return toOwners(
+    ctx,
+    "paymentFailed",
+    `portal_charge_declined:${key}`,
+    { path, summary },
+    (owner) => ({
+      kind: "payment_failed",
+      entityType: "notification",
+      entitySourceId: first.sourceId,
+      clientSourceId: first.clientSourceId,
+      subject: `${who} has had an unsuccessful payment on invoice${many ? "s" : ""} ${list}`,
+      body: ownerBody(
+        ctx,
+        owner,
+        [
+          `${who} tried to pay in the client portal. ${summary}`,
+          "",
+          ...rows.map((r) => {
+            const link = ctx.appLink(`/invoices/${r.sourceId}`);
+            return `- Invoice ${r.invoiceNumber || r.sourceId}${link ? `: ${link}` : ""}`;
+          }),
+          "",
+          reason || "The payment was declined.",
+          "",
+          `The invoice${many ? "s are" : " is"} still unpaid. The client can pay another way in their client account.`,
+        ],
+        PAYMENT_FAILED_SETTING,
+      ),
+    }),
+  );
 }
 
 type InvoiceRow = NonNullable<ReturnType<typeof loadInvoice>>;

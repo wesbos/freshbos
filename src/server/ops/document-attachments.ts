@@ -280,6 +280,8 @@ export const projectUploadFinish = defineOp({
     requireDocument(ctx, "project", sourceId, true);
     const fileSourceId = await finishProjectUpload(ctx, sourceId, input);
     ctx.services.recordEvent("project.attachment_added", "domain-api", {
+      // Who added it, so they aren't notified about their own upload (#696).
+      userSourceId: ctx.session?.userSourceId ?? null,
       projectSourceId: sourceId,
       fileSourceId,
       filename: input.filename,

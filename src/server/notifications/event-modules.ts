@@ -23,11 +23,17 @@ export function moduleForEvent(type: string, payload: Record<string, unknown>): 
     return null;
   }
   if (type.startsWith("project.")) return "projects";
+  // Saved cards and bank accounts, and what the client paid with them in the portal: Payments (#696).
   if (
     type === "clients.card_saved" ||
     type === "clients.card_removed" ||
     type === "clients.card_setup_started" ||
     type === "clients.card_requested" ||
+    type.startsWith("client_portal.saved_method_") ||
+    type.startsWith("client_portal.checkout_")
+  )
+    return "payments";
+  if (
     type === "client_portal.login" ||
     type === "clients.merged" ||
     type === "client_portal.team_invited" ||

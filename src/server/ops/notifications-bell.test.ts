@@ -198,6 +198,80 @@ describe("notification bell", () => {
     }
   });
 
+  it("links every item to its record and leaves audit-only events out (#696)", async () => {
+    const { t, ownerCookie, signInAs, bell } = await setup();
+    const manager = signInAs("manager");
+    t.db
+      .insert(schema.projects)
+      .values({ sourceId: "p-1", title: "Website", clientSourceId: "c-acme", rawJson: {} })
+      .run();
+    const quiet = [
+      ["invoice.card_charge_started", { invoiceSourceId: "inv-1", amount: "10.00" }],
+      ["invoice.card_charge_canceled", { invoiceSourceId: "inv-1" }],
+      ["client_portal.saved_method_paid", { clientSourceId: "c-acme", invoiceCount: 2 }],
+      ["client_portal.saved_method_charge_started", { clientSourceId: "c-acme" }],
+      ["client_portal.checkout_started", { clientSourceId: "c-acme" }],
+      ["client_portal.link_requested", { clientSourceId: "c-acme" }],
+      ["auth.profile.update", { userSourceId: "someone-else", fields: [] }],
+    ] as const;
+    for (const [type, payload] of quiet) t.services.recordEvent(type, "test", { ...payload });
+    t.services.recordEvent("projects.update", "local-api", {
+      userSourceId: "someone-else",
+      resource: "projects",
+      sourceId: "p-1",
+      fields: ["title"],
+    });
+    t.services.recordEvent("recurringProfiles.generate_now", "local-action", {
+      sourceId: "rp-1",
+      invoiceSourceId: "inv-1",
+    });
+    const items = (await bell(ownerCookie)).data;
+    for (const [type] of quiet) expect(items.some((i) => i.type === type)).toBe(false);
+    expect(items.find((i) => i.type === "projects.update")).toMatchObject({
+      title: "Project updated",
+      message: "Website",
+      linkUrl: "/projects/p-1",
+    });
+    expect(items.find((i) => i.type === "recurringProfiles.generate_now")).toMatchObject({
+      title: "Invoice 0042 created from a recurring template",
+      linkUrl: "/invoices/inv-1",
+    });
+    expect(items.filter((i) => i.linkUrl === "/")).toEqual([]);
+    // Payment-method events need Payments: an Employee doesn't see the card (#696).
+    t.services.recordEvent("clients.card_saved", "stripe-webhook", {
+      clientSourceId: "c-acme",
+      card: "Visa ending 4242",
+    });
+    expect((await bell(manager)).data.some((i) => i.type === "clients.card_saved")).toBe(true);
+    const employee = signInAs("employee");
+    expect((await bell(employee)).data.some((i) => i.type === "clients.card_saved")).toBe(false);
+  });
+
+  it("says what a declined portal charge was for (#696)", async () => {
+    const { t, ownerCookie, bell } = await setup();
+    t.services.recordEvent("client_portal.saved_method_charge_failed", "client-portal", {
+      clientSourceId: "c-acme",
+      invoiceSourceId: "inv-1",
+      invoiceSourceIds: ["inv-1", "inv-2"],
+      invoiceNumber: "0042, 0043",
+      amount: "33.33",
+      currencyCode: "USD",
+      card: "Visa ending 0341",
+      method: "card",
+      message: "Your card was declined.",
+    });
+    expect(
+      (await bell(ownerCookie)).data.find(
+        (i) => i.type === "client_portal.saved_method_charge_failed",
+      ),
+    ).toMatchObject({
+      title: "Acme Inc.'s payment in the client portal didn't go through",
+      message:
+        "The $33.33 charge from Visa ending 0341 for invoices 0042, 0043 didn't go through. Your card was declined.",
+      linkUrl: "/clients/c-acme",
+    });
+  });
+
   it("marks every shown notification read with Mark all as read", async () => {
     const { t, signInAs, bell } = await setup();
     const manager = signInAs("manager");

@@ -1180,6 +1180,7 @@ export const action = defineOp({
           ctx.services.recordEvent,
         );
         ctx.services.recordEvent("recurringProfiles.generate_now", "local-action", {
+          userSourceId: ctx.session?.userSourceId ?? null,
           sourceId: input.sourceId,
           invoiceSourceId: issued.invoiceSourceId,
         });
