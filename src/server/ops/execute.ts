@@ -246,13 +246,22 @@ export async function executeOp(
       // Changes made through an API token or an AI assistant (MCP) are marked as such in the audit
       // log: "Jane Doe (via MCP: Claude)".
       const via = session ? viaLabel(principal, pathname) : null;
-      const opServices: AppServices = via
-        ? {
-            ...services,
-            recordEvent: (type, source, payload) =>
-              services.recordEvent(type, source, { ...payload, via }),
-          }
-        : services;
+      // Every event a signed-in member causes names them, so they aren't notified about their own
+      // action (an upload, a "Generate now"; #696). An event that names someone already keeps it.
+      // Public ops (webhooks, the client portal) are not the member's doing, even with their cookie.
+      const actor = op.access === "public" ? null : (session?.userSourceId ?? null);
+      const opServices: AppServices =
+        via || actor
+          ? {
+              ...services,
+              recordEvent: (type, source, payload) =>
+                services.recordEvent(type, source, {
+                  ...(actor && !("userSourceId" in payload) ? { userSourceId: actor } : {}),
+                  ...payload,
+                  ...(via ? { via } : {}),
+                }),
+            }
+          : services;
       const ctx: OpContext = {
         db: services.db,
         sqlite: services.sqlite,

@@ -229,6 +229,24 @@ describe("project files up to 50 MB, streamed to R2", () => {
     expect(s.gets).toHaveLength(2);
   });
 
+  it("tells the team about a file, but not the member who added it (#696)", async () => {
+    const s = await setup();
+    const manager = s.member("manager");
+    expect((await s.upload(`/api/projects/${s.id}/files`, PDF, "brief.pdf")).status).toBe(201);
+    const bell = async (cookie: string) =>
+      ((await s.call("GET", "/api/notifications", undefined, cookie)).json.data as any[]).filter(
+        (i) => i.type === "project.attachment_added",
+      );
+    expect(await bell(s.ownerCookie)).toEqual([]);
+    expect(await bell(manager)).toEqual([
+      expect.objectContaining({
+        title: "A file was added to Brand refresh",
+        message: "brief.pdf",
+        linkUrl: `/projects/${s.id}`,
+      }),
+    ]);
+  });
+
   it("refuses files over 50 MB and types a project doesn't take, storing nothing", async () => {
     const s = await setup();
     const big = xlsxBytes(MAX_PROJECT_FILE_BYTES + 1);

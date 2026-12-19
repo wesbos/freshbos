@@ -377,13 +377,21 @@ async function payMany(
       // Nothing was charged: every invoice can be paid again.
       own(null);
       const sca = result.code === "authentication_required";
+      // Which invoices, card and amount, so the owner's notice reads like a failed debit's (#620, #696).
       ctx.services.recordEvent("client_portal.saved_method_charge_failed", "client-portal", {
         clientSourceId: client.sourceId,
+        invoiceSourceId: allocations[0]?.inv.sourceId ?? null,
+        invoiceSourceIds: allocations.map((a) => a.inv.sourceId),
+        invoiceNumber: allocations.map((a) => a.inv.invoiceNumber ?? a.inv.sourceId).join(", "),
         invoiceCount: allocations.length,
         amount: totalText,
         currencyCode: currency,
         savedMethod: label,
+        card: label,
+        method,
         code: result.code,
+        message: String(result.message ?? "").slice(0, 300),
+        paymentIntentId: result.paymentIntentId,
       });
       return {
         ok: true as const,
