@@ -8,16 +8,18 @@
  * - create, update, delete and the record actions through the API (`assertTransactionUnlocked`),
  *   including records an action makes (a duplicate, an applied credit) and dated events stored on
  *   a record, such as a credit's refunds (`assertDateUnlocked`, on the refund's own date);
- * - bank transactions marked as owner's equity or a loan, which post on their own date;
+ * - bank transactions marked as owner's equity or a loan, and matched transactions of a bank account
+ *   or card with its own ledger account, which post on their own date;
  * - automatic work skips the locked dates instead of failing: bank imports and syncs leave a
  *   locked-period charge unmatched rather than creating its expense, the Expense Auto-Categorizer
  *   leaves locked expenses alone, and schedules that catch up on missed dates (recurring invoices,
  *   recurring expenses, retainer periods) skip them instead of back-dating into them (`isDateLocked`).
  * Money that arrives on its own (a Stripe payment) is dated today and is never blocked.
  */
-import { eq } from "drizzle-orm";
+import { asc, eq, gte } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import {
+  bankConnections,
   bankTransactionMatches,
   bankTransactions,
   billPayments,
@@ -28,6 +30,7 @@ import {
   manualJournalEntries,
   otherIncomes,
   payments,
+  periodCloses,
   taxPayments,
 } from "../../db/schema";
 import { readSettings } from "../settings-store";
@@ -114,8 +117,9 @@ const TRANSACTION_DATES: Record<string, { label: string; date: DateReader }> = {
       db.select({ d: taxPayments.date }).from(taxPayments).where(eq(taxPayments.sourceId, id)).get()
         ?.d,
   },
-  // A bank transaction posts only when it's marked as owner's equity or a loan (ledger.ts); matched
-  // to a record, or unmatched, it is just a bank line and the record carries the posting.
+  // A bank transaction posts when it's marked as owner's equity or a loan, or matched in an account
+  // that has its own ledger account (ledger.ts); otherwise it is just a bank line and the record it is
+  // matched to carries the posting.
   bankTransactions: {
     label: "bank transaction",
     date: (db, id) => (bankTransactionPosts(db, id) ? bankTransactionDate(db, id) : null),
@@ -138,14 +142,71 @@ function bankTransactionDate(db: DatabaseClient, sourceId: string): string | nul
     .get()?.d;
 }
 
-/** Whether a bank transaction is marked as owner's equity or a loan, so it posts on its date. */
+/**
+ * Whether a bank transaction posts on its date: marked as owner's equity or a loan, or matched to
+ * anything in a bank account or card that has its own ledger account.
+ */
 export function bankTransactionPosts(db: DatabaseClient, sourceId: string): boolean {
-  return db
-    .select({ type: bankTransactionMatches.matchType })
-    .from(bankTransactionMatches)
-    .where(eq(bankTransactionMatches.bankTransactionSourceId, sourceId))
-    .all()
-    .some((m) => POSTING_BANK_MATCH_TYPES.includes(m.type));
+  const tx = bankTransactionMatch(db, sourceId);
+  if (!tx?.matched) return false;
+  return (
+    POSTING_BANK_MATCH_TYPES.includes(tx.type ?? "") || bankAccountPosts(db, tx.connection, tx.date)
+  );
+}
+
+/** Whether a bank transaction is matched to a record or marked as something. */
+export function isBankTransactionMatched(db: DatabaseClient, sourceId: string): boolean {
+  return Boolean(bankTransactionMatch(db, sourceId)?.matched);
+}
+
+function bankTransactionMatch(db: DatabaseClient, sourceId: string) {
+  const tx = db
+    .select({
+      connection: bankTransactions.bankConnectionSourceId,
+      date: bankTransactions.date,
+      expense: bankTransactions.matchedExpenseSourceId,
+      type: bankTransactionMatches.matchType,
+    })
+    .from(bankTransactions)
+    .leftJoin(
+      bankTransactionMatches,
+      eq(bankTransactions.sourceId, bankTransactionMatches.bankTransactionSourceId),
+    )
+    .where(eq(bankTransactions.sourceId, sourceId))
+    .get();
+  return tx && { ...tx, matched: Boolean(tx.expense || tx.type) };
+}
+
+/**
+ * Whether a bank account's matched transactions post on `date`: it has its own ledger account. In a
+ * locked period, whether it had one when the period was locked (period-closes.ts).
+ */
+export function bankAccountPosts(
+  db: DatabaseClient,
+  connectionSourceId: string | null | undefined,
+  date: string | null | undefined,
+): boolean {
+  if (!connectionSourceId) return false;
+  if (date && isDateLocked(db, date)) {
+    const close = db
+      .select({ settings: periodCloses.settingsJson })
+      .from(periodCloses)
+      .where(gte(periodCloses.throughDate, date.slice(0, 10)))
+      .orderBy(asc(periodCloses.throughDate), asc(periodCloses.id))
+      .get();
+    const settings = close?.settings as
+      | { bankAccounts?: Array<{ connectionSourceId: string }> }
+      | undefined;
+    if (settings)
+      return (settings.bankAccounts ?? []).some((b) => b.connectionSourceId === connectionSourceId);
+  }
+  return Boolean(
+    db
+      .select({ account: bankConnections.accountSourceId })
+      .from(bankConnections)
+      .where(eq(bankConnections.sourceId, connectionSourceId))
+      .get()?.account,
+  );
 }
 
 export function isLockableResource(resource: string): boolean {
@@ -173,6 +234,18 @@ export class BooksLockedError extends Error {
     );
     this.name = "BooksLockedError";
   }
+}
+
+/**
+ * Throws BooksLockedError when matching or unmatching a bank transaction would change a locked
+ * period: it is dated in it, in a bank account whose matched transactions post.
+ */
+export function assertBankMatchUnlocked(
+  db: DatabaseClient,
+  tx: { bankConnectionSourceId: string | null; date: string | null },
+): void {
+  if (isDateLocked(db, tx.date) && bankAccountPosts(db, tx.bankConnectionSourceId, tx.date))
+    assertDateUnlocked(db, tx.date, "bank transaction");
 }
 
 /** Throws BooksLockedError when the record is a transaction dated on or before the lock date. */

@@ -18,7 +18,7 @@ import { eq } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import { bankConnections, bankTransactions, expenses } from "../../db/schema";
 import { parseMinor } from "../../shared/money";
-import { isDateLocked } from "../repositories/lock-date";
+import { bankTransactionPosts, isDateLocked } from "../repositories/lock-date";
 import {
   forgetBankTransaction,
   isBankTransactionReconciled,
@@ -104,7 +104,7 @@ export type RemovalPlan = {
   expensesKept: number;
   /** Payments, other income, transfers... matched to these transactions: the records stay, the matches go. */
   matchesRemoved: number;
-  /** Why it can't be removed (completed reconciliations), or null. */
+  /** Why it can't be removed (completed reconciliations, postings in a locked period), or null. */
   blockedReason: string | null;
   /**
    * Other accounts on the same Plaid login that keep syncing. While there are any, Disconnect and
@@ -124,8 +124,12 @@ function plan(db: DatabaseClient, conn: Connection) {
   const keepExpenses: string[] = [];
   let matchesRemoved = 0;
   let reconciled = 0;
+  let locked = 0;
   for (const tx of txs) {
     if (isBankTransactionReconciled(db, tx.sourceId)) reconciled++;
+    // Lock Date (#211): a line that posts (owner's equity, a loan, or any match in an account with
+    // its own ledger account) can't go from a locked period.
+    if (isDateLocked(db, tx.date) && bankTransactionPosts(db, tx.sourceId)) locked++;
     if (otherMatches.has(tx.sourceId)) matchesRemoved++;
     if (!tx.matchedExpenseSourceId) continue;
     const exp = db
@@ -139,7 +143,9 @@ function plan(db: DatabaseClient, conn: Connection) {
   }
   const blockedReason = reconciled
     ? `${reconciled} transaction${reconciled === 1 ? " is" : "s are"} in a completed reconciliation. Undo the reconciliation first, or disconnect the account instead to keep its history.`
-    : null;
+    : locked
+      ? `${locked} transaction${locked === 1 ? " posts" : "s post"} to a locked period. Move the lock date first, or disconnect the account instead to keep its history.`
+      : null;
   const summary: RemovalPlan = {
     connectionSourceId: conn.sourceId,
     feed: isFeedConnection(conn),

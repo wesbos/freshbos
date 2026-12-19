@@ -5,6 +5,7 @@
 import { z } from "zod";
 import type { AuthInfo } from "../app-context";
 import type { ResourceActor } from "../repositories/resources";
+import { checkApiEndpointPermission } from "../../shared/api-permissions";
 import { invalidDateMessage, isRealIsoDay } from "../../shared/iso-date";
 import { OpError } from "./types";
 import type { OpContext } from "./types";
@@ -47,6 +48,17 @@ export function sessionOf(ctx: OpContext): AuthInfo {
 export function actorOf(ctx: OpContext): ResourceActor {
   const auth = sessionOf(ctx);
   return { userSourceId: auth.userSourceId, name: auth.member.fullName || auth.member.email };
+}
+
+/**
+ * Role check for something an op does beyond what its URL says: the URL's own permission was
+ * checked before the op ran, but some writes touch another record type or are a delete in disguise.
+ */
+export function requirePermission(ctx: OpContext, method: string, path: string): void {
+  const perms = ctx.session?.member.permissions;
+  if (!perms) throw new OpError(401, "unauthorized");
+  const check = checkApiEndpointPermission(method, path, perms);
+  if (!check.allowed) throw new OpError(403, check.reason || "Access denied for your role");
 }
 
 /** HTTP status carried by a repository error (404/409), else 400. */

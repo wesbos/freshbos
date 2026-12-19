@@ -925,7 +925,8 @@ CREATE TABLE IF NOT EXISTS bank_connections (
   balance TEXT,
   status TEXT,
   last_synced_at TEXT,
-  raw_json TEXT NOT NULL
+  raw_json TEXT NOT NULL,
+  account_source_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS bank_transactions (

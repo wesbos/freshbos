@@ -3,13 +3,14 @@
  * moves postings that are already in the books.
  *
  * Postings reach an account in three ways: journal lines stored against it (manual journal entries
- * and imports), an expense category's or a tax's mapping (today's, or the one recorded for a locked
- * period), or being the default account for a posting role (src/server/repositories/account-mapping.ts).
+ * and imports), an expense category's, a tax's or a bank account's mapping (today's, or the one
+ * recorded for a locked period), or being the default account for a posting role (src/server/repositories/account-mapping.ts).
  * Its sub-accounts count too.
  */
 import { eq } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import {
+  bankConnections,
   expenseCategories,
   journalEntryDetails,
   journalEntrySubAccounts,
@@ -22,7 +23,7 @@ import type { PostingSettings } from "./account-mapping";
 export type AccountUsage = {
   /** Journal lines stored against it. */
   journalLines: number;
-  /** Expense categories and taxes mapped to it, by name. */
+  /** Expense categories, taxes and bank accounts mapped to it, by name. */
   mappedBy: string[];
   /** Mapped to it in a locked period. */
   lockedMappings: number;
@@ -64,13 +65,21 @@ export function accountUsage(
       .where(eq(taxes.accountSourceId, mappingKey))
       .all()
       .map((t) => `tax "${t.name ?? t.sourceId}"`),
+    ...db
+      .select()
+      .from(bankConnections)
+      .where(eq(bankConnections.accountSourceId, mappingKey))
+      .all()
+      .map((c) => `bank account "${c.accountName ?? c.institutionName ?? c.sourceId}"`),
   ];
   let lockedMappings = 0;
   for (const row of db.select().from(periodCloses).all()) {
     const settings = row.settingsJson as Partial<PostingSettings> | null;
-    lockedMappings += [...(settings?.categories ?? []), ...(settings?.taxes ?? [])].filter(
-      (x) => x.accountSourceId === mappingKey,
-    ).length;
+    lockedMappings += [
+      ...(settings?.categories ?? []),
+      ...(settings?.taxes ?? []),
+      ...(settings?.bankAccounts ?? []),
+    ].filter((x) => x.accountSourceId === mappingKey).length;
   }
   const defaultFor = isSub
     ? []

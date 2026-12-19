@@ -14,7 +14,7 @@ import {
   relinkPlaidConnection,
   syncBankConnection,
 } from "../services/banking-service";
-import { isCreditAccount } from "../services/reconciliation-service";
+import { isCreditAccount } from "../../shared/bank-account-type";
 import { disconnectBankConnection, planBankConnectionRemoval } from "./connection-removal";
 
 let sqlite: Database.Database;

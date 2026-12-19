@@ -142,6 +142,7 @@ export const domainOps = {
   "banking.sync": banking.sync,
   "banking.transactionsPage": bankingList.bankTransactionsPage,
   "banking.disconnect": banking.disconnect,
+  "banking.createLedgerAccount": banking.createLedgerAccount,
   "banking.removalPreview": banking.removalPreview,
   "banking.removeConnection": banking.removeConnection,
   "banking.plaidItemAccounts": banking.plaidItemAccounts,
