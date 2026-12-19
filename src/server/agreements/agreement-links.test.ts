@@ -9,6 +9,7 @@ import { agreementTranslator } from "../../shared/agreement-i18n";
 import { createTypedResource } from "../repositories/resources";
 import { resetRateLimit } from "../services/auth-store";
 import { generateAgreementPdfBuffer } from "../services/pdf-service";
+import { readablePdf } from "../pdf-test-text";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 import { auditTrail, requireAgreement } from "./agreements";
 
@@ -104,11 +105,12 @@ describe("agreement links", () => {
         countersign: null,
         events: [],
         images: null,
-      })!.toString("latin1");
-    const fr = pdf("fr");
+      })!;
+    const text = (language: string) => readablePdf(pdf(language));
+    const fr = text("fr");
     expect(fr).toContain("Préparé pour : Acme Inc.");
     expect(fr).toContain("Date d'entrée en vigueur : 4 janvier 2027");
-    const en = pdf("en");
+    const en = text("en");
     expect(en).toContain("Prepared for: Acme Inc.");
     expect(en).toContain("Effective date: January 4, 2027");
   });
