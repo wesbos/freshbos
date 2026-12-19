@@ -63,6 +63,11 @@ export type AuthDeps = {
   origin: string;
   secret: string;
   fetch?: Fetcher;
+  /**
+   * The MCP endpoints of businesses other than #1 (`<origin>/api/mcp/<businessId>`, #290): each its
+   * own protected resource, so a connected app's token works in the business it was approved for.
+   */
+  businessMcpResources?: string[];
 };
 
 /** Names that only resolve inside a network (the `cimd` plugin already refuses IP literals). */
@@ -192,6 +197,11 @@ export function createFreshbosAuth(deps: AuthDeps) {
         loginPage: CONSENT_PAGE,
         consentPage: CONSENT_PAGE,
         resource: `${deps.origin}/api/mcp`,
+        resources: deps.businessMcpResources ?? [],
+        // Every resource here is a Freshbos MCP endpoint: an app may ask for any of them, and the
+        // member approves (and is a member of) the business it is for. Without this, an app
+        // registered before a business existed couldn't connect to it.
+        enforcePerClientResources: false,
         scopes: ["openid", "profile", "email", "offline_access", ...MCP_SCOPES],
         // Connected apps act for the member who approved them; no client_credentials (#510).
         grantTypes: ["authorization_code", "refresh_token"],

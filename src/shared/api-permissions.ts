@@ -234,6 +234,8 @@ export function checkApiEndpointPermission(
     pathname.startsWith("/api/auth/connected-apps/") ||
     pathname === "/api/oauth/authorize" ||
     pathname === "/api/mcp" ||
+    // Another business's MCP endpoint (#290); the Worker only routes real business ids here.
+    /^\/api\/mcp\/[^/]+$/.test(pathname) ||
     pathname === "/api/notifications" ||
     pathname === "/api/notifications/mark-read" ||
     pathname === "/api/notifications/seen" ||

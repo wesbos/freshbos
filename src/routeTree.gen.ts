@@ -151,6 +151,7 @@ import { Route as ApiIntegrationsWebhooksRouteImport } from "./routes/api/integr
 import { Route as ApiInvoicesBulkRouteImport } from "./routes/api/invoices/bulk"
 import { Route as ApiInvoicesListRouteImport } from "./routes/api/invoices/list"
 import { Route as ApiInvoicesPrintRouteImport } from "./routes/api/invoices/print"
+import { Route as ApiMcpBusinessIdRouteImport } from "./routes/api/mcp/$businessId"
 import { Route as ApiNotificationsMarkReadRouteImport } from "./routes/api/notifications/mark-read"
 import { Route as ApiNotificationsPreferencesRouteImport } from "./routes/api/notifications/preferences"
 import { Route as ApiNotificationsSeenRouteImport } from "./routes/api/notifications/seen"
@@ -1058,6 +1059,11 @@ const ApiInvoicesPrintRoute = ApiInvoicesPrintRouteImport.update({
   id: "/api/invoices/print",
   path: "/api/invoices/print",
   getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMcpBusinessIdRoute = ApiMcpBusinessIdRouteImport.update({
+  id: "/$businessId",
+  path: "/$businessId",
+  getParentRoute: () => ApiMcpRoute,
 } as any)
 const ApiNotificationsMarkReadRoute =
   ApiNotificationsMarkReadRouteImport.update({
@@ -2168,7 +2174,7 @@ export interface FileRoutesByFullPath {
   "/api/expenses": typeof ApiExpensesRouteWithChildren
   "/api/files": typeof ApiFilesRouteWithChildren
   "/api/health": typeof ApiHealthRoute
-  "/api/mcp": typeof ApiMcpRoute
+  "/api/mcp": typeof ApiMcpRouteWithChildren
   "/api/notifications": typeof ApiNotificationsRouteWithChildren
   "/api/recovery": typeof ApiRecoveryRoute
   "/api/settings": typeof ApiSettingsRouteWithChildren
@@ -2265,6 +2271,7 @@ export interface FileRoutesByFullPath {
   "/api/invoices/bulk": typeof ApiInvoicesBulkRoute
   "/api/invoices/list": typeof ApiInvoicesListRoute
   "/api/invoices/print": typeof ApiInvoicesPrintRoute
+  "/api/mcp/$businessId": typeof ApiMcpBusinessIdRoute
   "/api/notifications/mark-read": typeof ApiNotificationsMarkReadRoute
   "/api/notifications/preferences": typeof ApiNotificationsPreferencesRoute
   "/api/notifications/seen": typeof ApiNotificationsSeenRoute
@@ -2497,7 +2504,7 @@ export interface FileRoutesByTo {
   "/api/expenses": typeof ApiExpensesRouteWithChildren
   "/api/files": typeof ApiFilesRouteWithChildren
   "/api/health": typeof ApiHealthRoute
-  "/api/mcp": typeof ApiMcpRoute
+  "/api/mcp": typeof ApiMcpRouteWithChildren
   "/api/notifications": typeof ApiNotificationsRouteWithChildren
   "/api/recovery": typeof ApiRecoveryRoute
   "/api/settings": typeof ApiSettingsRouteWithChildren
@@ -2594,6 +2601,7 @@ export interface FileRoutesByTo {
   "/api/invoices/bulk": typeof ApiInvoicesBulkRoute
   "/api/invoices/list": typeof ApiInvoicesListRoute
   "/api/invoices/print": typeof ApiInvoicesPrintRoute
+  "/api/mcp/$businessId": typeof ApiMcpBusinessIdRoute
   "/api/notifications/mark-read": typeof ApiNotificationsMarkReadRoute
   "/api/notifications/preferences": typeof ApiNotificationsPreferencesRoute
   "/api/notifications/seen": typeof ApiNotificationsSeenRoute
@@ -2827,7 +2835,7 @@ export interface FileRoutesById {
   "/api/expenses": typeof ApiExpensesRouteWithChildren
   "/api/files": typeof ApiFilesRouteWithChildren
   "/api/health": typeof ApiHealthRoute
-  "/api/mcp": typeof ApiMcpRoute
+  "/api/mcp": typeof ApiMcpRouteWithChildren
   "/api/notifications": typeof ApiNotificationsRouteWithChildren
   "/api/recovery": typeof ApiRecoveryRoute
   "/api/settings": typeof ApiSettingsRouteWithChildren
@@ -2924,6 +2932,7 @@ export interface FileRoutesById {
   "/api/invoices/bulk": typeof ApiInvoicesBulkRoute
   "/api/invoices/list": typeof ApiInvoicesListRoute
   "/api/invoices/print": typeof ApiInvoicesPrintRoute
+  "/api/mcp/$businessId": typeof ApiMcpBusinessIdRoute
   "/api/notifications/mark-read": typeof ApiNotificationsMarkReadRoute
   "/api/notifications/preferences": typeof ApiNotificationsPreferencesRoute
   "/api/notifications/seen": typeof ApiNotificationsSeenRoute
@@ -3255,6 +3264,7 @@ export interface FileRouteTypes {
     | "/api/invoices/bulk"
     | "/api/invoices/list"
     | "/api/invoices/print"
+    | "/api/mcp/$businessId"
     | "/api/notifications/mark-read"
     | "/api/notifications/preferences"
     | "/api/notifications/seen"
@@ -3584,6 +3594,7 @@ export interface FileRouteTypes {
     | "/api/invoices/bulk"
     | "/api/invoices/list"
     | "/api/invoices/print"
+    | "/api/mcp/$businessId"
     | "/api/notifications/mark-read"
     | "/api/notifications/preferences"
     | "/api/notifications/seen"
@@ -3913,6 +3924,7 @@ export interface FileRouteTypes {
     | "/api/invoices/bulk"
     | "/api/invoices/list"
     | "/api/invoices/print"
+    | "/api/mcp/$businessId"
     | "/api/notifications/mark-read"
     | "/api/notifications/preferences"
     | "/api/notifications/seen"
@@ -4146,7 +4158,7 @@ export interface RootRouteChildren {
   ApiExpensesRoute: typeof ApiExpensesRouteWithChildren
   ApiFilesRoute: typeof ApiFilesRouteWithChildren
   ApiHealthRoute: typeof ApiHealthRoute
-  ApiMcpRoute: typeof ApiMcpRoute
+  ApiMcpRoute: typeof ApiMcpRouteWithChildren
   ApiNotificationsRoute: typeof ApiNotificationsRouteWithChildren
   ApiRecoveryRoute: typeof ApiRecoveryRoute
   ApiSettingsRoute: typeof ApiSettingsRouteWithChildren
@@ -5301,6 +5313,13 @@ declare module "@tanstack/react-router" {
       fullPath: "/api/invoices/print"
       preLoaderRoute: typeof ApiInvoicesPrintRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    "/api/mcp/$businessId": {
+      id: "/api/mcp/$businessId"
+      path: "/$businessId"
+      fullPath: "/api/mcp/$businessId"
+      preLoaderRoute: typeof ApiMcpBusinessIdRouteImport
+      parentRoute: typeof ApiMcpRoute
     }
     "/api/notifications/mark-read": {
       id: "/api/notifications/mark-read"
@@ -6836,6 +6855,17 @@ const ApiFilesRouteWithChildren = ApiFilesRoute._addFileChildren(
   ApiFilesRouteChildren,
 )
 
+interface ApiMcpRouteChildren {
+  ApiMcpBusinessIdRoute: typeof ApiMcpBusinessIdRoute
+}
+
+const ApiMcpRouteChildren: ApiMcpRouteChildren = {
+  ApiMcpBusinessIdRoute: ApiMcpBusinessIdRoute,
+}
+
+const ApiMcpRouteWithChildren =
+  ApiMcpRoute._addFileChildren(ApiMcpRouteChildren)
+
 interface ApiNotificationsRouteChildren {
   ApiNotificationsMarkReadRoute: typeof ApiNotificationsMarkReadRoute
   ApiNotificationsPreferencesRoute: typeof ApiNotificationsPreferencesRoute
@@ -7452,7 +7482,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiExpensesRoute: ApiExpensesRouteWithChildren,
   ApiFilesRoute: ApiFilesRouteWithChildren,
   ApiHealthRoute: ApiHealthRoute,
-  ApiMcpRoute: ApiMcpRoute,
+  ApiMcpRoute: ApiMcpRouteWithChildren,
   ApiNotificationsRoute: ApiNotificationsRouteWithChildren,
   ApiRecoveryRoute: ApiRecoveryRoute,
   ApiSettingsRoute: ApiSettingsRouteWithChildren,

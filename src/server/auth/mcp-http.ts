@@ -5,6 +5,14 @@
  */
 export const MCP_PATH = "/api/mcp";
 
+/**
+ * The MCP endpoint: `/api/mcp` (business #1) or `/api/mcp/<businessId>` (another business, #290).
+ * Each is its own OAuth protected resource, so a connected app's token works for one business.
+ */
+export function isMcpPath(pathname: string): boolean {
+  return pathname === MCP_PATH || /^\/api\/mcp\/biz_[a-f0-9]{10}$/.test(pathname);
+}
+
 /** The public origin of a request (https when a TLS proxy says so). */
 export function originOf(requestUrl: string, forwardedProto?: string | null): string {
   const url = new URL(requestUrl);
@@ -13,9 +21,12 @@ export function originOf(requestUrl: string, forwardedProto?: string | null): st
 }
 
 /** `WWW-Authenticate` for a 401 from /api/mcp. */
-export function mcpChallenge(origin: string, opts: { invalidToken?: boolean } = {}): string {
+export function mcpChallenge(
+  origin: string,
+  opts: { invalidToken?: boolean; path?: string } = {},
+): string {
   const parts = [
-    `resource_metadata="${origin}/.well-known/oauth-protected-resource${MCP_PATH}"`,
+    `resource_metadata="${origin}/.well-known/oauth-protected-resource${opts.path ?? MCP_PATH}"`,
     `scope="mcp:read mcp:write"`,
   ];
   if (opts.invalidToken)

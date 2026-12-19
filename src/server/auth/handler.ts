@@ -75,10 +75,25 @@ export function authFor(services: AuthStoreDeps, origin: string): FreshbosAuth {
       origin,
       secret: authSecret(services),
       fetch: services.fetch,
+      businessMcpResources: otherBusinessIds(services).map((id) => `${origin}/api/mcp/${id}`),
     });
     byOrigin.set(origin, auth);
   }
   return auth;
+}
+
+/** The directory's businesses other than #1 (their MCP endpoints are protected resources). */
+function otherBusinessIds(services: Pick<AuthStoreDeps, "sqlite">): string[] {
+  try {
+    return (
+      services.sqlite
+        .prepare("SELECT id FROM businesses WHERE do_name != 'primary' AND status = 'active'")
+        .all() as Array<{ id: string }>
+    ).map((r) => r.id);
+  } catch {
+    // Not the directory's database (no businesses table).
+    return [];
+  }
 }
 
 /**
@@ -298,13 +313,37 @@ export async function handleAuthRequest(
   services: AuthRequestDeps,
   req: SerializedRequest,
 ): Promise<SerializedResponse> {
-  const request = deserializeRequest(withoutDpop({ ...req, url: rewriteWellKnown(req.url) }));
+  // Another business's MCP endpoint (#290): the plugin serves the metadata of /api/mcp, which is
+  // the same document but for its `resource`.
+  const businessResource =
+    /^\/\.well-known\/oauth-protected-resource(\/api\/mcp\/biz_[a-f0-9]{10})\/?$/.exec(
+      new URL(req.url).pathname,
+    )?.[1];
+  const url = businessResource
+    ? new URL("/.well-known/oauth-protected-resource/api/mcp", req.url).toString()
+    : rewriteWellKnown(req.url);
+  const request = deserializeRequest(withoutDpop({ ...req, url }));
   const forwarded = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
-  const auth = authFor(services, originOf(request.url, forwarded));
-  const response = await runAudited(services, auth, request);
+  const origin = originOf(request.url, forwarded);
+  const auth = authFor(services, origin);
+  let response = await runAudited(services, auth, request);
+  if (businessResource && response.ok)
+    response = await withResource(response, `${origin}${businessResource}`);
   const pathname = new URL(request.url).pathname;
   const served = pathname.includes("/.well-known/") ? await servedMetadataOnly(response) : response;
   return serializeResponse(await explainOriginError(served, new URL(request.url).origin));
+}
+
+/** Protected resource metadata with `resource` set to another business's MCP endpoint. */
+async function withResource(response: Response, resource: string): Promise<Response> {
+  const doc = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as Record<string, unknown> | null;
+  if (!doc || typeof doc !== "object") return response;
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  return new Response(JSON.stringify({ ...doc, resource }), { status: response.status, headers });
 }
 
 /**

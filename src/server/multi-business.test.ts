@@ -129,8 +129,11 @@ describe("two businesses on one install", { timeout: 60_000 }, () => {
         expect(res.headers.get("location"), `${method} ${path}`).toContain("error=");
         continue;
       }
-      // Never served, and never a 401 that would sign Acme's owner out.
-      expect([400, 403, 405, 411, 413], `${method} ${path}: ${res.status}`).toContain(res.status);
+      // Never served, and never a 401 that would sign Acme's owner out (404: the path names no
+      // real business, like /api/mcp/x1).
+      expect([400, 403, 404, 405, 411, 413], `${method} ${path}: ${res.status}`).toContain(
+        res.status,
+      );
     }
     expect(statuses.get(403)).toBeGreaterThan(staffRoutes.length * 0.8);
     // Acme's own data is still Acme's.

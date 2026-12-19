@@ -47,6 +47,8 @@ Claude connects to your server from Anthropic's infrastructure, so your Freshbos
 
 That's it. The connector then works in Claude Desktop and the Claude mobile apps too (connectors are added on the web). You'll find the connection under **AI Assistants → Connected apps**, where you can disconnect it at any time.
 
+**Several businesses:** each business has its own MCP endpoint. Your first business uses `/api/mcp`, and another business uses `/api/mcp/<business id>`. Add one connector per business. **AI Assistants** shows each business's address. A connector's sign-in works only for the business it was added for.
+
 Claude Code can sign in the same way: `claude mcp add --transport http freshbos https://your-freshbos.workers.dev/api/mcp`, then run `/mcp` in Claude Code and choose **Authenticate**.
 
 ### How it works

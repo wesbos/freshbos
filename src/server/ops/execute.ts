@@ -16,7 +16,7 @@ import {
 import { SESSION_COOKIE_NAME, SESSION_TTL_MS, durableRateLimit } from "../services/auth-store";
 import { rememberRequestOrigin } from "../services/document-assets";
 import type { Principal } from "../directory/service";
-import { MCP_PATH } from "../auth/mcp-http";
+import { isMcpPath } from "../auth/mcp-http";
 import { ops } from "./index";
 import type { OpName } from "./index";
 import { OpError } from "./types";
@@ -83,7 +83,7 @@ export function errorToResult(
  */
 function viaLabel(principal: Principal | null, pathname: string): string | null {
   if (!principal) return null;
-  const mcp = pathname === MCP_PATH;
+  const mcp = isMcpPath(pathname);
   if (principal.oauthClientId) return `MCP: ${principal.oauthClientName || "connected app"}`;
   if (principal.apiTokenId) {
     const name = principal.apiTokenName ? ` "${principal.apiTokenName}"` : "";
@@ -194,7 +194,7 @@ export async function executeOp(
           if (authenticated?.notMember || (principal && !member))
             return fail(403, "You don't have access to this business.", { business: "denied" });
           if (!principal || !member) {
-            if (pathname === MCP_PATH) {
+            if (isMcpPath(pathname)) {
               const limit = durableRateLimit(
                 services.sqlite,
                 `mcp-unauthenticated-ip:${meta.clientIp}`,
@@ -221,7 +221,7 @@ export async function executeOp(
           if (
             principal.apiTokenId &&
             principal.readOnly &&
-            pathname !== "/api/mcp" &&
+            !isMcpPath(pathname) &&
             (meta.method === "POST" ||
               meta.method === "PUT" ||
               meta.method === "PATCH" ||

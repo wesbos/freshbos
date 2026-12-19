@@ -26,6 +26,7 @@ import { EmailNotConfiguredError, isEmailConfigured, sendEmail } from "../servic
 import { getBusinessProfile, isValidTimezone } from "../settings-store";
 import { buildSessionPayload, emailLinkBase, INACTIVE_STATUSES, toSessionUser } from "./session";
 import { accessItems, markAccessReview } from "./access-review";
+import { nonPrimaryBusinessId } from "../business-context";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -146,6 +147,12 @@ export const login = defineOp({
     };
   },
 });
+
+/** `/<businessId>` after /api/mcp for a business other than #1. */
+function mcpSuffix(ctx: OpContext): string {
+  const id = nonPrimaryBusinessId(ctx.sqlite);
+  return id ? `/${id}` : "";
+}
 
 /** The request as the directory needs it for Better Auth calls. */
 export function requestInfo(ctx: OpContext) {
@@ -555,7 +562,11 @@ export const listTokens = defineOp({
       data: await ctx.services.identity.listApiTokens(auth.userSourceId),
       // The MCP server's address for AI Assistants: APP_URL when set, so the page shows the
       // install's real address even when it's opened through another one (a tunnel, localhost).
-      mcpUrl: ctx.env.appUrl ? `${ctx.env.appUrl.replace(/\/$/, "")}/api/mcp` : null,
+      // Another business has its own MCP endpoint (#290).
+      mcpUrl: ctx.env.appUrl
+        ? `${ctx.env.appUrl.replace(/\/$/, "")}/api/mcp${mcpSuffix(ctx)}`
+        : null,
+      mcpPath: `/api/mcp${mcpSuffix(ctx)}`,
     };
   },
 });

@@ -16,7 +16,7 @@
 import type { DatabaseClient, SqliteDatabase } from "../../db/d1-adapter";
 import { authFor, authSecret, forgetAuthInstances, handleAuthRequest } from "../auth/handler";
 import type { AuthStoreDeps, SerializedRequest, SerializedResponse } from "../auth/handler";
-import { MCP_PATH, originOf } from "../auth/mcp-http";
+import { isMcpPath, originOf } from "../auth/mcp-http";
 import { looksLikeJwt, verifyMcpAccessToken } from "../auth/mcp-token";
 import { readSessionToken, signSessionToken } from "../auth/session-cookie";
 import { randomToken, sha256Hex } from "../security/passwords";
@@ -173,6 +173,8 @@ export class DirectoryService {
     this.sqlite
       .prepare("INSERT INTO businesses (id, do_name, name, created_at) VALUES (?, ?, ?, ?)")
       .run(id, doName, name, nowIso());
+    // Its MCP endpoint becomes a protected resource of the next Better Auth instance.
+    forgetAuthInstances(this.authDeps);
     return { businessId: id, doName };
   }
 
@@ -334,11 +336,12 @@ export class DirectoryService {
     if (viaBearer && looksLikeJwt(raw)) {
       // OAuth access tokens only work on the MCP endpoint of the host they were issued for
       // (RFC 8707 audience): anywhere else they authenticate nobody.
-      if (pathname !== MCP_PATH) return none;
+      if (!isMcpPath(pathname)) return none;
       const grant = await verifyMcpAccessToken(
         this.authDeps,
         originOf(meta.url, meta.forwardedProto),
         raw,
+        pathname,
       );
       if (!grant) return none;
       if (!this.isMember(businessId, grant.userSourceId)) return { ...none, notMember: true };
