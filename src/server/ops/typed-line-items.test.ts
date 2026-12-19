@@ -121,4 +121,42 @@ describe("typed lines become items (#517)", () => {
     });
     expect(itemRows().length).toBe(before);
   });
+
+  it("keeps the line's exact rate, in the line's currency (#688)", async () => {
+    const { call, clientSourceId, itemRows } = await setup();
+    const kwd = await call("POST", "/api/resources/clients", "resources.create", {
+      resource: "clients",
+      body: { organization: "Kuwait Trading Co.", email: "kw@example.com", currencyCode: "KWD" },
+    });
+    await call("POST", "/api/resources/estimates", "resources.create", {
+      resource: "estimates",
+      body: {
+        clientSourceId,
+        lines: [
+          { name: "Tiny rate", qty: 1, unitCost: "0.0055" },
+          { name: "Almost twenty", qty: 1, unitCost: "19.999" },
+          { name: "Half cent", qty: 1, unitCost: "1234.565" },
+        ],
+      },
+    });
+    await call("POST", "/api/resources/estimates", "resources.create", {
+      resource: "estimates",
+      body: {
+        clientSourceId: kwd.json.data.sourceId,
+        lines: [
+          { name: "Fils line", qty: 1, unitCost: "1.2345" },
+          { name: "Whole dinar", qty: 1, unitCost: "2" },
+        ],
+      },
+    });
+    const rate = (name: string) => {
+      const row = itemRows().find((r) => r.name === name)!;
+      return [row.unitCostAmount, row.unitCostCurrencyCode];
+    };
+    expect(rate("Tiny rate")).toEqual(["0.0055", "USD"]);
+    expect(rate("Almost twenty")).toEqual(["19.999", "USD"]);
+    expect(rate("Half cent")).toEqual(["1234.565", "USD"]);
+    expect(rate("Fils line")).toEqual(["1.2345", "KWD"]);
+    expect(rate("Whole dinar")).toEqual(["2.000", "KWD"]);
+  });
 });

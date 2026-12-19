@@ -1053,6 +1053,8 @@ export interface CatalogItemOption {
   name: string;
   description?: string;
   rate: number;
+  /** The currency the item's rate is in, when it has one (a KWD item keeps 3 decimals, #688). */
+  currencyCode?: string;
   /** The item's id, for catalog items (not services). */
   itemSourceId?: string;
   /** In stock, when the item tracks inventory. */
@@ -2280,8 +2282,8 @@ export function PaperDocumentEditor({
               {catalogItems.map((ci) => (
                 <option key={ci.id} value={ci.name}>
                   {ci.description
-                    ? `${ci.description} — ${formatMoney(ci.rate, currencyCode)}`
-                    : formatMoney(ci.rate, currencyCode)}
+                    ? `${ci.description} — ${unitPrice(ci.rate, ci.currencyCode || currencyCode)}`
+                    : unitPrice(ci.rate, ci.currencyCode || currencyCode)}
                 </option>
               ))}
             </datalist>

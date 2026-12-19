@@ -185,6 +185,15 @@ class FieldProblem extends FormProblem {}
 /** Every ISO 4217 currency the runtime knows ("EUR — Euro"). */
 export const CURRENCIES: Option[] = currencyOptions();
 
+/** The currency an item's rate is stored in (its unit_cost code), when it has one (#688). */
+function itemCurrency(raw: Raw, item: GenericRow): string | undefined {
+  const unit = raw.unit_cost;
+  const code = unit && typeof unit === "object" ? (unit as { code?: unknown }).code : undefined;
+  const fromRow = (item as { unitCostCurrencyCode?: unknown }).unitCostCurrencyCode;
+  const value = typeof code === "string" && code ? code : fromRow;
+  return typeof value === "string" && value ? value : undefined;
+}
+
 export function amt(v: unknown): number {
   if (v == null) return 0;
   if (typeof v === "object") {
@@ -464,6 +473,7 @@ function usePaperEditorResources(clientIds: Array<string | null | undefined> = [
         name,
         description: raw.description ? String(raw.description) : undefined,
         rate: amt(raw.unit_cost ?? item.amount ?? 0),
+        currencyCode: itemCurrency(raw, item),
         ...catalogItemTax(raw, taxRowsForCatalog),
       });
     }

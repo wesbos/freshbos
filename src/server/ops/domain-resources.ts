@@ -73,6 +73,7 @@ import type { LockedSkip } from "../recurring/locked-skips";
 import { getBusinessProfile } from "../settings-store";
 import { loadDocumentAttachments } from "./document-attachments";
 import { assertFileAllowed } from "./domain-files";
+import { createDocumentNote } from "./document-notes";
 import { proposalSectionFileIds } from "../../shared/rich-text";
 import {
   assertClientRefsVisible,
@@ -619,6 +620,10 @@ async function createResource(ctx: OpContext, input: z.infer<typeof CreateResour
       ctx.setStatus(201);
       return { ok: true as const, data, ...(clientInvite ? { clientInvite } : {}) };
     }
+  } else if (resource === "auditLogs") {
+    // History and Comments → Add Comment: an internal note on an invoice or estimate (#689).
+    assertNotBusinessWide(ctx, resource);
+    data = createDocumentNote(ctx, body);
   } else {
     throw new OpError(404, `Unknown resource '${resource}'`);
   }

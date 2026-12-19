@@ -702,6 +702,19 @@ function fmt2(value: unknown, currency?: string | null): string {
 }
 
 /**
+ * An item's rate as stored text: the line's precision (up to 4 decimals, like formatUnitCost), never
+ * fewer than the currency keeps ("25.50", KWD "1.500"), so an item saved from a line at 0.0055 or
+ * 1234.565 fills that exact rate on the next document (#688).
+ */
+function itemRate(value: unknown, currency?: string | null): string {
+  const raw = isRecord(value) ? value.amount : value;
+  const text = formatUnitCost(typeof raw === "number" || typeof raw === "string" ? raw : 0);
+  const scale = currency ? moneyScale(currency) : 2;
+  const [whole, frac = ""] = text.split(".");
+  return frac.length >= scale ? text : `${whole}.${frac.padEnd(scale, "0")}`;
+}
+
+/**
  * The currency a project's rates and fixed price are kept in: its client's, else the business's
  * base currency, so a KWD client's project keeps 3 decimals (#491).
  */
@@ -7773,7 +7786,7 @@ function createTypedResourceImpl(
       const qty = str(body.quantity ?? body.qty) ?? "1";
       const currency =
         str(body.unitCostCurrencyCode ?? body.currencyCode ?? body.currency_code) ?? baseCurrency;
-      const unitCostAmt = fmt2(
+      const unitCostAmt = itemRate(
         body.unitCostAmount ?? body.unit_cost ?? body.unitCost ?? body.amount ?? body.rate ?? 0,
         currency,
       );
@@ -10132,7 +10145,7 @@ function updateTypedResourceImpl(
       const unitCostAmount =
         (body.unitCostAmount ?? body.unit_cost ?? body.unitCost ?? body.amount ?? body.rate) !==
         undefined
-          ? fmt2(
+          ? itemRate(
               body.unitCostAmount ?? body.unit_cost ?? body.unitCost ?? body.amount ?? body.rate,
               currency,
             )
