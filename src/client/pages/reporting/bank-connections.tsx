@@ -8,6 +8,8 @@ export type BankConnectionRow = GenericRow & {
   accountName?: string | null;
   accountMask?: string | null;
   accountType?: string | null;
+  /** The account in the chart of accounts its transactions post to; null for the Cash account. */
+  accountSourceId?: string | null;
   lastSyncedAt?: string | null;
 };
 

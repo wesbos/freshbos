@@ -305,6 +305,7 @@ export function deleteTaxPayment(db: DatabaseClient, sourceId: string): { delete
       )
       .all();
     for (const m of matches) {
+      assertTransactionUnlocked(db, "bankTransactions", m.id);
       db.delete(bankTransactionMatches)
         .where(eq(bankTransactionMatches.bankTransactionSourceId, m.id))
         .run();

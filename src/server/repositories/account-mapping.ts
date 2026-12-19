@@ -12,6 +12,9 @@
  *    the same way). A sub-account mapping posts to its parent account and that sub-account. Those
  *    mappings win over the role default; with none (or one pointing at an account that no longer
  *    exists) the role default is used, so books keep posting where they did until a mapping is set.
+ *  - A bank account or credit card can name its own account: a cash account (or a sub-account of one)
+ *    or a liability account for a card. Its matched transactions then move from Cash to it
+ *    (src/server/repositories/ledger.ts); with none they stay in Cash.
  *  - A tax is recoverable (tax paid on expenses is claimed back, so it posts to the tax account and
  *    is left out of the expense cost) or not (it is part of the cost). Each tax can say which; a tax
  *    that doesn't follows the business-wide setting.
@@ -26,6 +29,7 @@
 import { asc } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import {
+  bankConnections,
   expenseCategories,
   journalEntryAccounts,
   journalEntrySubAccounts,
@@ -318,6 +322,9 @@ export type CategorySetting = {
   accountSourceId: string | null;
 };
 
+/** The ledger account a bank account or credit card posts to. */
+export type BankAccountSetting = { connectionSourceId: string; accountSourceId: string };
+
 /**
  * Everything a posting is resolved with: recorded for each locked range of dates (`period_closes`,
  * see src/server/repositories/period-closes.ts) so a closed period keeps its numbers (#170).
@@ -329,6 +336,8 @@ export type PostingSettings = {
   categories: CategorySetting[];
   /** In the order the accounts were added (the order role defaults use). */
   chart: ChartAccount[];
+  /** Bank accounts with a ledger account of their own. Missing in a close recorded before they could have one. */
+  bankAccounts?: BankAccountSetting[];
   /**
    * True when the period was closed after prepayment credits started posting as money received
    * on account (#390). A period closed before that keeps the old posting (a sales reduction), so
@@ -367,6 +376,21 @@ export function loadCategorySettings(db: DatabaseClient): CategorySetting[] {
       isCogs: Boolean(c.isCogs),
       accountSourceId: c.accountSourceId || null,
     }));
+}
+
+/** The bank accounts and credit cards that post to a ledger account of their own. */
+export function loadBankAccountSettings(db: DatabaseClient): BankAccountSetting[] {
+  return db
+    .select({
+      connectionSourceId: bankConnections.sourceId,
+      accountSourceId: bankConnections.accountSourceId,
+    })
+    .from(bankConnections)
+    .orderBy(asc(bankConnections.id))
+    .all()
+    .flatMap(({ connectionSourceId, accountSourceId }) =>
+      accountSourceId ? [{ connectionSourceId, accountSourceId }] : [],
+    );
 }
 
 /**
@@ -424,6 +448,8 @@ export type TaxRules = {
   recoverable(name: string | null | undefined, date?: string | null): boolean;
   /** The closed period holding `date`, or null when it is open. */
   closeFor(date: string | null | undefined): PeriodClose | null;
+  /** The closed periods, in date order. */
+  closes: PeriodClose[];
 };
 
 type NameRules = (name: string | null | undefined) => TaxRule;
@@ -472,6 +498,7 @@ export function loadTaxRules(db: DatabaseClient, recoverableByDefault: boolean):
     forName,
     recoverable: (name, date) => forName(name, date).recoverable,
     closeFor: (date) => closeFor(closes, date),
+    closes,
   };
 }
 
@@ -509,15 +536,28 @@ export type AccountMapper = {
   ): RoleAccount;
   /** The liability account a tax posts to. */
   tax(name: string | null | undefined, date?: string | null): RoleAccount;
+  /**
+   * The account a bank account or credit card posts to, or null when it has none of its own (its
+   * transactions stay in the Cash account).
+   */
+  bank(connectionSourceId: string | null | undefined, date?: string | null): RoleAccount | null;
+  /** The bank accounts and cards with an account of their own, today or in a locked period. */
+  bankConnections: Set<string>;
   /** An expense category's settings on `date`. */
   category(sourceId: string | null | undefined, date?: string | null): CategorySetting | undefined;
 };
 
-type DayMapper = Omit<AccountMapper, "category">;
+type DayMapper = Omit<AccountMapper, "category" | "bankConnections">;
 
-function dayMapper(chart: ChartAccount[], taxRule: NameRules, live?: ChartAccount[]): DayMapper {
+function dayMapper(
+  chart: ChartAccount[],
+  taxRule: NameRules,
+  bankAccounts: BankAccountSetting[],
+  live?: ChartAccount[],
+): DayMapper {
   const roles = resolveRoleAccounts(chart);
   const byId = new Map(chart.map((a) => [a.sourceId, a]));
+  const bankAccountOf = new Map(bankAccounts.map((b) => [b.connectionSourceId, b.accountSourceId]));
   // A closed period keeps its accounts, but an account renamed or renumbered since is still the
   // same account: it shows under its current name and number.
   const current = live ? new Map(live.map((a) => [a.sourceId, a])) : null;
@@ -563,12 +603,22 @@ function dayMapper(chart: ChartAccount[], taxRule: NameRules, live?: ChartAccoun
         mapped(taxRule(name).accountSourceId, "liability", "salesTax") ?? roles.salesTax,
       );
     },
+    bank(connectionSourceId) {
+      const id = connectionSourceId ? bankAccountOf.get(connectionSourceId) : undefined;
+      const account = mapped(id, "asset", "cash") ?? mapped(id, "liability", "ap");
+      if (!account) return null;
+      // Mapped to the Cash account itself: nothing to move.
+      if (!account.subAccountSourceId && account.accountSourceId === roles.cash.accountSourceId)
+        return null;
+      return label(account);
+    },
   };
 }
 
 export function createAccountMapper(db: DatabaseClient, rules: TaxRules): AccountMapper {
   const chart = loadChart(db);
-  const live = dayMapper(chart, (name) => rules.forName(name));
+  const bankAccounts = loadBankAccountSettings(db);
+  const live = dayMapper(chart, (name) => rules.forName(name), bankAccounts);
   const categoriesAt = loadCategoriesAt(db, rules);
   const frozen = new Map<PeriodClose, DayMapper>();
   const at = (date: string | null | undefined): DayMapper => {
@@ -576,7 +626,12 @@ export function createAccountMapper(db: DatabaseClient, rules: TaxRules): Accoun
     if (!close) return live;
     let m = frozen.get(close);
     if (!m) {
-      m = dayMapper(close.settings.chart, (name) => rules.forName(name, close.through), chart);
+      m = dayMapper(
+        close.settings.chart,
+        (name) => rules.forName(name, close.through),
+        close.settings.bankAccounts ?? [],
+        chart,
+      );
       frozen.set(close, m);
     }
     return m;
@@ -585,6 +640,12 @@ export function createAccountMapper(db: DatabaseClient, rules: TaxRules): Accoun
     role: (role, date) => at(date).role(role),
     expense: (category, isCogs, date) => at(date).expense(category, isCogs),
     tax: (name, date) => at(date).tax(name),
+    bank: (connectionSourceId, date) => at(date).bank(connectionSourceId),
+    bankConnections: new Set(
+      [...bankAccounts, ...rules.closes.flatMap((close) => close.settings.bankAccounts ?? [])].map(
+        (b) => b.connectionSourceId,
+      ),
+    ),
     category: (sourceId, date) => (sourceId ? categoriesAt(date).get(sourceId) : undefined),
   };
 }
@@ -627,4 +688,33 @@ export function checkedAccountMapping(
       `"${account.name || id}" is not ${type === "expense" ? "an" : "a"} ${type} account`,
     );
   return id;
+}
+
+/** True for a cash or bank account: the Cash Flow report and Cash on the balance sheet count these. */
+export const isCashAccountName = (name: string): boolean => ROLE_MATCHERS.cash.name.test(name);
+
+/**
+ * Checks the ledger account sent for a bank account or credit card: null/"" (or the default Cash
+ * account) clears it. A card or
+ * loan (`credit`) posts to a liability account. A bank account posts to a cash account or a
+ * sub-account of one: the Cash Flow report wouldn't count any other account as cash.
+ */
+export function checkedBankAccountMapping(
+  db: DatabaseClient,
+  value: unknown,
+  credit: boolean,
+): string | null {
+  const id = checkedAccountMapping(db, value, credit ? "liability" : "asset");
+  if (id === null || credit) return id;
+  const chart = loadChart(db);
+  const account = chart.find((a) => a.sourceId === id);
+  const parent = account?.parentSourceId
+    ? chart.find((a) => a.sourceId === account.parentSourceId)
+    : account;
+  if (!parent || !isCashAccountName(parent.name))
+    throw new Error(
+      `"${account?.name || id}" isn't a cash account. Use your Cash account or a sub-account of it`,
+    );
+  // The default Cash account is where its transactions are without a mapping.
+  return id === resolveRoleAccounts(chart).cash.accountSourceId ? null : id;
 }

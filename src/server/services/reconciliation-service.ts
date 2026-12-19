@@ -43,8 +43,10 @@ import {
   assertBankTransactionUnlocked,
   isBankTransactionReconciled,
 } from "../repositories/reconciliation-lock";
+import { isCreditAccount } from "../../shared/bank-account-type";
 import {
   POSTING_BANK_MATCH_TYPES,
+  assertBankMatchUnlocked,
   assertDateUnlocked,
   assertTransactionUnlocked,
 } from "../repositories/lock-date";
@@ -99,24 +101,6 @@ const MARK_LABELS: Record<(typeof MARK_MATCH_TYPES)[number], string> = {
 // ---------------------------------------------------------------------------
 // Math (pure)
 // ---------------------------------------------------------------------------
-
-/**
- * Credit cards, lines of credit and loans (mortgage, student, auto, home equity...): the balance is
- * what is owed, so charges raise it. Plaid accounts also carry their type ("credit", "loan") in
- * raw_json.plaidType, which settles subtypes that don't say it (e.g. "business").
- */
-export function isCreditAccount(
-  accountType: string | null | undefined,
-  rawJson?: unknown,
-): boolean {
-  const plaidType =
-    rawJson && typeof rawJson === "object" ? (rawJson as Record<string, unknown>).plaidType : null;
-  if (plaidType === "credit" || plaidType === "loan") return true;
-  if (plaidType === "depository" || plaidType === "investment") return false;
-  return /credit|card|loan|liabilit|mortgage|student|auto|home equity|heloc|overdraft/i.test(
-    accountType ?? "",
-  );
-}
 
 export type ReconciliationMath = {
   clearedDepositsMinor: number;
@@ -636,8 +620,10 @@ export function matchBankTransaction(
     }
 
     // Lock Date (#211): marking a line as owner's equity or a loan posts it on its date, and
-    // replacing such a mark (or the expense made from the line) removes a posting.
+    // replacing such a mark (or the expense made from the line) removes a posting. So does any match
+    // in an account with its own ledger account.
     assertTransactionUnlocked(db, "bankTransactions", tx.sourceId);
+    assertBankMatchUnlocked(db, tx);
     if (POSTING_BANK_MATCH_TYPES.includes(type))
       assertDateUnlocked(db, tx.date, "bank transaction");
     let deletedExpenseSourceId: string | null = null;

@@ -2,7 +2,9 @@ import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ChevronDown, Edit2, Landmark, Plus, Star, Trash2, X } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
+  apiSend,
   useCreateResource,
   useDeleteResource,
   useResourceList,
@@ -14,11 +16,17 @@ import type { ListColumn } from "../components/kit";
 import { Loading, useMenuDismiss } from "../components/ui";
 import { TeamMemberModal } from "./forms";
 import { useToast } from "../components/toast";
+import { useCanRequest } from "../lib/can";
 import { formatDate, money } from "../lib/format";
 import { fromMinor as fromMinorAt, toMinor as toMinorAt } from "../../shared/business";
+import { isCreditAccount } from "../../shared/bank-account-type";
 import { moneyScale, storedMoney } from "../../shared/money";
 import { useBusinessProfile, useToday } from "../lib/business";
-import { apiErrorMessage, parseAccounts } from "./reporting/chart-of-accounts";
+import {
+  apiErrorMessage,
+  parseAccounts,
+  useBankAccountOptions,
+} from "./reporting/chart-of-accounts";
 import type { AccountApiRow } from "./reporting/chart-of-accounts";
 import {
   connectionLabel,
@@ -31,6 +39,9 @@ import { currencyChoices } from "./reporting/currencies";
 import { DecimalInput } from "../components/decimal-input";
 import { DialogBox, ModalBackdrop } from "../components/form-bits";
 import { DatePicker } from "../components/date-input";
+
+/** The "Posts To" choice that adds an account to the chart of accounts for the bank account. */
+const NEW_ACCOUNT = "new";
 
 // ---------- 9 Accounting Reports Metadata ----------
 
@@ -254,6 +265,34 @@ export function AccountingPage() {
     }
     return m;
   }, [bankTransactions.data]);
+  const bankAccountOptions = useBankAccountOptions();
+  const can = useCanRequest();
+  const canSetPostsTo =
+    can("PUT", "/api/resources/bankConnections/x") &&
+    can("POST", "/api/resources/journalEntryAccounts");
+  const qc = useQueryClient();
+  const [savingAccountFor, setSavingAccountFor] = useState<string | null>(null);
+  const savePostsTo = async (c: BankConnectionRow, value: string) => {
+    setSavingAccountFor(c.sourceId);
+    try {
+      if (value === NEW_ACCOUNT)
+        await apiSend(
+          `/api/banking/connections/${encodeURIComponent(c.sourceId)}/ledger-account`,
+          "POST",
+        );
+      else
+        await updateConnection.mutateAsync({
+          sourceId: c.sourceId,
+          body: { accountSourceId: value || null },
+        });
+      await qc.invalidateQueries();
+      toast(`Updated where ${connectionLabel(c)} posts`, "success");
+    } catch (err) {
+      toast(apiErrorMessage(err, "Could not change the account"), "error");
+    } finally {
+      setSavingAccountFor(null);
+    }
+  };
   const openOpeningBalance = (c: BankConnectionRow) => {
     const raw = (c.rawJson ?? {}) as {
       openingBalance?: string | number;
@@ -444,79 +483,114 @@ export function AccountingPage() {
           ) : (bankConnections.data ?? []).length === 0 ? (
             <NoBankConnections />
           ) : (
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th style={{ width: "36%" }}>Your Bank Accounts</th>
-                  <th style={{ width: "26%" }}>Transactions</th>
-                  <th className="num">Bank Balance</th>
-                  <th className="num">Opening Balance</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(bankConnections.data ?? []).map((c) => {
-                  const raw = (c.rawJson ?? {}) as {
-                    openingBalance?: string | number;
-                    openingBalanceDate?: string;
-                  };
-                  const cur = c.currencyCode || undefined;
-                  const badge = statusBadge(c.status);
-                  const txCount = txCountByConnection.get(c.sourceId) ?? 0;
-                  return (
-                    <tr key={c.sourceId} style={{ cursor: "default" }}>
-                      <td>
-                        <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-                          <Landmark
-                            size={16}
-                            style={{ color: "var(--ui-navy)", marginTop: 3, flex: "none" }}
-                          />
-                          <div>
-                            <div style={{ fontWeight: 700, color: "var(--ui-navy)" }}>
-                              {c.institutionName || "Bank account"}
-                            </div>
-                            <div style={{ color: "var(--text)", fontSize: 13.5, marginTop: 2 }}>
-                              {connectionLabel(c)}
-                              {cur ? ` · ${cur}` : ""}
-                            </div>
-                            <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-                              <span className={badge.className}>{badge.label}</span> · Updated{" "}
-                              {relativeTime(c.lastSyncedAt)}
+            <div className="table-wrap">
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th style={{ width: "32%" }}>Your Bank Accounts</th>
+                    <th style={{ width: "18%" }}>Transactions</th>
+                    {bankAccountOptions.bank.length > 0 && <th>Posts To</th>}
+                    <th className="num">Bank Balance</th>
+                    <th className="num">Opening Balance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(bankConnections.data ?? []).map((c) => {
+                    const raw = (c.rawJson ?? {}) as {
+                      openingBalance?: string | number;
+                      openingBalanceDate?: string;
+                    };
+                    const cur = c.currencyCode || undefined;
+                    const badge = statusBadge(c.status);
+                    const txCount = txCountByConnection.get(c.sourceId) ?? 0;
+                    const postsTo =
+                      bankAccountOptions[
+                        isCreditAccount(c.accountType, c.rawJson) ? "credit" : "bank"
+                      ];
+                    return (
+                      <tr key={c.sourceId} style={{ cursor: "default" }}>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+                            <Landmark
+                              size={16}
+                              style={{ color: "var(--ui-navy)", marginTop: 3, flex: "none" }}
+                            />
+                            <div>
+                              <div style={{ fontWeight: 700, color: "var(--ui-navy)" }}>
+                                {c.institutionName || "Bank account"}
+                              </div>
+                              <div style={{ color: "var(--text)", fontSize: 13.5, marginTop: 2 }}>
+                                {connectionLabel(c)}
+                                {cur ? ` · ${cur}` : ""}
+                              </div>
+                              <div
+                                style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}
+                              >
+                                <span className={badge.className}>{badge.label}</span> · Updated{" "}
+                                {relativeTime(c.lastSyncedAt)}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      </td>
-                      <td style={{ verticalAlign: "middle" }}>
-                        <Link to="/banking" style={{ color: "var(--accent)", fontWeight: 500 }}>
-                          {txCount} transaction{txCount === 1 ? "" : "s"}
-                        </Link>
-                      </td>
-                      <td className="num" style={{ verticalAlign: "middle", fontWeight: 600 }}>
-                        {c.balance != null && c.balance !== "" ? money(c.balance, cur) : "-"}
-                      </td>
-                      <td className="num" style={{ verticalAlign: "middle" }}>
-                        <button
-                          type="button"
-                          style={{
-                            border: 0,
-                            background: "transparent",
-                            color: "var(--accent)",
-                            fontWeight: 600,
-                            fontSize: 14,
-                            cursor: "pointer",
-                            padding: 0,
-                          }}
-                          onClick={() => openOpeningBalance(c)}
-                        >
-                          {raw.openingBalance !== undefined
-                            ? `${money(raw.openingBalance, cur)}${raw.openingBalanceDate ? ` (${formatDate(raw.openingBalanceDate)})` : ""}`
-                            : "Set opening balance"}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                        </td>
+                        <td style={{ verticalAlign: "middle" }}>
+                          <Link to="/banking" style={{ color: "var(--accent)", fontWeight: 500 }}>
+                            {txCount} transaction{txCount === 1 ? "" : "s"}
+                          </Link>
+                        </td>
+                        {bankAccountOptions.bank.length > 0 && (
+                          <td style={{ verticalAlign: "middle" }}>
+                            <select
+                              className="select"
+                              aria-label={`Account ${connectionLabel(c)} posts to`}
+                              title="The account in your Chart of Accounts this bank account's matched transactions post to"
+                              style={{ maxWidth: 220 }}
+                              value={c.accountSourceId ?? ""}
+                              disabled={!canSetPostsTo || savingAccountFor === c.sourceId}
+                              onChange={(e) => void savePostsTo(c, e.target.value)}
+                            >
+                              {postsTo.map((o) => (
+                                <option key={o.value} value={o.value}>
+                                  {o.label}
+                                </option>
+                              ))}
+                              {c.accountSourceId &&
+                                !postsTo.some((o) => o.value === c.accountSourceId) && (
+                                  <option value={c.accountSourceId}>Another account</option>
+                                )}
+                              {!c.accountSourceId && (
+                                <option value={NEW_ACCOUNT}>Add an account for it</option>
+                              )}
+                            </select>
+                          </td>
+                        )}
+                        <td className="num" style={{ verticalAlign: "middle", fontWeight: 600 }}>
+                          {c.balance != null && c.balance !== "" ? money(c.balance, cur) : "-"}
+                        </td>
+                        <td className="num" style={{ verticalAlign: "middle" }}>
+                          <button
+                            type="button"
+                            style={{
+                              border: 0,
+                              background: "transparent",
+                              color: "var(--accent)",
+                              fontWeight: 600,
+                              fontSize: 14,
+                              cursor: "pointer",
+                              padding: 0,
+                            }}
+                            onClick={() => openOpeningBalance(c)}
+                          >
+                            {raw.openingBalance !== undefined
+                              ? `${money(raw.openingBalance, cur)}${raw.openingBalanceDate ? ` (${formatDate(raw.openingBalanceDate)})` : ""}`
+                              : "Set opening balance"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       </section>

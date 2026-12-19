@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { api, create, createClient, createInvoice, expect, test, uniq } from "./helpers";
+import { api, create, createClient, createInvoice, expect, test, today, uniq } from "./helpers";
 
 /**
  * Reports are business-wide, so these post in their own past year, where no other spec writes, and
@@ -118,4 +118,35 @@ test("the lock date blocks a backdated edit", async ({ page }) => {
   // A record after the lock date can still be added.
   await create(page, "expenses", { vendor, amount: 40, date: `${LOCK_YEAR}-07-01` });
   await clearLock(page);
+});
+
+test("a bank account gets an account of its own in the chart of accounts", async ({ page }) => {
+  const name = uniq("Own Checking");
+  const bank = await create(page, "bankConnections", {
+    institutionName: "Example Bank",
+    accountName: name,
+  });
+  const expense = await create(page, "expenses", {
+    vendor: uniq("Vendor"),
+    date: today(),
+    amount: 40,
+  });
+  const line = await create(page, "bankTransactions", {
+    bankConnectionSourceId: bank.sourceId,
+    date: today(),
+    amount: 40,
+    merchant: "Example Vendor",
+  });
+  await api(page, "POST", `/api/banking/transactions/${line.sourceId}/match`, {
+    type: "expense",
+    sourceId: expense.sourceId,
+  });
+
+  await page.goto("/accounting");
+  const postsTo = page.getByRole("row", { name: new RegExp(name) }).getByRole("combobox");
+  await postsTo.selectOption({ label: "Add an account for it" });
+  await expect(postsTo.locator("option:checked")).toContainText(name);
+
+  await page.goto(`/reports/trial-balance?asOf=${today()}`);
+  await expect(page.getByRole("row", { name: new RegExp(name) })).toContainText("$40.00");
 });

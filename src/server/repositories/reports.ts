@@ -45,7 +45,14 @@ import {
   localDateTimeISO,
   toMinor as amountToMinor,
 } from "../../shared/business";
-import { isBalanceSheetType, isCashLine, isCogsLine, loadLedgerLines, shownSides } from "./ledger";
+import {
+  CASH_MOVE,
+  isBalanceSheetType,
+  isCashLine,
+  isCogsLine,
+  loadLedgerLines,
+  shownSides,
+} from "./ledger";
 import {
   createAccountMapper,
   loadCategoriesAt,
@@ -4091,10 +4098,11 @@ function buildReport(
     case "cash-flow": {
       // Built from the ledger's cash and bank accounts, so it includes manual journal
       // entries to cash and its closing balance matches Cash on the balance sheet.
-      // Cash accounts only, summed per month (the report totals money in and out by month).
+      // Cash accounts only, summed per month (the report totals money in and out by month). Money
+      // moved between two of them (Cash to Checking) is neither in nor out.
       const cashLines = getLedger({
         key: "cash",
-        keep: isCashLine,
+        keep: (d) => isCashLine(d) && d.detailType !== CASH_MOVE,
         fold: "month",
         byAccountOnly: true,
         breaks: [period.start],
@@ -4173,7 +4181,7 @@ function buildReport(
         ],
         rows,
         footnotes: [
-          "Cash in and out of your cash and bank accounts: payments received (not credits applied), other income, expenses, bill payments, sales tax payments and manual journal entries. The cash balance includes everything before the start date.",
+          "Cash in and out of your cash and bank accounts: payments received (not credits applied), other income, expenses, bill payments, sales tax payments and manual journal entries. Transfers between them aren't counted, and a purchase on a credit card with its own account counts when the card is paid. The cash balance includes everything before the start date.",
         ],
         summaryCards: [
           { label: "Opening Cash", value: opening, isMoney: true },

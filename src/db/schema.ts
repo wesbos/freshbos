@@ -1118,6 +1118,8 @@ export const bankConnections = sqliteTable("bank_connections", {
   status: text("status"),
   lastSyncedAt: text("last_synced_at"),
   rawJson: text("raw_json", { mode: "json" }).notNull(),
+  /** The ledger account its matched transactions move to; null leaves them in the Cash account. */
+  accountSourceId: text("account_source_id"),
 });
 
 /**

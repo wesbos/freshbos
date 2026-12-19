@@ -130,6 +130,9 @@ export function parseAccounts(rows: AccountApiRow[] | undefined): ParsedAccount[
     .sort((a, b) => a.accountNumber.localeCompare(b.accountNumber, undefined, { numeric: true }));
 }
 
+/** The posting role of the account payments and expenses post to (ROLE_LABELS in account-mapping.ts). */
+const CASH_ROLE = "Cash (payments, expenses)";
+
 /** "6000-6150" style number of a sub-account. */
 export const subAccountNumber = (account: ParsedAccount, sub: ParsedSubAccount) =>
   [account.accountNumber, sub.number].filter(Boolean).join("-");
@@ -167,6 +170,45 @@ export function useAccountMappingOptions(type: "expense" | "liability", role: st
       ]),
     ];
   }, [accounts.data, type, role]);
+}
+
+/**
+ * Accounts bank accounts and credit cards can post to, as select options: for a bank account the
+ * other cash accounts and the sub-accounts of them all, for a card or loan the liability accounts.
+ * The first option, "", is the default Cash account. Empty when the user can't read the chart of
+ * accounts.
+ */
+export function useBankAccountOptions() {
+  const accounts = useResourceList<AccountApiRow>("journalEntryAccounts");
+  return useMemo(() => {
+    const parsed = parseAccounts(accounts.data).filter((a) => !a.archived);
+    if (parsed.length === 0) return { bank: [], credit: [] };
+    const isDefault = (a: ParsedAccount) => a.defaultFor.includes(CASH_ROLE);
+    const fallback = parsed.find(isDefault);
+    const first = {
+      value: "",
+      label: fallback ? `${fallback.accountNumber} ${fallback.accountName}`.trim() : "1000 Cash",
+    };
+    const choices = (list: ParsedAccount[]) =>
+      list.flatMap((a) => [
+        ...(isDefault(a)
+          ? []
+          : [{ value: a.sourceId, label: `${a.accountNumber} ${a.accountName}`.trim() }]),
+        ...a.subAccounts
+          .filter((sub) => !sub.archived)
+          .map((sub) => ({
+            value: `sub:${sub.sourceId}`,
+            label: `${subAccountNumber(a, sub)} ${sub.name} (${a.accountName})`,
+          })),
+      ]);
+    return {
+      bank: [
+        first,
+        ...choices(parsed.filter((a) => isDefault(a) || a.alsoFits.includes(CASH_ROLE))),
+      ],
+      credit: [first, ...choices(parsed.filter((a) => a.accountType === "liability"))],
+    };
+  }, [accounts.data]);
 }
 
 /** Pull the most useful message out of an apiSend error ("400 Bad Request: {"error":"..."}"). */

@@ -3,8 +3,8 @@
  *
  * The books are derived from the transactions each time a report runs, so a transaction's posting
  * depends on settings as well as on the transaction: a tax's Recoverable setting and account, an
- * expense category's account, COGS flag, name and parent, the chart of accounts (role defaults) and
- * the business-wide recoverable default. The lock date stops the transactions of a closed period
+ * expense category's account, COGS flag, name and parent, a bank account's ledger account, the chart
+ * of accounts (role defaults) and the business-wide recoverable default. The lock date stops the transactions of a closed period
  * from changing; this stops those settings from changing them too.
  *
  * When the books are locked (or the lock date moves forward), the settings of that moment are
@@ -19,7 +19,12 @@
 import { asc, eq } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import { periodCloses } from "../../db/schema";
-import { loadCategorySettings, loadChart, loadTaxSettings } from "./account-mapping";
+import {
+  loadBankAccountSettings,
+  loadCategorySettings,
+  loadChart,
+  loadTaxSettings,
+} from "./account-mapping";
 import type { PostingSettings } from "./account-mapping";
 import { loadBusinessTaxRecoverable } from "./business-info";
 import { financialLockDate } from "./lock-date";
@@ -31,6 +36,7 @@ export function capturePostingSettings(db: DatabaseClient): PostingSettings {
     taxes: loadTaxSettings(db),
     categories: loadCategorySettings(db),
     chart: loadChart(db),
+    bankAccounts: loadBankAccountSettings(db),
     prepaymentsAsCash: true,
   };
 }

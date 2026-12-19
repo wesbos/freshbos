@@ -24,13 +24,21 @@ import {
   runExpenseCategorizer,
 } from "../services/banking-service";
 import { syncAndTrackHealth } from "../banking/bank-refresh";
+import { createBankLedgerAccount } from "../banking/ledger-account";
 import {
   disconnectBankConnection,
   isFeedConnection,
   planBankConnectionRemoval,
   removeBankConnection,
 } from "../banking/connection-removal";
-import { asClientError, isoDateField, PathId, sessionOf, stringOrNull } from "./domain-shared";
+import {
+  asClientError,
+  isoDateField,
+  PathId,
+  requirePermission,
+  sessionOf,
+  stringOrNull,
+} from "./domain-shared";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -96,6 +104,21 @@ export const disconnect = defineOp({
       providerRevoked: result.revocation.providerRevoked,
     });
     return { ok: true as const, data: result.connection, ...result.revocation };
+  },
+});
+
+/** Adds an account for a bank account or credit card to the chart of accounts, and posts it there. */
+export const createLedgerAccount = defineOp({
+  access: "session",
+  input: ConnectionInput,
+  run: async (ctx, { sourceId }) => {
+    requirePermission(ctx, "POST", "/api/resources/journalEntryAccounts");
+    const connection = await asClientError(() => createBankLedgerAccount(ctx.db, sourceId));
+    ctx.services.recordEvent("banking.create_ledger_account", "banking-service", {
+      sourceId,
+      userSourceId: ctx.session?.userSourceId ?? null,
+    });
+    return { ok: true as const, data: connection };
   },
 });
 
