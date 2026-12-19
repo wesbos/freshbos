@@ -5,7 +5,7 @@
  */
 import { copyProjectTeam, takeDuplicateOf } from "./project-duplicate";
 import { invalidDateMessage, isRealIsoDay } from "../../shared/iso-date";
-import { storedMoney } from "../../shared/money";
+import { moneyAmountProblem, storedMoney } from "../../shared/money";
 import {
   CLIENT_REQUEST_ID_KEY,
   EXPECTED_VERSION_KEY,
@@ -73,6 +73,7 @@ import type { LockedSkip } from "../recurring/locked-skips";
 import { getBusinessProfile } from "../settings-store";
 import { loadDocumentAttachments } from "./document-attachments";
 import { assertFileAllowed } from "./domain-files";
+import { isRealIsoDate } from "../../shared/iso-date";
 import { proposalSectionFileIds } from "../../shared/rich-text";
 import {
   assertClientRefsVisible,
@@ -691,6 +692,25 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
         );
       status = manualAccountStatus(body.status, current ?? "manual");
     }
+    const currencyCode = stringOrNull(
+      body.currencyCode ?? body.currency_code ?? existingRecord.currencyCode,
+    );
+    // Set on the Accounting page; it has no column of its own.
+    const openingBalance: Record<string, string> = {};
+    if (body.openingBalance !== undefined) {
+      const amount = body.openingBalance;
+      const problem =
+        typeof amount === "number" || (typeof amount === "string" && amount.trim())
+          ? moneyAmountProblem(amount, currencyCode)
+          : "Enter the opening balance as a number, like 125.50";
+      if (problem) throw new OpError(400, problem);
+      openingBalance.openingBalance = storedMoney(amount as string | number, currencyCode);
+    }
+    if (body.openingBalanceDate !== undefined) {
+      if (!isRealIsoDate(body.openingBalanceDate))
+        throw new OpError(400, "openingBalanceDate must be a date (YYYY-MM-DD)");
+      openingBalance.openingBalanceDate = body.openingBalanceDate;
+    }
     db.update(bankConnections)
       .set({
         institutionName: stringOrNull(
@@ -705,20 +725,13 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
         accountType: stringOrNull(
           body.accountType ?? body.account_type ?? existingRecord.accountType,
         ),
-        currencyCode: stringOrNull(
-          body.currencyCode ?? body.currency_code ?? existingRecord.currencyCode,
-        ),
+        currencyCode,
         balance:
           body.balance !== undefined
-            ? storedMoney(
-                Number(body.balance) || 0,
-                stringOrNull(
-                  body.currencyCode ?? body.currency_code ?? existingRecord.currencyCode,
-                ),
-              )
+            ? storedMoney(Number(body.balance) || 0, currencyCode)
             : stringOrNull(existingRecord.balance),
         status,
-        rawJson: { ...currentRaw, locallyUpdated: true },
+        rawJson: { ...currentRaw, ...openingBalance, locallyUpdated: true },
       })
       .where(eq(bankConnections.sourceId, sourceId))
       .run();

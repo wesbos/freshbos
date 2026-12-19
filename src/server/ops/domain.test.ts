@@ -132,6 +132,47 @@ describe("generic resources API", () => {
     expect(expenses.json.data).toHaveLength(0);
   });
 
+  it("saves the opening balance of a bank account", async () => {
+    const { call } = await setupOwner();
+    await call("POST", "/api/resources/bankConnections", "resources.create", {
+      resource: "bankConnections",
+      body: { sourceId: "bank-1", institutionName: "Example Bank", currencyCode: "USD" },
+    });
+    const put = async (body: Record<string, unknown>) =>
+      (
+        await call("PUT", "/api/resources/bankConnections/bank-1", "resources.update", {
+          resource: "bankConnections",
+          sourceId: "bank-1",
+          body,
+        })
+      ).json.data.rawJson;
+    const saved = { openingBalance: "250.00", openingBalanceDate: "2026-01-01" };
+    expect(await put(saved)).toMatchObject(saved);
+    // Any other change keeps it.
+    expect(await put({ accountName: "Operating" })).toMatchObject(saved);
+    // A card or an overdrawn account starts below zero.
+    expect(await put({ openingBalance: "-50" })).toMatchObject({ openingBalance: "-50.00" });
+    for (const body of [
+      { openingBalance: "250.00", openingBalanceDate: "2026-02-30" },
+      { openingBalance: "abc" },
+      { openingBalance: "" },
+      { openingBalance: null },
+      { openingBalance: "1.005" },
+    ]) {
+      const refused = await call(
+        "PUT",
+        "/api/resources/bankConnections/bank-1",
+        "resources.update",
+        {
+          resource: "bankConnections",
+          sourceId: "bank-1",
+          body,
+        },
+      );
+      expect(refused.status, JSON.stringify(body)).toBe(400);
+    }
+  });
+
   it("only lets an account added by hand be manual or imported", async () => {
     const { t, call } = await setupOwner();
     const put = (sourceId: string, status: string) =>
