@@ -16,6 +16,16 @@ export function AccountPage() {
   const actions = useBusinessActions();
   const [error, setError] = useState<string | null>(null);
   const [verified, setVerified] = useState<string | null>(null);
+  const [restoredMsg, setRestoredMsg] = useState<string | null>(null);
+  const archived = businesses.data?.archived ?? [];
+  const deleted = businesses.data?.deleted ?? [];
+  const formatDay = (iso: string | null) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime())
+      ? iso
+      : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  };
   // The link from "Confirm your email address" (needed to join another business).
   useEffect(() => {
     const token = new URLSearchParams(window.location.search).get("verify");
@@ -119,7 +129,89 @@ export function AccountPage() {
             </span>
           </div>
         ))}
+        {restoredMsg ? (
+          <div className="notice" role="status">
+            {restoredMsg}
+          </div>
+        ) : null}
       </section>
+      {archived.length > 0 ? (
+        <section
+          id="archived-businesses"
+          className="card"
+          style={{ padding: 20, display: "grid", gap: 10 }}
+        >
+          <h2 style={{ margin: 0, fontSize: 16 }}>Archived businesses</h2>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            Hidden from the business switcher with API access and background tasks paused. Restore
+            anytime.
+          </p>
+          {archived.map((b) => (
+            <div
+              key={b.businessId}
+              style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 600 }}>{b.name || "Untitled business"}</div>
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  Archived{b.archivedAt ? ` on ${formatDay(b.archivedAt)}` : ""}
+                </div>
+              </div>
+              <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={run(async () => {
+                    await actions.restore(b.businessId);
+                    setRestoredMsg(`${b.name || "Business"} has been restored.`);
+                  })}
+                >
+                  Restore
+                </button>
+              </span>
+            </div>
+          ))}
+        </section>
+      ) : null}
+      {deleted.length > 0 ? (
+        <section
+          id="deleted-businesses"
+          className="card"
+          style={{ padding: 20, display: "grid", gap: 10 }}
+        >
+          <h2 style={{ margin: 0, fontSize: 16 }}>Deleted businesses</h2>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            Scheduled for permanent deletion after 30 days. Restore before the purge date to keep
+            the database and uploaded files.
+          </p>
+          {deleted.map((b) => (
+            <div
+              key={b.businessId}
+              style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 600 }}>{b.name || "Untitled business"}</div>
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  Deleted{b.deletedAt ? ` on ${formatDay(b.deletedAt)}` : ""}
+                  {b.purgeAfter ? ` · Purges permanently after ${formatDay(b.purgeAfter)}` : ""}
+                </div>
+              </div>
+              <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={run(async () => {
+                    await actions.restore(b.businessId);
+                    setRestoredMsg(`${b.name || "Business"} has been restored.`);
+                  })}
+                >
+                  Restore
+                </button>
+              </span>
+            </div>
+          ))}
+        </section>
+      ) : null}
     </div>
   );
 }

@@ -74,6 +74,7 @@ import {
   timeZoneOptions,
 } from "./settings/options";
 import { RemindersSettings } from "./settings/reminders";
+import { BusinessLifecycleSection } from "./settings/business-lifecycle";
 import { ErrorTrackingTest } from "./settings/error-tracking-test";
 import { ExpenseSettings } from "./settings/expenses";
 import { EmailTemplatesEditor } from "./settings/email-templates";
@@ -1882,6 +1883,8 @@ export function SettingsDetailPage() {
                 </Field>
               </div>
             </div>
+
+            <BusinessLifecycleSection businessName={allSettings?.business.name || str("name")} />
           </div>
         );
 

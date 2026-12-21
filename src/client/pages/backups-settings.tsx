@@ -24,6 +24,7 @@ import { ApiError, apiGet, apiSend, errorMessage } from "../lib/api";
 import { Loading } from "../components/ui";
 import { Modal } from "../components/form-bits";
 import { useToast } from "../components/toast";
+import { useBusinessProfile } from "../lib/business";
 import { useSession } from "../lib/session";
 import { OffsiteBackupsSection } from "./offsite-backups-section";
 
@@ -85,6 +86,8 @@ type Pending =
 
 export function BackupsSettingsPage() {
   const session = useSession();
+  const profile = useBusinessProfile();
+  const businessName = profile.name?.trim() || "";
   const isOwner = session.state?.permissions.role === "owner";
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: STATUS_KEY,
@@ -139,7 +142,14 @@ export function BackupsSettingsPage() {
         <div style={{ minWidth: 0 }}>
           <h1 style={{ margin: 0, fontSize: 22 }}>Backups</h1>
           <p className="muted" style={{ margin: "2px 0 0", fontSize: 13.5 }}>
-            Restore points, and a copy of this business's books to keep somewhere safe.
+            {businessName ? (
+              <>
+                <strong>{businessName}</strong> · Restore points, and a copy of this business's
+                books to keep somewhere safe.
+              </>
+            ) : (
+              "Restore points, and a copy of this business's books to keep somewhere safe."
+            )}
           </p>
         </div>
       </div>
@@ -334,6 +344,7 @@ export function BackupsSettingsPage() {
       {pending ? (
         <ConfirmDialog
           pending={pending}
+          businessName={businessName}
           twoFactorRequired={data?.twoFactorRequired ?? false}
           onClose={() => setPending(null)}
           onDone={() => {
@@ -363,11 +374,13 @@ function R2Note({ docsUrl }: { docsUrl: string | undefined }) {
 /** Asks for the password (and two-factor code), then does what `pending` says. */
 function ConfirmDialog({
   pending,
+  businessName,
   twoFactorRequired,
   onClose,
   onDone,
 }: {
   pending: Pending;
+  businessName: string;
   twoFactorRequired: boolean;
   onClose: () => void;
   onDone: () => void;
@@ -468,6 +481,11 @@ function ConfirmDialog({
         onSubmit={submit}
         style={{ display: "grid", gap: 12, fontSize: 13.5, lineHeight: 1.5 }}
       >
+        {businessName ? (
+          <p style={{ margin: 0 }}>
+            Business: <strong>{businessName}</strong>
+          </p>
+        ) : null}
         {pending.kind === "restorePoint" ? (
           <p style={{ margin: 0, color: "var(--amber)" }}>
             This business's books go back to {formatWhen(pending.point.createdAt)}. Everything

@@ -93,16 +93,52 @@ export type BusinessTarget = {
   staleCookie?: boolean;
 };
 
+/** Clears the Worker's cached route for one business (or all) after archive/delete/restore. */
+export function invalidateBusinessRoute(businessId?: string): void {
+  if (businessId) doNames.delete(businessId);
+  else doNames.clear();
+}
+
+/** The oldest active business on the install, or null when none exists yet. */
+export async function firstActiveBusinessTarget(): Promise<BusinessTarget | null> {
+  const first = await directory().firstActiveBusiness();
+  return first ? { businessId: first.businessId, doName: first.doName } : null;
+}
+
+/** Whether business #1 (`primary`) is active (or not yet set up). */
+export async function isPrimaryActive(): Promise<boolean> {
+  const state = await directory().resolvePrimary();
+  return state ? state.active : true;
+}
+
+/** Every active business on the install (operator recovery after SETUP_TOKEN verification). */
+export async function listAllActiveBusinesses(): Promise<
+  Array<{ businessId: string; doName: string; name: string; primary: boolean }>
+> {
+  return (await directory().listAllActiveBusinesses()) ?? [];
+}
+
 /** Where a request goes, or null when it names a business that doesn't exist. */
 export async function businessTarget(request: Request): Promise<BusinessTarget | null> {
   const { id: requested, source } = requestedBusinessWithSource(request);
   const primary: BusinessTarget = { businessId: null, doName: PRIMARY_DO_NAME, source: null };
-  // A remembered business that is gone never locks anyone out (#693): back to business #1.
-  if (requested === "invalid")
-    return source === "cookie" ? { ...primary, staleCookie: true } : null;
-  if (requested === null) return primary;
+  // A remembered business that is gone never locks anyone out (#693): back to business #1
+  // (or, if business #1 is archived/deleted, callers fall back to an active business).
+  if (requested === "invalid") {
+    if (source !== "cookie") return null;
+    const primaryActive = await isPrimaryActive();
+    return primaryActive ? { ...primary, staleCookie: true } : null;
+  }
+  if (requested === null) {
+    const primaryActive = await isPrimaryActive();
+    return primaryActive ? primary : null;
+  }
   const target = await targetOf(requested);
-  if (!target) return source === "cookie" ? { ...primary, staleCookie: true } : null;
+  if (!target) {
+    if (source !== "cookie") return null;
+    const primaryActive = await isPrimaryActive();
+    return primaryActive ? { ...primary, staleCookie: true } : null;
+  }
   return { ...target, source };
 }
 

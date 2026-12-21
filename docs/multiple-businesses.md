@@ -147,11 +147,15 @@ set up before you added a business keeps working.
 
 - Other environment settings (email, Plaid, AI) apply to every business.
 
-## Backups and restores
+## Backups, recovery and demo seeding
 
-- **Settings → Backups** works on the business you're in: its restore points,
-  restore to a moment, backup download and restore from a file. Other
-  businesses aren't touched.
+- **Settings → Backups** names the business you're in and works on that
+  business only: its restore points, restore to a moment, backup download and
+  restore from a file. Other businesses aren't touched.
+- **`/recovery`** works per business. Open `/recovery?business=<business id>`
+  to inspect, restore or retry a specific business's migration hold without
+  affecting other businesses. With `SETUP_TOKEN` configured, `/recovery` can
+  also list all active businesses on the install and let you pick one.
 - Logins live in a separate directory, so restoring a business's books doesn't
   change anyone's password or two-factor. Restoring a backup file signs out
   the people who sign in to that business only, and gives them the backup's
@@ -161,10 +165,31 @@ set up before you added a business keeps working.
   #1. See [deploy-cloudflare.md](deploy-cloudflare.md#backups).
 - Files in R2 aren't in the database backup. Each business's files are under
   `b/<business id>/` in the bucket (business #1's are at the top level).
+- To try a multi-business setup locally on a fresh install, run
+  `pnpm run seed:demo -- --businesses 2`.
+
+## Archiving and deleting a business
+
+Owners can archive or delete a business from **Settings → Basic Information**
+(as long as they belong to at least one other active business, so an install
+can't lock itself out). Both actions require a fresh password check (plus a
+two-factor code when enabled) and typing the exact business name to confirm.
+
+- **Archive:** hides the business from the active switcher and pauses its API
+  access and background alarms. Its database and files stay intact, and any
+  Owner of that business can restore it anytime from **My Account → Archived
+  businesses**.
+- **Delete (30-day soft delete, then purge):** prompts you to download a backup
+  first, then immediately hides the business, pauses its alarms, revokes its
+  personal access tokens and connected MCP apps, and signs out members who
+  belong to no other active business. Any Owner can restore it within 30 days
+  from **My Account → Deleted businesses**. After 30 days, the directory alarm
+  permanently purges that business's Durable Object storage and its own R2
+  objects without touching any other business's data.
 
 ## Limits
 
-- A business can't be archived or deleted yet.
+- You can't archive or delete your only active business on an install.
 - Only an Owner can create a business, from a business they own. Team Members
   → Access → **Create New Business Entities** can give it to someone else.
   **Switch & Manage Multiple Businesses** (on for every role) can be turned off

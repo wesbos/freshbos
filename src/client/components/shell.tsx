@@ -8,6 +8,7 @@ import type { FormEvent, ReactNode } from "react";
 import { formatPageTitle, titleForPath } from "../lib/page-title";
 import { availableShortcuts, shortcutForChord } from "../lib/shortcuts";
 import { useEstimateWording } from "../lib/estimate-wording";
+import { tabBusiness } from "../lib/tab-business";
 import { Link, Outlet, useMatches, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -252,6 +253,9 @@ function AuthGate({ pathname }: { pathname: string }) {
     const body =
       session.error instanceof ApiError ? (session.error.body as { recovery?: boolean }) : null;
     if (body?.recovery) {
+      const recoveryHref = tabBusiness()
+        ? `/recovery?business=${encodeURIComponent(tabBusiness()!)}`
+        : "/recovery";
       return (
         <div className="auth-page">
           <div className="auth-card">
@@ -259,7 +263,7 @@ function AuthGate({ pathname }: { pathname: string }) {
             <p className="muted">
               The database couldn't be updated. The owner can restore it to before the update.
             </p>
-            <a className="btn primary" href="/recovery">
+            <a className="btn primary" href={recoveryHref}>
               Go to recovery
             </a>
           </div>

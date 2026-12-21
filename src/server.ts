@@ -15,7 +15,7 @@ import { withErrorTrackingMeta } from "./server/observability/browser-config";
 import { handleReceiptEmail } from "./server/receipts/email-handler";
 import type { IncomingEmail } from "./server/receipts/email-handler";
 import { databaseStub } from "./server/rpc";
-import { targetOf } from "./server/business-routing";
+import { isPrimaryActive, targetOf } from "./server/business-routing";
 import { FreshbosDatabaseDO as DatabaseDO } from "./server/runtime/database-do";
 import { FreshbosDirectoryDO as DirectoryDO } from "./server/directory/directory-do";
 
@@ -40,9 +40,13 @@ export default withErrorTracking(workerEnv, {
   async email(message: IncomingEmail, env: Cloudflare.Env): Promise<void> {
     await handleReceiptEmail(message, {
       deliver: async (email, businessId) => {
-        const target = businessId ? await targetOf(businessId) : null;
-        if (businessId && !target) return { ok: false, reason: "Unknown recipient." };
-        return databaseStub(target?.doName).receiveReceiptEmail(email);
+        if (businessId) {
+          const target = await targetOf(businessId);
+          if (!target) return { ok: false, reason: "Unknown recipient." };
+          return databaseStub(target.doName).receiveReceiptEmail(email);
+        }
+        if (!(await isPrimaryActive())) return { ok: false, reason: "Unknown recipient." };
+        return databaseStub().receiveReceiptEmail(email);
       },
       inboxAddress: env.RECEIPTS_EMAIL ?? null,
       // `cf dev` simulates incoming mail without Email Routing's Authentication-Results header.

@@ -68,6 +68,7 @@ import { freshbooksHosts } from "../freshbooks/client";
 import { pendingAlarmAt, runImportStep } from "../freshbooks/import-job";
 import { directoryStub } from "../directory/directory-do";
 import { forwardAuthRequest, PRIMARY_DO_NAME } from "../directory/identity";
+import { purgeBusinessR2Objects } from "../directory/purge";
 import type { DirectoryClient } from "../directory/service";
 import {
   enterRecovery,
@@ -244,6 +245,14 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     });
 
     // Resume background work after a restart or deploy: re-arm the alarm if a job is still active.
+    const pending = this.computePendingAlarmAt();
+    if (pending !== null) this.ctx.waitUntil(this.scheduleAlarm(pending));
+  }
+
+  /** Earliest pending background work across all subsystems, or null. */
+  private computePendingAlarmAt(): number | null {
+    const sqlite = this.sqlite;
+    if (!sqlite) return null;
     let pending = earliest(
       earliest(pendingAlarmAt(sqlite), this.aiPendingAt()),
       earliest(this.recurringAt(), earliest(this.notificationsAt(), this.remindersAt())),
@@ -259,7 +268,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       pending,
       securityAlertsPendingAt({ db: this.db, sqlite }, this.config.runtimeEnv.vars),
     );
-    if (pending !== null) this.ctx.waitUntil(this.scheduleAlarm(pending));
+    return pending;
   }
 
   /** The object name the Worker first routed to this object, kept in its own storage. */
@@ -479,6 +488,12 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   /** Durable Object alarm: one step of the in-app FreshBooks import, one AI batch, any due recurring invoices and expenses, reminders and late fees, and queued notification emails, then the next alarm. */
   async alarm(): Promise<void> {
     if (this.recovery) return;
+    // Archived and soft-deleted businesses pause all background work until restored (#290).
+    const status = await this.services.identity.businessStatus().catch(() => "active");
+    if (status && status !== "active") {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
     tagErrors({ op: "alarm" });
     // Background work may change the books (recurring invoices, late fees, an import step).
     booksChanged(this.db);
@@ -829,6 +844,35 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   async afterRestore(carry: RestoreCarry): Promise<void> {
     if (!this.sqlite) return;
     applyRestoreCarry(this.sqlite, carry, this.recovery ? undefined : this.services.recordEvent);
+  }
+
+  /** Workers RPC: cancels any scheduled background alarm (called on archive / soft-delete). */
+  async cancelAlarm(): Promise<void> {
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  /** Workers RPC: re-arms background alarms when an archived or soft-deleted business is restored. */
+  async resumeAlarms(): Promise<void> {
+    if (this.recovery) return;
+    const pending = this.computePendingAlarmAt();
+    if (pending !== null) await this.scheduleAlarm(pending);
+  }
+
+  /**
+   * Workers RPC from FreshbosDirectoryDO after the 30-day soft-delete window: deletes this
+   * business's R2 objects (strictly scoped) and wipes its Durable Object storage (`deleteAll`).
+   */
+  async purgeBusinessData(businessId: string, doName: string): Promise<void> {
+    if (doName !== this.doName) {
+      throw new Error(`Refusing to purge ${doName} on Durable Object ${this.doName}`);
+    }
+    await purgeBusinessR2Objects((this.env as { FILES?: R2Bucket }).FILES, {
+      businessId,
+      isPrimary: doName === PRIMARY_DO_NAME,
+      sqlite: this.sqlite,
+    });
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
   }
 }
 

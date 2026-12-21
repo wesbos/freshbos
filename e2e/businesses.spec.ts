@@ -702,3 +702,63 @@ test("a portal sign-in keeps its business through cleanup, sign-out and expired 
   await expect(p).toHaveURL(portal);
   await buyer.context.close();
 });
+
+test("an owner can archive, restore, soft-delete and restore a business", async ({
+  page,
+  browser,
+}) => {
+  const owner = await newLogin(page, browser, { role: "owner" });
+  const betaName = uniq("Lifecycle Studio");
+  const beta = await createBusiness(owner.page, betaName, owner.home.id);
+
+  // Archive Beta from Settings → Basic Information.
+  await owner.page.goto(`/settings/business?business=${beta}`);
+  await expect(
+    owner.page.getByRole("heading", { name: "Archive or delete business" }),
+  ).toBeVisible();
+  await owner.page.getByRole("button", { name: "Archive business" }).click();
+  const archiveDialog = owner.page.getByRole("dialog", { name: `Archive ${betaName}` });
+  await expect(archiveDialog).toBeVisible();
+  await archiveDialog.getByPlaceholder(betaName).fill(betaName);
+  await archiveDialog.getByLabel("Your password").fill(owner.password);
+  await archiveDialog.getByRole("button", { name: "Archive business" }).click();
+
+  // Redirects to My Account on the remaining active business; Beta is hidden from active switcher
+  // and listed under Archived businesses.
+  await expect(owner.page).toHaveURL(/\/account/);
+  await expect(owner.page.getByRole("heading", { name: "Archived businesses" })).toBeVisible();
+  const archivedSection = owner.page.locator("#archived-businesses");
+  await expect(archivedSection).toContainText(betaName);
+  const menu = await openSwitcher(owner.page);
+  await expect(menu.getByRole("menuitem").filter({ hasText: betaName })).toHaveCount(0);
+  await owner.page.keyboard.press("Escape");
+
+  // Restore Beta from Archived businesses.
+  await archivedSection.getByRole("button", { name: "Restore" }).click();
+  await expect(owner.page.getByText(`${betaName} has been restored.`)).toBeVisible();
+  await expect(owner.page.locator("#archived-businesses")).toHaveCount(0);
+
+  // Open Beta again and soft-delete it (with "Download backup first" callout).
+  await owner.page.goto(`/settings/business?business=${beta}`);
+  await owner.page.getByRole("button", { name: "Delete business" }).click();
+  const deleteDialog = owner.page.getByRole("dialog", { name: `Delete ${betaName}` });
+  await expect(deleteDialog).toBeVisible();
+  await expect(deleteDialog.getByRole("link", { name: "Download backup first" })).toBeVisible();
+  await deleteDialog.getByPlaceholder(betaName).fill(betaName);
+  await deleteDialog.getByLabel("Your password").fill(owner.password);
+  await deleteDialog.getByRole("button", { name: "Delete business" }).click();
+
+  // Redirects to My Account; Beta appears under Deleted businesses with a 30-day purge notice.
+  await expect(owner.page).toHaveURL(/\/account/);
+  const deletedSection = owner.page.locator("#deleted-businesses");
+  await expect(deletedSection).toContainText(betaName);
+  await expect(deletedSection).toContainText("Purges permanently after");
+
+  // Restore Beta within the 30-day window.
+  await deletedSection.getByRole("button", { name: "Restore" }).click();
+  await expect(owner.page.getByText(`${betaName} has been restored.`)).toBeVisible();
+  await expect(owner.page.locator("#deleted-businesses")).toHaveCount(0);
+  expect((await myBusinesses(owner.page)).data.map((b) => b.name)).toContain(betaName);
+
+  await owner.context.close();
+});

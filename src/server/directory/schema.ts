@@ -380,6 +380,15 @@ export const DIRECTORY_MIGRATIONS: DirectoryMigration[] = [
       `ALTER TABLE email_change_tokens ADD COLUMN sent_by TEXT`,
     ],
   },
+  {
+    id: 9,
+    name: "business archive and soft-delete lifecycle (#290)",
+    sql: [
+      `ALTER TABLE businesses ADD COLUMN archived_at TEXT`,
+      `ALTER TABLE businesses ADD COLUMN deleted_at TEXT`,
+      `ALTER TABLE businesses ADD COLUMN purge_after TEXT`,
+    ],
+  },
 ];
 
 /**

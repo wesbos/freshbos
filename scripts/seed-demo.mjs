@@ -5,7 +5,8 @@
  * like the web app; nothing writes to the database directly.
  *
  *   pnpm run seed:demo http://localhost:5173
- *   SEED_DEMO_PASSWORD=choose-a-password pnpm run seed:demo http://localhost:5173
+ *   pnpm run seed:demo -- --businesses 2
+ *   SEED_DEMO_PASSWORD=choose-a-password pnpm run seed:demo http://localhost:5173 --businesses 2
  *
  * It refuses to run unless the install still needs first-run setup, so it never mixes demo data
  * into real books. Start from an empty database, e.g.
@@ -13,17 +14,32 @@
  *
  * All names, companies and addresses are made up; emails use the reserved example.com domain.
  */
-const base = (process.argv[2] ?? process.env.SEED_BASE_URL ?? "http://localhost:5173").replace(
-  /\/$/,
-  "",
-);
+const argv = process.argv.slice(2);
+let baseArg = null;
+let businessesCount = 1;
+for (let i = 0; i < argv.length; i += 1) {
+  const arg = argv[i];
+  if (arg === "--businesses" && argv[i + 1]) {
+    businessesCount = Number(argv[i + 1]);
+    i += 1;
+  } else if (arg.startsWith("--businesses=")) {
+    businessesCount = Number(arg.slice("--businesses=".length));
+  } else if (!arg.startsWith("-") && !baseArg) {
+    baseArg = arg;
+  }
+}
+if (!Number.isInteger(businessesCount) || businessesCount < 1 || businessesCount > 10) {
+  console.error("✗ --businesses must be an integer between 1 and 10.");
+  process.exit(1);
+}
+const base = (baseArg ?? process.env.SEED_BASE_URL ?? "http://localhost:5173").replace(/\/$/, "");
 const origin = new URL(base).origin;
 const ownerEmail = process.env.SEED_DEMO_EMAIL ?? "demo@example.com";
 const password = process.env.SEED_DEMO_PASSWORD ?? `demo-${crypto.randomUUID().slice(0, 8)}`;
 const setupCode = process.env.SETUP_TOKEN ?? process.env.SEED_SETUP_CODE;
 let cookie = "";
 
-async function api(method, path, body) {
+async function api(method, path, body, businessId = null) {
   const res = await fetch(`${base}${path}`, {
     method,
     redirect: "manual",
@@ -32,6 +48,7 @@ async function api(method, path, body) {
       // The API's CSRF check wants a matching Origin on writes, like a browser sends.
       ...(method !== "GET" ? { Origin: origin } : {}),
       ...(cookie ? { Cookie: cookie } : {}),
+      ...(businessId ? { "X-Freshbos-Business": businessId } : {}),
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
@@ -52,8 +69,8 @@ async function api(method, path, body) {
   return json;
 }
 
-const create = async (resource, body) =>
-  (await api("POST", `/api/resources/${resource}`, body)).data;
+const create = async (resource, body, businessId = null) =>
+  (await api("POST", `/api/resources/${resource}`, body, businessId)).data;
 
 // Dates relative to today in the demo business's timezone (set up below), so the demo always looks
 // current and nothing lands on tomorrow when UTC has already rolled over.
@@ -390,6 +407,236 @@ console.log(
   `✓ invited a team member (${invite.emailSent ? "email sent" : "invite link created; email is not configured"})`,
 );
 
+// 10. Optional additional businesses (--businesses 2, etc.) under the same owner login.
+const extraBusinesses = [];
+for (let n = 2; n <= businessesCount; n += 1) {
+  const bizName = n === 2 ? "Northstar Consulting" : `Northstar Consulting ${n}`;
+  const created = await api("POST", "/api/businesses", {
+    name: bizName,
+    country: "CA",
+    currency: "CAD",
+    timezone: "America/Toronto",
+  });
+  const bizId = created.businessId;
+  extraBusinesses.push({ id: bizId, name: bizName });
+  await api(
+    "PUT",
+    "/api/business-profile",
+    {
+      name: bizName,
+      address1: `${200 + n} Harbour Street`,
+      city: "Toronto",
+      province: "Ontario",
+      postalCode: "M5V 1A1",
+      phone: "555-0199",
+      email: `northstar-${n}@example.com`,
+    },
+    bizId,
+  );
+  console.log(`\n✓ business #${n} "${bizName}" (${bizId})`);
+
+  const hst = await create("taxes", { name: "HST", amount: "13" }, bizId);
+  const bItems = {
+    advisory: await create(
+      "items",
+      {
+        name: "Technical Advisory",
+        description: "Architecture and strategy review, per hour",
+        unitCost: 185,
+        tax1: hst.sourceId,
+      },
+      bizId,
+    ),
+    audit: await create(
+      "items",
+      {
+        name: "Systems Audit",
+        description: "Fixed-fee infrastructure review",
+        unitCost: 2400,
+        tax1: hst.sourceId,
+      },
+      bizId,
+    ),
+    retainer: await create(
+      "items",
+      {
+        name: "Monthly Advisory Retainer",
+        description: "Ongoing engineering guidance",
+        unitCost: 1500,
+      },
+      bizId,
+    ),
+  };
+  const bServices = {
+    advisory: await create("services", { name: "Advisory", rate: 185 }, bizId),
+    research: await create("services", { name: "Research", rate: 150 }, bizId),
+  };
+
+  const bClients = [];
+  for (const c of [
+    {
+      organization: "Harborline Logistics",
+      firstName: "Devon",
+      lastName: "Brooks",
+      email: "devon@example.com",
+      city: "Toronto",
+    },
+    {
+      organization: "Cedar & Pine Roasters",
+      firstName: "Maya",
+      lastName: "Chen",
+      email: "maya@example.com",
+      city: "Vancouver",
+    },
+    {
+      organization: "Maple Ridge Architecture",
+      firstName: "Liam",
+      lastName: "Fraser",
+      email: "liam@example.com",
+      city: "Ottawa",
+    },
+    {
+      organization: "Summit Outdoor Gear",
+      firstName: "Avery",
+      lastName: "Nolan",
+      email: "avery@example.com",
+      city: "Calgary",
+    },
+  ]) {
+    bClients.push(
+      await create("clients", { ...c, street: "10 Example Ave", country: "Canada" }, bizId),
+    );
+  }
+  const [harborline, cedar, maple, summit] = bClients;
+
+  const bLine = (item, qty, taxed = true) => ({
+    name: item.name,
+    description: item.description,
+    qty,
+    unitCost: Number(item.unitCostAmount ?? item.unitCost ?? 0),
+    itemSourceId: item.sourceId,
+    ...(taxed ? { taxName1: "HST", taxPercent1: 13 } : {}),
+  });
+  const bInvoiceSpecs = [
+    [harborline, 5, 6, [bLine(bItems.audit, 1), bLine(bItems.advisory, 10)], "paid"],
+    [cedar, 4, 14, [bLine(bItems.retainer, 1, false)], "paid"],
+    [maple, 3, 9, [bLine(bItems.advisory, 16)], "partial"],
+    [summit, 2, 3, [bLine(bItems.audit, 1)], "overdue"],
+    [harborline, 0, 4, [bLine(bItems.retainer, 1, false), bLine(bItems.advisory, 6)], "sent"],
+    [cedar, 0, 11, [bLine(bItems.advisory, 8)], "draft"],
+  ];
+  let bPayments = 0;
+  for (const [client, monthsAgo, dom, lines, state] of bInvoiceSpecs) {
+    const createDate = clampToToday(day(monthsAgo, dom));
+    const dueDate = addDays(createDate, 30);
+    const inv = await create(
+      "invoices",
+      {
+        clientSourceId: client.sourceId,
+        createDate,
+        dueDate,
+        status: state === "draft" ? "draft" : "sent",
+        lines,
+        notes: "Thank you for working with Northstar Consulting!",
+        terms: "Net 30.",
+      },
+      bizId,
+    );
+    if (state === "paid" || state === "partial") {
+      const total = Number(inv.amount);
+      await create(
+        "payments",
+        {
+          invoiceSourceId: inv.sourceId,
+          amount: state === "paid" ? total : Math.round(total * 50) / 100,
+          date: clampToToday(addDays(createDate, 10)),
+          type: "Bank Transfer",
+          note: state === "paid" ? "" : "Deposit",
+        },
+        bizId,
+      );
+      bPayments += 1;
+    }
+  }
+
+  const bCats = (await api("GET", "/api/resources/expenseCategories", undefined, bizId)).data;
+  const bCat = (name) => bCats.find((c) => c.category === name)?.sourceId;
+  let bExpenses = 0;
+  for (const [category, vendor, amount, months] of [
+    ["Software & Subscriptions", "North Cloud", 110, [0, 1, 2, 3, 4]],
+    ["Travel", "Maple Rail", 245.5, [2, 0]],
+    ["Professional Services", "Harbour Legal", 600, [4, 1]],
+    ["Office Supplies", "Stationery Lab", 52.8, [3, 1]],
+  ]) {
+    for (const m of months) {
+      await create(
+        "expenses",
+        {
+          categorySourceId: bCat(category),
+          vendor,
+          amount,
+          date: clampToToday(day(m, 5 + ((bExpenses * 4) % 20))),
+          notes: "",
+        },
+        bizId,
+      );
+      bExpenses += 1;
+    }
+  }
+
+  const bProject = await create(
+    "projects",
+    {
+      title: "Platform Migration",
+      clientSourceId: harborline.sourceId,
+      projectType: "hourly_rate",
+      billingMethod: "project_rate",
+      rateAmount: 185,
+      budget: 60 * 3600,
+      description: "Cloud architecture migration and load testing.",
+      dueDate: day(-1, 20),
+    },
+    bizId,
+  );
+  for (let d = 5; d >= 1; d -= 1) {
+    const dt = new Date(now);
+    dt.setUTCDate(dt.getUTCDate() - d);
+    await create(
+      "timeEntries",
+      {
+        clientSourceId: harborline.sourceId,
+        projectSourceId: bProject.sourceId,
+        serviceSourceId: d % 2 ? bServices.advisory.sourceId : bServices.research.sourceId,
+        note: "Architecture review",
+        duration: 3 * 3600,
+        billable: true,
+        billed: false,
+        isLogged: true,
+        startedAt: `${dt.toISOString().slice(0, 10)}T13:00:00`,
+      },
+      bizId,
+    );
+  }
+
+  await api(
+    "POST",
+    "/api/team-members",
+    {
+      firstName: "Taylor",
+      lastName: "Morgan",
+      email: `taylor-${n}@example.com`,
+      role: "contractor",
+    },
+    bizId,
+  );
+  console.log(
+    `  ✓ ${bClients.length} clients, ${bInvoiceSpecs.length} invoices, ${bPayments} payments, ${bExpenses} expenses, 1 project & 1 contractor invite`,
+  );
+}
+
+const bizSummary = extraBusinesses.length
+  ? `\n  businesses: Acme Studio (primary)${extraBusinesses.map((b) => `, ${b.name} (${b.id})`).join("")}`
+  : "";
 console.log(
-  `\nDone. Sign in at ${base}/login with:\n  email:    ${ownerEmail}\n  password: ${password}`,
+  `\nDone. Sign in at ${base}/login with:\n  email:    ${ownerEmail}\n  password: ${password}${bizSummary}`,
 );

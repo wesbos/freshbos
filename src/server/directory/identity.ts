@@ -379,6 +379,18 @@ export function createIdentity(deps: Deps) {
     // One login, several businesses (#290 stage 4).
     findUserByEmail: (email: string) => dir.findUserByEmail(email),
     listBusinessesOf: (userId: string) => dir.listBusinessesOf(userId),
+    listInactiveBusinessesOf: (userId: string) => dir.listInactiveBusinessesOf(userId),
+    async businessStatus() {
+      return dir.businessStatus(await businessId());
+    },
+    async archiveBusiness(ownerUserIds: string[]) {
+      return dir.archiveBusiness(await businessId(), ownerUserIds);
+    },
+    async softDeleteBusiness(ownerUserIds: string[]) {
+      return dir.softDeleteBusiness(await businessId(), ownerUserIds);
+    },
+    restoreBusiness: (targetBusinessId: string, userId: string) =>
+      dir.restoreBusiness(targetBusinessId, userId),
     nameOf: (userId: string) => dir.nameOf(userId),
     noteInviteEmailed: (token: string, email: string, sentBy: string) =>
       dir.noteInviteEmailed(token, email, sentBy),

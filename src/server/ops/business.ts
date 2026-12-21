@@ -9,6 +9,7 @@ import {
   deleteTeamMemberRecord,
   getPrimaryBusiness,
   getTeamMemberByUserId,
+  listTeamMembers,
   ROLE_DEFINITIONS,
   TeamMemberError,
   updateTeamMemberRecord,
@@ -16,6 +17,7 @@ import {
 import { markHasPassword } from "../services/auth-store";
 import { deleteUserSubscriptions } from "../notifications/push";
 import { sendSignInEmailConfirmation } from "./auth";
+import { FreshAuthInput, requireFreshOwnerAuth } from "./fresh-auth";
 import { computeNeedsSetup } from "./session";
 import { establishBusiness, SetupInput } from "./setup";
 import type { OpContext } from "./types";
@@ -88,6 +90,7 @@ export const listBusinesses = defineOp({
     const auth = ctx.session!;
     const current = await ctx.services.identity.businessId();
     const list = await ctx.services.identity.listBusinessesOf(auth.userSourceId);
+    const inactive = await ctx.services.identity.listInactiveBusinessesOf(auth.userSourceId);
     const name = getBusinessProfile(ctx.db).name;
     // The directory's copy of this business's name can be stale (named at its first start, before
     // setup, or renamed since): put it right, so the person's other businesses list it too (#861).
@@ -104,6 +107,8 @@ export const listBusinesses = defineOp({
     return {
       ok: true as const,
       data,
+      archived: inactive.filter((b) => b.businessStatus === "archived"),
+      deleted: inactive.filter((b) => b.businessStatus === "deleted"),
       current,
       activeBusiness: data.find((b) => b.current) ?? null,
       canCreate: mayCreateBusiness(auth),
@@ -359,5 +364,154 @@ export const leaveBusiness = defineOp({
     // Still signed in: their other businesses stay open.
     ctx.services.recordEvent("team_members.left", "team-api", { userSourceId: auth.userSourceId });
     return { ok: true as const };
+  },
+});
+
+export const BusinessLifecycleConfirmInput = FreshAuthInput.extend({
+  confirmName: z.string().trim().min(1, "Type the business name to confirm").max(200),
+});
+
+function activeOwnerIds(db: OpContext["db"]): string[] {
+  return listTeamMembers(db)
+    .filter((m) => m.role === "owner" && m.status === "Active")
+    .map((m) => m.userSourceId);
+}
+
+function currentBusinessName(db: OpContext["db"]): string {
+  return (getBusinessProfile(db).name || getPrimaryBusiness(db)?.name || "").trim();
+}
+
+async function assertAnotherActiveBusiness(ctx: OpContext, userSourceId: string, verb: string) {
+  const currentId = await ctx.services.identity.businessId();
+  const others = (await ctx.services.identity.listBusinessesOf(userSourceId)).filter(
+    (b) => b.status === "active" && b.businessId !== currentId,
+  );
+  if (!others.length) {
+    throw new OpError(
+      400,
+      `You can't ${verb} your only active business. Create another business first.`,
+    );
+  }
+  return { currentId, nextBusinessId: others[0]!.businessId };
+}
+
+/**
+ * POST /api/businesses/:id/archive: owner-only + fresh password/2FA + exact business name.
+ * Hides the business from the active switcher and pauses API access & alarms; an owner can
+ * restore it anytime from My Account.
+ */
+export const archiveBusiness = defineOp({
+  access: "session",
+  input: BusinessLifecycleConfirmInput,
+  run: async (ctx, input) => {
+    const { userSourceId } = await requireFreshOwnerAuth(ctx, input, {
+      what: "archive a business",
+      feature: "Archiving a business",
+      failedEvent: "business.archive_auth_failed",
+      source: "settings-api",
+    });
+    const expectedName = currentBusinessName(ctx.db);
+    if (!expectedName || input.confirmName.trim() !== expectedName) {
+      throw new OpError(400, "Type the exact business name to confirm.");
+    }
+    const { currentId, nextBusinessId } = await assertAnotherActiveBusiness(
+      ctx,
+      userSourceId,
+      "archive",
+    );
+    const result = await ctx.services.identity.archiveBusiness(activeOwnerIds(ctx.db));
+    if (!result.ok) throw new OpError(result.status, result.error);
+    ctx.services.recordEvent("business.archived", "settings-api", {
+      userSourceId,
+      businessId: currentId,
+      name: expectedName,
+    });
+    return {
+      ok: true as const,
+      businessId: currentId,
+      status: "archived" as const,
+      archivedAt: result.archivedAt,
+      nextBusinessId,
+    };
+  },
+});
+
+/**
+ * POST /api/businesses/:id/delete: owner-only + fresh password/2FA + exact business name.
+ * Soft-deletes the business for 30 days (revoking its API tokens, connected apps and single-business
+ * sessions, pausing alarms); after 30 days the directory purges its Durable Object and R2 files.
+ */
+export const deleteBusiness = defineOp({
+  access: "session",
+  input: BusinessLifecycleConfirmInput,
+  run: async (ctx, input) => {
+    const { userSourceId } = await requireFreshOwnerAuth(ctx, input, {
+      what: "delete a business",
+      feature: "Deleting a business",
+      failedEvent: "business.delete_auth_failed",
+      source: "settings-api",
+    });
+    const expectedName = currentBusinessName(ctx.db);
+    if (!expectedName || input.confirmName.trim() !== expectedName) {
+      throw new OpError(400, "Type the exact business name to confirm.");
+    }
+    const { currentId, nextBusinessId } = await assertAnotherActiveBusiness(
+      ctx,
+      userSourceId,
+      "delete",
+    );
+    const result = await ctx.services.identity.softDeleteBusiness(activeOwnerIds(ctx.db));
+    if (!result.ok) throw new OpError(result.status, result.error);
+    ctx.services.recordEvent("business.deleted", "settings-api", {
+      userSourceId,
+      businessId: currentId,
+      name: expectedName,
+      purgeAfter: result.purgeAfter,
+    });
+    return {
+      ok: true as const,
+      businessId: currentId,
+      status: "deleted" as const,
+      deletedAt: result.deletedAt,
+      purgeAfter: result.purgeAfter,
+      nextBusinessId,
+    };
+  },
+});
+
+export const RestoreBusinessInput = z.object({
+  businessId: z.string().regex(/^biz_[a-f0-9]{10}$/, "Invalid business id"),
+});
+
+/**
+ * POST /api/businesses/:id/restore: restores an archived or soft-deleted (within 30 days) business
+ * back to active. Runs from any active business the signed-in owner is currently in; verifies owner
+ * membership of the target business in the directory.
+ */
+export const restoreBusiness = defineOp({
+  access: "session",
+  input: RestoreBusinessInput,
+  run: async (ctx, input) => {
+    const auth = ctx.session!;
+    if (auth.apiTokenId || auth.oauthGrantId) {
+      throw new OpError(
+        403,
+        "Restoring a business needs a signed-in browser session, not an API token",
+      );
+    }
+    const result = await ctx.services.identity.restoreBusiness(input.businessId, auth.userSourceId);
+    if (!result.ok) throw new OpError(result.status, result.error);
+    ctx.services.recordEvent("business.restored", "settings-api", {
+      userSourceId: auth.userSourceId,
+      businessId: result.businessId,
+      previousStatus: result.previousStatus,
+    });
+    return {
+      ok: true as const,
+      businessId: result.businessId,
+      doName: result.doName,
+      status: "active" as const,
+      previousStatus: result.previousStatus,
+    };
   },
 });

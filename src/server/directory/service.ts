@@ -113,6 +113,12 @@ export type AuthEvent = { type: string; source: string; payload: Record<string, 
 
 const nowIso = () => new Date().toISOString();
 
+/** How long a soft-deleted business stays restorable before its DO and R2 objects are purged. */
+export const BUSINESS_SOFT_DELETE_DAYS = 30;
+export const BUSINESS_SOFT_DELETE_MS = BUSINESS_SOFT_DELETE_DAYS * 24 * 60 * 60 * 1000;
+
+export type BusinessLifecycleStatus = "active" | "archived" | "deleted";
+
 /** An emailed invite's note: the address, and whose mail sent it (older notes: the address only). */
 function parseSentNote(value: string | null): { email: string; by: string | null } | null {
   if (!value) return null;
@@ -254,6 +260,71 @@ export class DirectoryService {
   }
 
   /**
+   * Whether business #1 (`primary`) is active (or the install is brand-new and has no businesses
+   * yet). When business #1 is archived, deleted or purged while another business is active, returns
+   * `active: false` with the oldest active business as fallback for sign-in and setup checks.
+   */
+  resolvePrimary(): {
+    active: boolean;
+    businessId: string | null;
+    fallback: { businessId: string; doName: string } | null;
+  } {
+    const primary = this.sqlite
+      .prepare("SELECT id, status FROM businesses WHERE do_name = 'primary'")
+      .get() as { id: string; status: string } | undefined;
+    if (primary) {
+      if (primary.status === "active")
+        return { active: true, businessId: primary.id, fallback: null };
+      const first = this.firstActiveBusiness();
+      return { active: false, businessId: primary.id, fallback: first };
+    }
+    if (getMeta(this.sqlite, "primary_purged") === "1") {
+      const first = this.firstActiveBusiness();
+      if (first) return { active: false, businessId: null, fallback: first };
+    }
+    return { active: true, businessId: null, fallback: null };
+  }
+
+  /** The oldest active business on the install, or null when none exists yet. */
+  firstActiveBusiness(): { businessId: string; doName: string } | null {
+    const row = this.sqlite
+      .prepare(
+        "SELECT id, do_name FROM businesses WHERE status = 'active' ORDER BY created_at LIMIT 1",
+      )
+      .get() as { id: string; do_name: string } | undefined;
+    return row ? { businessId: row.id, doName: row.do_name } : null;
+  }
+
+  /** Lifecycle status of one business (`active`, `archived`, `deleted`), or null if unknown. */
+  businessStatus(businessId: string): BusinessLifecycleStatus | null {
+    const row = this.sqlite
+      .prepare("SELECT status FROM businesses WHERE id = ?")
+      .get(businessId) as { status: string } | undefined;
+    if (!row) return null;
+    return row.status === "archived" || row.status === "deleted" ? row.status : "active";
+  }
+
+  /** Every active business on the install (for operator recovery after SETUP_TOKEN verification). */
+  listAllActiveBusinesses(): Array<{
+    businessId: string;
+    doName: string;
+    name: string;
+    primary: boolean;
+  }> {
+    const rows = this.sqlite
+      .prepare(
+        "SELECT id, do_name, name FROM businesses WHERE status = 'active' ORDER BY created_at",
+      )
+      .all() as Array<{ id: string; do_name: string; name: string }>;
+    return rows.map((r) => ({
+      businessId: r.id,
+      doName: r.do_name,
+      name: r.name,
+      primary: r.do_name === "primary",
+    }));
+  }
+
+  /**
    * A new business: its id, and the name of the Durable Object that will hold its books
    * (`business:<id>`). The business registers itself on its first start (registerBusiness).
    */
@@ -372,7 +443,11 @@ export class DirectoryService {
 
   private isMember(businessId: string, userId: string): boolean {
     const row = this.sqlite
-      .prepare("SELECT status FROM business_memberships WHERE user_id = ? AND business_id = ?")
+      .prepare(
+        `SELECT m.status
+         FROM business_memberships m JOIN businesses b ON b.id = m.business_id
+         WHERE m.user_id = ? AND m.business_id = ? AND b.status = 'active'`,
+      )
       .get(userId, businessId) as { status?: string } | undefined;
     return row?.status === "active";
   }
@@ -442,6 +517,261 @@ export class DirectoryService {
       roleLabel: r.role_label,
       lastUsedAt: r.last_used_at,
     }));
+  }
+
+  /**
+   * Archived and soft-deleted businesses this person owns (My Account / business switcher restore).
+   * Non-owners don't see archived or deleted businesses.
+   */
+  listInactiveBusinessesOf(userId: string): Array<{
+    businessId: string;
+    name: string;
+    primary: boolean;
+    businessStatus: "archived" | "deleted";
+    archivedAt: string | null;
+    deletedAt: string | null;
+    purgeAfter: string | null;
+  }> {
+    const rows = this.sqlite
+      .prepare(
+        `SELECT b.id, b.name, b.do_name, b.status, b.archived_at, b.deleted_at, b.purge_after
+         FROM business_memberships m JOIN businesses b ON b.id = m.business_id
+         WHERE m.user_id = ? AND m.status = 'active' AND m.role_label = 'Owner'
+           AND b.status IN ('archived', 'deleted')
+         ORDER BY COALESCE(b.deleted_at, b.archived_at, b.created_at) DESC`,
+      )
+      .all(userId) as Array<{
+      id: string;
+      name: string;
+      do_name: string;
+      status: "archived" | "deleted";
+      archived_at: string | null;
+      deleted_at: string | null;
+      purge_after: string | null;
+    }>;
+    return rows.map((r) => ({
+      businessId: r.id,
+      name: r.name,
+      primary: r.do_name === "primary",
+      businessStatus: r.status,
+      archivedAt: r.archived_at,
+      deletedAt: r.deleted_at,
+      purgeAfter: r.purge_after,
+    }));
+  }
+
+  private ensureOwnerRoles(businessId: string, ownerUserIds: string[]): void {
+    for (const userId of ownerUserIds) {
+      this.sqlite
+        .prepare(
+          `UPDATE business_memberships
+           SET role_label = 'Owner'
+           WHERE user_id = ? AND business_id = ? AND status = 'active'`,
+        )
+        .run(userId, businessId);
+    }
+  }
+
+  private hasOtherActiveBusiness(businessId: string): boolean {
+    return Boolean(
+      this.sqlite
+        .prepare("SELECT 1 AS x FROM businesses WHERE status = 'active' AND id != ? LIMIT 1")
+        .get(businessId),
+    );
+  }
+
+  /**
+   * Archives an active business: hides it from the active switcher and blocks API/alarm access,
+   * while keeping all data so an owner can restore it anytime.
+   */
+  archiveBusiness(
+    businessId: string,
+    ownerUserIds: string[],
+  ): { ok: true; archivedAt: string } | { ok: false; status: number; error: string } {
+    const row = this.sqlite
+      .prepare("SELECT status FROM businesses WHERE id = ?")
+      .get(businessId) as { status: string } | undefined;
+    if (!row) return { ok: false, status: 404, error: "Business not found" };
+    if (row.status !== "active")
+      return { ok: false, status: 409, error: `This business is already ${row.status}.` };
+    if (!this.hasOtherActiveBusiness(businessId))
+      return {
+        ok: false,
+        status: 400,
+        error: "You can't archive the only active business on this install.",
+      };
+    this.ensureOwnerRoles(businessId, ownerUserIds);
+    const archivedAt = nowIso();
+    this.sqlite
+      .prepare(
+        "UPDATE businesses SET status = 'archived', archived_at = ?, deleted_at = NULL, purge_after = NULL WHERE id = ?",
+      )
+      .run(archivedAt, businessId);
+    forgetAuthInstances(this.authDeps);
+    return { ok: true, archivedAt };
+  }
+
+  /**
+   * Soft-deletes a business for 30 days: revokes its API tokens, MCP grants/OAuth tokens and
+   * pending invites, signs out members with no other active business, and schedules hard purge.
+   */
+  softDeleteBusiness(
+    businessId: string,
+    ownerUserIds: string[],
+    nowMs = Date.now(),
+  ):
+    | { ok: true; deletedAt: string; purgeAfter: string }
+    | { ok: false; status: number; error: string } {
+    const row = this.sqlite
+      .prepare("SELECT status FROM businesses WHERE id = ?")
+      .get(businessId) as { status: string } | undefined;
+    if (!row) return { ok: false, status: 404, error: "Business not found" };
+    if (row.status === "deleted")
+      return { ok: false, status: 409, error: "This business is already scheduled for deletion." };
+    if (row.status === "active" && !this.hasOtherActiveBusiness(businessId))
+      return {
+        ok: false,
+        status: 400,
+        error: "You can't delete the only active business on this install.",
+      };
+    this.ensureOwnerRoles(businessId, ownerUserIds);
+    const deletedAt = new Date(nowMs).toISOString();
+    const purgeAfter = new Date(nowMs + BUSINESS_SOFT_DELETE_MS).toISOString();
+
+    // Revoke every personal access token for this business.
+    this.sqlite
+      .prepare(
+        "UPDATE auth_api_tokens SET revoked_at = ? WHERE business_id = ? AND revoked_at IS NULL",
+      )
+      .run(deletedAt, businessId);
+
+    // Disconnect every connected MCP app and revoke invite tokens for every member of this business.
+    const members = this.memberIds(businessId);
+    for (const userId of members) {
+      this.disconnectAllApps(businessId, userId);
+      this.revokeBusinessInviteToken(businessId, userId);
+    }
+    this.sqlite.prepare("DELETE FROM mcp_grants WHERE business_id = ?").run(businessId);
+
+    // Mark deleted in the directory, then revoke sessions for members who have no other active business.
+    this.sqlite
+      .prepare(
+        "UPDATE businesses SET status = 'deleted', archived_at = NULL, deleted_at = ?, purge_after = ? WHERE id = ?",
+      )
+      .run(deletedAt, purgeAfter, businessId);
+
+    for (const userId of members) {
+      const activeElsewhere = this.sqlite
+        .prepare(
+          `SELECT 1 AS x
+           FROM business_memberships m JOIN businesses b ON b.id = m.business_id
+           WHERE m.user_id = ? AND m.business_id != ? AND m.status = 'active' AND b.status = 'active'`,
+        )
+        .get(userId, businessId);
+      if (!activeElsewhere) this.revokeSessions(userId);
+    }
+
+    forgetAuthInstances(this.authDeps);
+    return { ok: true, deletedAt, purgeAfter };
+  }
+
+  /** Restores an archived or soft-deleted business back to active (owner of that business only). */
+  restoreBusiness(
+    businessId: string,
+    userId: string,
+    nowMs = Date.now(),
+  ):
+    | {
+        ok: true;
+        businessId: string;
+        doName: string;
+        previousStatus: BusinessLifecycleStatus;
+      }
+    | { ok: false; status: number; error: string } {
+    const row = this.sqlite
+      .prepare("SELECT do_name, status, purge_after FROM businesses WHERE id = ?")
+      .get(businessId) as
+      | { do_name: string; status: BusinessLifecycleStatus; purge_after: string | null }
+      | undefined;
+    if (!row) return { ok: false, status: 404, error: "Business not found" };
+    const isOwner = Boolean(
+      this.sqlite
+        .prepare(
+          `SELECT 1 AS x FROM business_memberships
+           WHERE user_id = ? AND business_id = ? AND status = 'active' AND role_label = 'Owner'`,
+        )
+        .get(userId, businessId),
+    );
+    if (!isOwner)
+      return { ok: false, status: 403, error: "Only an owner of this business can restore it." };
+    if (row.status === "active")
+      return { ok: true, businessId, doName: row.do_name, previousStatus: "active" };
+    if (row.status === "deleted" && row.purge_after && Date.parse(row.purge_after) <= nowMs)
+      return {
+        ok: false,
+        status: 410,
+        error: "The 30-day restore window for this business has passed.",
+      };
+    this.sqlite
+      .prepare(
+        "UPDATE businesses SET status = 'active', archived_at = NULL, deleted_at = NULL, purge_after = NULL WHERE id = ?",
+      )
+      .run(businessId);
+    forgetAuthInstances(this.authDeps);
+    return { ok: true, businessId, doName: row.do_name, previousStatus: row.status };
+  }
+
+  /** Soft-deleted businesses whose 30-day restore window has elapsed and are due for hard purge. */
+  listBusinessesDueForPurge(now = nowIso()): Array<{
+    businessId: string;
+    doName: string;
+    name: string;
+    deletedAt: string;
+    purgeAfter: string;
+  }> {
+    const rows = this.sqlite
+      .prepare(
+        `SELECT id, do_name, name, deleted_at, purge_after
+         FROM businesses
+         WHERE status = 'deleted' AND purge_after IS NOT NULL AND purge_after <= ?
+         ORDER BY purge_after`,
+      )
+      .all(now) as Array<{
+      id: string;
+      do_name: string;
+      name: string;
+      deleted_at: string;
+      purge_after: string;
+    }>;
+    return rows.map((r) => ({
+      businessId: r.id,
+      doName: r.do_name,
+      name: r.name,
+      deletedAt: r.deleted_at,
+      purgeAfter: r.purge_after,
+    }));
+  }
+
+  /**
+   * Finalises hard purge in the directory after the business's DO and R2 objects have been wiped.
+   * Refuses unless the business is still in `deleted` status.
+   */
+  completeBusinessPurge(businessId: string): boolean {
+    const row = this.sqlite
+      .prepare("SELECT do_name, status FROM businesses WHERE id = ?")
+      .get(businessId) as { do_name: string; status: string } | undefined;
+    if (!row || row.status !== "deleted") return false;
+    this.sqlite.prepare("DELETE FROM auth_api_tokens WHERE business_id = ?").run(businessId);
+    this.sqlite.prepare("DELETE FROM mcp_grants WHERE business_id = ?").run(businessId);
+    for (const userId of this.memberIds(businessId)) {
+      this.removeMember(businessId, userId);
+    }
+    this.sqlite
+      .prepare("DELETE FROM businesses WHERE id = ? AND status = 'deleted'")
+      .run(businessId);
+    if (row.do_name === "primary") setMeta(this.sqlite, "primary_purged", "1");
+    forgetAuthInstances(this.authDeps);
+    return true;
   }
 
   /**
@@ -755,7 +1085,11 @@ export class DirectoryService {
     this.revokeApiTokens(businessId, userId);
     this.revokeBusinessInviteToken(businessId, userId);
     const activeElsewhere = this.sqlite
-      .prepare("SELECT 1 AS x FROM business_memberships WHERE user_id = ? AND status = 'active'")
+      .prepare(
+        `SELECT 1 AS x
+         FROM business_memberships m JOIN businesses b ON b.id = m.business_id
+         WHERE m.user_id = ? AND m.status = 'active' AND b.status = 'active'`,
+      )
       .get(userId);
     if (!activeElsewhere) this.revokeSessions(userId);
     const others = this.sqlite
@@ -786,7 +1120,9 @@ export class DirectoryService {
     this.revokeBusinessInviteToken(businessId, userId);
     const elsewhere = this.sqlite
       .prepare(
-        "SELECT 1 AS x FROM business_memberships WHERE user_id = ? AND business_id != ? AND status = 'active'",
+        `SELECT 1 AS x
+         FROM business_memberships m JOIN businesses b ON b.id = m.business_id
+         WHERE m.user_id = ? AND m.business_id != ? AND m.status = 'active' AND b.status = 'active'`,
       )
       .get(userId, businessId);
     if (!elsewhere) this.revokeSessions(userId);
@@ -832,7 +1168,7 @@ export class DirectoryService {
       // (RFC 8707 audience), and that endpoint is one business's: the token must be for the
       // business the request reached, whatever the request names.
       if (!isMcpPath(pathname)) return none;
-      const endpoint = this.mcpPathOf(businessId);
+      const endpoint = this.mcpPathOf(businessId, { activeOnly: true });
       if (!endpoint || pathname !== endpoint) return none;
       const grant = await verifyMcpAccessToken(
         this.authDeps,
@@ -1324,9 +1660,11 @@ export class DirectoryService {
   }
 
   /** The MCP endpoint path of a business: `/api/mcp` for business #1, else `/api/mcp/<id>`. */
-  private mcpPathOf(businessId: string): string | null {
+  private mcpPathOf(businessId: string, { activeOnly = false } = {}): string | null {
     const row = this.sqlite
-      .prepare("SELECT do_name FROM businesses WHERE id = ?")
+      .prepare(
+        `SELECT do_name FROM businesses WHERE id = ?${activeOnly ? " AND status = 'active'" : ""}`,
+      )
       .get(businessId) as { do_name?: string } | undefined;
     if (!row?.do_name) return null;
     return row.do_name === "primary" ? "/api/mcp" : `/api/mcp/${businessId}`;
@@ -1342,12 +1680,12 @@ export class DirectoryService {
     }
     if (path === "/api/mcp") {
       const row = this.sqlite
-        .prepare("SELECT id FROM businesses WHERE do_name = 'primary'")
+        .prepare("SELECT id FROM businesses WHERE do_name = 'primary' AND status = 'active'")
         .get() as { id?: string } | undefined;
       return row?.id ?? null;
     }
     const id = /^\/api\/mcp\/(biz_[a-f0-9]{10})$/.exec(path)?.[1];
-    return id && this.mcpPathOf(id) ? id : null;
+    return id && this.mcpPathOf(id, { activeOnly: true }) ? id : null;
   }
 
   /** A token was issued for an MCP endpoint: the app is connected to that business. */
@@ -1819,7 +2157,17 @@ export class DirectoryService {
 export const DIRECTORY_METHODS = [
   "registerBusiness",
   "resolveBusiness",
+  "resolvePrimary",
+  "firstActiveBusiness",
+  "businessStatus",
+  "listAllActiveBusinesses",
   "createBusiness",
+  "listInactiveBusinessesOf",
+  "archiveBusiness",
+  "softDeleteBusiness",
+  "restoreBusiness",
+  "listBusinessesDueForPurge",
+  "completeBusinessPurge",
   "importIdentity",
   "finishIdentityImport",
   "importLateCredential",

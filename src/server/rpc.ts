@@ -20,7 +20,7 @@ import { safeEqual } from "./security/passwords";
 import { routePattern } from "../shared/error-scrub";
 import { tagErrors } from "./observability/sentry";
 import { BodyTooLargeError, readLimitedText } from "./request-body";
-import { businessTarget, personsBusiness } from "./business-routing";
+import { businessTarget, firstActiveBusinessTarget, personsBusiness } from "./business-routing";
 import type { BusinessTarget } from "./business-routing";
 import { BUSINESS_COOKIE, CLEAR_BUSINESS_COOKIE, NOT_MEMBER_HEADER } from "./business-id";
 import { PRIMARY_DO_NAME } from "./directory/identity";
@@ -67,6 +67,7 @@ const ALWAYS_REACHABLE = new Set<string>([
   "auth.logout",
   "auth.login",
   "business.list",
+  "setup.status",
 ]);
 
 /** Tells the tab which business it was moved to ("" for business #1), see tab-business.ts. */
@@ -104,7 +105,10 @@ async function fallBack<K extends OpName>(
   input?: OpInput<K>,
   method: CallMethod = "call",
 ): Promise<StreamedOpResult<OpOutput<K>>> {
-  const target = (await personsBusiness(request, exclude).catch(() => null)) ?? primaryTarget();
+  const target =
+    (await personsBusiness(request, exclude).catch(() => null)) ??
+    (await firstActiveBusinessTarget().catch(() => null)) ??
+    primaryTarget();
   const result = await callAt(request, target, op, input, method);
   const id = target.doName === PRIMARY_DO_NAME ? null : target.businessId;
   return {

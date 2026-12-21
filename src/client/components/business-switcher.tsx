@@ -4,7 +4,14 @@
  * accept or decline, Create a business (owners of any business), Business settings and My Account.
  */
 import { Link } from "@tanstack/react-router";
-import { Check, ChevronDown, Plus, Settings as SettingsIcon, UserRound } from "lucide-react";
+import {
+  Archive,
+  Check,
+  ChevronDown,
+  Plus,
+  Settings as SettingsIcon,
+  UserRound,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useBusinessProfile } from "../lib/business";
 import { useBusinessActions, useMyBusinesses } from "../lib/businesses";
@@ -38,6 +45,8 @@ export function BusinessSwitcher({
   const list = businesses.data?.data ?? [];
   const others = list.filter((b) => !b.current && b.status === "active");
   const invitations = list.filter((b) => b.status === "invited");
+  const inactiveCount =
+    (businesses.data?.archived?.length ?? 0) + (businesses.data?.deleted?.length ?? 0);
 
   useEffect(() => {
     if (!open) return;
@@ -158,6 +167,11 @@ export function BusinessSwitcher({
           <Link to="/account" role="menuitem" style={itemStyle}>
             <UserRound size={14} aria-hidden="true" /> My Account
           </Link>
+          {inactiveCount > 0 ? (
+            <Link to="/account" role="menuitem" style={itemStyle}>
+              <Archive size={14} aria-hidden="true" /> Archived &amp; deleted ({inactiveCount})
+            </Link>
+          ) : null}
         </div>
       ) : null}
       {creating ? (

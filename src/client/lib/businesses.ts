@@ -12,7 +12,23 @@ export type MyBusiness = {
   current: boolean;
 };
 
-export type MyBusinesses = { data: MyBusiness[]; current: string; canCreate: boolean };
+export type InactiveBusiness = {
+  businessId: string;
+  name: string;
+  primary: boolean;
+  businessStatus: "archived" | "deleted";
+  archivedAt: string | null;
+  deletedAt: string | null;
+  purgeAfter: string | null;
+};
+
+export type MyBusinesses = {
+  data: MyBusiness[];
+  archived?: InactiveBusiness[];
+  deleted?: InactiveBusiness[];
+  current: string;
+  canCreate: boolean;
+};
 
 export function useMyBusinesses(enabled = true) {
   return useQuery({
@@ -50,6 +66,32 @@ export function useBusinessActions() {
     }) => {
       const created = await apiSend<{ businessId: string }>("/api/businesses", "POST", input);
       switchBusiness(created.businessId);
+    },
+    archive: async (
+      businessId: string,
+      input: { confirmName: string; password: string; code?: string },
+    ) => {
+      const res = await apiSend<{ nextBusinessId: string }>(
+        `/api/businesses/${encodeURIComponent(businessId)}/archive`,
+        "POST",
+        input,
+      );
+      switchBusiness(res.nextBusinessId, "/account");
+    },
+    deleteBusiness: async (
+      businessId: string,
+      input: { confirmName: string; password: string; code?: string },
+    ) => {
+      const res = await apiSend<{ nextBusinessId: string }>(
+        `/api/businesses/${encodeURIComponent(businessId)}/delete`,
+        "POST",
+        input,
+      );
+      switchBusiness(res.nextBusinessId, "/account");
+    },
+    restore: async (businessId: string) => {
+      await apiSend(`/api/businesses/${encodeURIComponent(businessId)}/restore`, "POST", {});
+      await refresh();
     },
   };
 }

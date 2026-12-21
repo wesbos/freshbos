@@ -9,9 +9,11 @@ import { createWorkerSqliteDatabase } from "../../db/d1-adapter";
 import { APP_NAME } from "../../shared/app-info";
 import type { WorkerEnv } from "../runtime/env";
 import { DIRECTORY_DO_NAME } from "./identity";
+import { purgeExpiredBusinesses } from "./purge";
 import { migrateDirectory } from "./schema";
 import { directoryClient, DirectoryService, invokeDirectory } from "./service";
 import type { DirectoryClient, DirectoryMethod } from "./service";
+import type { FreshbosDatabaseDO } from "../runtime/database-do";
 
 /** Expired sessions, links and counters are pruned this often (and at start-up). */
 const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
@@ -42,7 +44,25 @@ export class FreshbosDirectoryDO extends DurableObject<WorkerEnv> {
 
   async alarm(): Promise<void> {
     this.service.prune();
+    await this.purgeDueBusinesses();
     await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
+  }
+
+  private async purgeDueBusinesses(): Promise<void> {
+    const dbNamespace = (
+      exports as unknown as {
+        FreshbosDatabaseDO?: DurableObjectNamespace<FreshbosDatabaseDO>;
+      }
+    ).FreshbosDatabaseDO;
+    if (!dbNamespace) return;
+    await purgeExpiredBusinesses({
+      listDue: () => this.service.listBusinessesDueForPurge(),
+      purgeDatabase: async (business) => {
+        const stub = dbNamespace.get(dbNamespace.idFromName(business.doName));
+        await stub.purgeBusinessData(business.businessId, business.doName);
+      },
+      completePurge: (businessId) => this.service.completeBusinessPurge(businessId),
+    });
   }
 }
 

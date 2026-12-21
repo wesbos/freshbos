@@ -55,6 +55,12 @@ export type StartBackend = {
   restarts?: number;
   /** Counts `callStreamed()` calls (a list sent as a stream, #898). */
   streamedCalls?: number;
+  /** Counts `cancelAlarm()` calls (business archived or soft-deleted). */
+  alarmsCancelled?: number;
+  /** Counts `resumeAlarms()` calls (business restored). */
+  alarmsResumed?: number;
+  /** Set when `purgeBusinessData()` wiped this business's storage. */
+  purged?: boolean;
   /**
    * The most bytes one RPC argument or result may take, serialized (workerd: 32 MiB). Tests lower
    * it to show a download stays under the limit without making 32 MiB of files.
@@ -165,6 +171,15 @@ const databaseNamespace = {
         ),
       receiveReceiptEmail: async (email: InboundReceiptEmail) =>
         rpcCopy(await ingestReceiptEmail(backend().services, rpcCopy(email))),
+      cancelAlarm: async () => {
+        backend().alarmsCancelled = (backend().alarmsCancelled ?? 0) + 1;
+      },
+      resumeAlarms: async () => {
+        backend().alarmsResumed = (backend().alarmsResumed ?? 0) + 1;
+      },
+      purgeBusinessData: async () => {
+        backend().purged = true;
+      },
     };
   },
 };
