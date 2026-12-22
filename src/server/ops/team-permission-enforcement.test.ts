@@ -32,6 +32,8 @@ describe("module overrides on owner/admin endpoints", () => {
     ["POST", "/api/clients/x/portal-invite"],
     ["POST", "/api/clients/x/card-request"],
     ["DELETE", "/api/clients/x/portal-team/y"],
+    ["POST", "/api/settings/stripe-saved-cards/preview"],
+    ["POST", "/api/settings/stripe-saved-cards/apply"],
     ["POST", "/api/import/freshbooks/start"],
     ["GET", "/api/import/freshbooks"],
     ["GET", "/api/integrations/webhooks"],

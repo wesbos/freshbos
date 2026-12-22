@@ -42,6 +42,8 @@ import {
   listPageFromSql,
   listResources,
   normalizeVisibilityFields,
+  recurringTemplatePricingChanged,
+  unwrapBody,
   updateTypedResource,
 } from "../repositories/resources";
 import {
@@ -78,6 +80,7 @@ import { revokePublicToken } from "../services/auth-store";
 import {
   BLOCKED_GENERIC_RESOURCES,
   isValidEmail,
+  ROLE_DEFINITIONS,
   updateTeamMemberRecord,
 } from "../services/auth-service";
 import { generateNow, resumeClientTemplates, resumeTemplateSchedule } from "../recurring/recurring";
@@ -787,6 +790,156 @@ function recordNewItems(ctx: OpContext, sourceIds: string[]) {
     });
 }
 
+/** Whether the signed-in member has Owner or Admin level (matching direct card charging). */
+function isOwnerOrAdmin(ctx: OpContext): boolean {
+  return (ctx.session?.member.permissions.level ?? 0) >= ROLE_DEFINITIONS.admin.level;
+}
+
+const isRecurringResource = (resource: string) =>
+  resource === "recurringProfiles" || resource === "invoiceProfiles";
+
+function firstDefined(body: Record<string, unknown>, keys: readonly string[]): unknown {
+  for (const key of keys) {
+    if (body[key] !== undefined) return body[key];
+  }
+  return undefined;
+}
+
+function normalizeUnbilledOption(raw: unknown): Record<string, unknown> | null {
+  if (!isRecord(raw) || (!raw.time && !raw.expenses)) return null;
+  return {
+    time: Boolean(raw.time),
+    expenses: Boolean(raw.expenses),
+    format: raw.format === "grouped" || raw.format === "simple" ? raw.format : "detailed",
+  };
+}
+
+/**
+ * Lifting a `portalRestricted` marker on a client or contact is an explicit owner-only action.
+ * Non-owner admins and other roles cannot clear it by passing `portalRestricted: false`.
+ */
+function assertPortalRestrictionLiftAllowed(
+  ctx: OpContext,
+  resource: ResourceName,
+  body: Record<string, unknown>,
+): void {
+  if (ctx.session?.member.role === "owner") return;
+  const flat = unwrapBody(body, resource);
+  if (flat.portalRestricted === false) {
+    throw new OpError(
+      403,
+      "Only the account owner can authorize portal access for a restricted contact",
+    );
+  }
+  if (resource === "clients" && Array.isArray(flat.contacts)) {
+    for (const contact of flat.contacts) {
+      if (isRecord(contact) && contact.portalRestricted === false) {
+        throw new OpError(
+          403,
+          "Only the account owner can authorize portal access for a restricted contact",
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Automatic card billing on recurring templates charges a client's saved payment method on issue,
+ * matching POST /api/invoices/:id/charge and /autopay: only owners and admins can turn it on,
+ * change the billed client, amount, lines, discount, currency or schedule on an AutoPay template,
+ * or resume a paused/deleted AutoPay template.
+ */
+function assertRecurringAutoBillAllowed(
+  ctx: OpContext,
+  resource: ResourceName,
+  body: Record<string, unknown>,
+  existing?: Record<string, unknown>,
+): void {
+  if (isOwnerOrAdmin(ctx)) return;
+  const flat = unwrapBody(body, resource);
+  const autoBillField = firstDefined(flat, ["autoBill", "auto_bill"]);
+  if (!existing) {
+    if (autoBillField ?? false) {
+      throw new OpError(
+        403,
+        "Only owners and admins can turn on automatic card billing for recurring templates",
+      );
+    }
+    return;
+  }
+
+  const wasAutoBill = Boolean(existing.autoBill);
+  const nextAutoBill = autoBillField !== undefined ? Boolean(autoBillField) : wasAutoBill;
+  if (!wasAutoBill && nextAutoBill) {
+    throw new OpError(
+      403,
+      "Only owners and admins can turn on automatic card billing for recurring templates",
+    );
+  }
+  if (!wasAutoBill) return;
+
+  const billingError =
+    "Only owners and admins can change billing or schedule details on a recurring template with automatic card billing";
+
+  const nextClient = firstDefined(flat, ["clientSourceId", "customerid", "clientid"]);
+  if (
+    nextClient !== undefined &&
+    stringOrNull(nextClient) !== stringOrNull(existing.clientSourceId)
+  )
+    throw new OpError(403, billingError);
+
+  const nextCurrency = firstDefined(flat, ["currencyCode", "currency_code"]);
+  if (
+    nextCurrency !== undefined &&
+    (stringOrNull(nextCurrency)?.toUpperCase() ?? null) !==
+      (stringOrNull(existing.currencyCode)?.toUpperCase() ?? null)
+  )
+    throw new OpError(403, billingError);
+
+  if (
+    flat.frequency !== undefined &&
+    stringOrNull(flat.frequency) !== stringOrNull(existing.frequency)
+  )
+    throw new OpError(403, billingError);
+
+  const nextDate = firstDefined(flat, ["nextDate", "next_date", "nextIssueDate"]);
+  if (nextDate !== undefined && stringOrNull(nextDate) !== stringOrNull(existing.nextDate))
+    throw new OpError(403, billingError);
+
+  if (
+    flat.totalOccurrences !== undefined &&
+    Math.max(0, Math.round(Number(flat.totalOccurrences) || 0)) !==
+      Number(existing.totalOccurrences ?? 0)
+  )
+    throw new OpError(403, billingError);
+
+  const wasActive = String(existing.status ?? "active").toLowerCase() === "active";
+  if (
+    flat.status !== undefined &&
+    !wasActive &&
+    String(flat.status ?? "").toLowerCase() === "active"
+  )
+    throw new OpError(403, billingError);
+
+  const nextVis = firstDefined(flat, ["visibilityState", "visibility_state", "vis_state"]);
+  if (Number(existing.visibilityState ?? 0) === 1 && nextVis !== undefined && Number(nextVis) !== 1)
+    throw new OpError(403, billingError);
+
+  const currentRaw = isRecord(existing.rawJson) ? existing.rawJson : {};
+  if (flat.onlinePaymentsEnabled === true && currentRaw.onlinePaymentsEnabled === false)
+    throw new OpError(403, billingError);
+
+  if (
+    "unbilled" in flat &&
+    JSON.stringify(normalizeUnbilledOption(flat.unbilled)) !==
+      JSON.stringify(normalizeUnbilledOption(currentRaw.unbilled))
+  )
+    throw new OpError(403, billingError);
+
+  if (recurringTemplatePricingChanged(ctx.db, resource, existing, body))
+    throw new OpError(403, billingError);
+}
+
 async function createResource(ctx: OpContext, input: z.infer<typeof CreateResourceInput>) {
   const resource = writableResource(ctx, "POST", input);
   const body = scopeWriteBody(ctx, resource, stripProtectedKeys(input.body, resource));
@@ -806,6 +959,7 @@ async function createResource(ctx: OpContext, input: z.infer<typeof CreateResour
   }
   if (resource === "estimates") assertProposalImagesReadable(ctx, body);
   if (resource === "invoices" || resource === "estimates") assertClientBillable(ctx.db, body);
+  if (isRecurringResource(resource)) assertRecurringAutoBillAllowed(ctx, resource, body);
   if (resource === "clients") assertClientEmail(body);
   if (resource === "billVendors") assertVendorEmail(body);
   if (resource === "projects") {
@@ -831,9 +985,10 @@ async function createResource(ctx: OpContext, input: z.infer<typeof CreateResour
       // Settings → Accounting → Lock Date: a transaction dated in the locked period is rolled back.
       inTransaction(ctx.db, () => {
         inbox = prepareInboxDocument(ctx, resource, body);
-        const row = createTypedResource(ctx.db, resource, body, { actor: actorOf(ctx) }) as
-          | Record<string, unknown>
-          | undefined;
+        const row = createTypedResource(ctx.db, resource, body, {
+          actor: actorOf(ctx),
+          portalHolderAuthorized: isOwnerOrAdmin(ctx),
+        }) as Record<string, unknown> | undefined;
         assertTransactionUnlocked(ctx.db, resource, stringOrNull(row?.sourceId));
         if (inbox && row) fileInboxDocument(ctx, resource, inbox, row);
         newItems = addedItems(ctx.db, resource, stringOrNull(row?.sourceId), body);
@@ -958,6 +1113,10 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
     return { ok: true as const, data: getResource(db, resource, sourceId, exactLookup) };
   }
   const existingRecord = existing as Record<string, unknown>;
+  if (isRecurringResource(resource))
+    assertRecurringAutoBillAllowed(ctx, resource, body, existingRecord);
+  if (resource === "clients" || resource === "clientContacts")
+    assertPortalRestrictionLiftAllowed(ctx, resource, body);
   if (resource === "clients") assertClientEmail(body);
   if (resource === "billVendors") assertVendorEmail(body, existingRecord);
   if (
@@ -1146,7 +1305,11 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
     } | null = null;
     const updated = await asClientError(() =>
       inTransaction(db, () => {
-        let row = updateTypedResource(db, resource, sourceId, body, exactLookup);
+        let row = updateTypedResource(db, resource, sourceId, body, exactLookup, {
+          actor: actorOf(ctx),
+          portalHolderAuthorized: isOwnerOrAdmin(ctx),
+          canLiftPortalRestriction: ctx.session?.member.role === "owner",
+        });
         if (isRecord(row) && "expensesKeptWithPreviousClient" in row) {
           const {
             expensesKeptWithPreviousClient,
@@ -1643,6 +1806,14 @@ export const action = defineOp({
     if (input.action === "convert_to_project")
       return convertEstimateToProject(ctx, input.sourceId, body);
     if (input.action === "generate_now") {
+      if (
+        Boolean((existing as Record<string, unknown> | undefined)?.autoBill) &&
+        !isOwnerOrAdmin(ctx)
+      )
+        throw new OpError(
+          403,
+          "Only owners and admins can generate and charge an automatic-billing recurring invoice",
+        );
       // Recurring template → invoice now (src/server/recurring), dated today and delivered as the
       // template says (emailed or a draft; AutoPay charges the saved card).
       try {
@@ -1768,6 +1939,25 @@ export const action = defineOp({
       if (!result.ok) ctx.setStatus(400);
       return result;
     }
+    if (
+      isRecurringResource(resource) &&
+      Boolean((existing as Record<string, unknown> | undefined)?.autoBill) &&
+      !isOwnerOrAdmin(ctx)
+    ) {
+      if (input.action === "duplicate")
+        throw new OpError(
+          403,
+          "Only owners and admins can duplicate a recurring template with automatic card billing",
+        );
+      if (
+        RESTORE_ACTIONS.has(input.action) &&
+        Number((existing as Record<string, unknown> | undefined)?.visibilityState ?? 0) === 1
+      )
+        throw new OpError(
+          403,
+          "Only owners and admins can restore a deleted recurring template with automatic card billing",
+        );
+    }
     const before = auditSnapshot(ctx.db, resource, input.sourceId);
     const clientWasDeleted =
       resource === "clients" &&
@@ -1788,7 +1978,12 @@ export const action = defineOp({
       input.sourceId,
       input.action,
       body,
-      { actor: actorOf(ctx), emailAttachments, canSeeClient: clientFilterOf(ctx) },
+      {
+        actor: actorOf(ctx),
+        emailAttachments,
+        canSeeClient: clientFilterOf(ctx),
+        portalHolderAuthorized: isOwnerOrAdmin(ctx),
+      },
     );
     // A restored template picks up from today, without billing the dates it missed (#325).
     if (templateBefore && result.ok) resumeTemplateSchedule(ctx.db, input.sourceId, templateBefore);

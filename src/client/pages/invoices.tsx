@@ -3576,6 +3576,7 @@ export function RecurringTemplatesPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
+  const canAutoBill = useCanRequest()("POST", "/api/invoices/_/autopay");
   // The active list, or the archived or deleted one (FreshBooks: Archive tidies the list away but
   // the template still bills while Active; deleted templates never bill and can be restored).
   const [view, setView] = useState<"active" | "archived" | "deleted">("active");
@@ -3967,7 +3968,7 @@ export function RecurringTemplatesPage() {
           {
             label: "Generate Invoice Now",
             icon: <Play size={14} />,
-            isVisible: () => view !== "deleted",
+            isVisible: (r) => view !== "deleted" && (!r.autoBill || canAutoBill),
             onClick: (r) => generateInvoiceNow(r),
           },
           // Pause / Resume sends only the status, so nothing else on the template changes.
@@ -3980,7 +3981,8 @@ export function RecurringTemplatesPage() {
           {
             label: "Resume",
             icon: <Play size={14} />,
-            isVisible: (r) => /^(paused|disabled)$/i.test(r.status ?? ""),
+            isVisible: (r) =>
+              /^(paused|disabled)$/i.test(r.status ?? "") && (!r.autoBill || canAutoBill),
             onClick: (r) => setTemplateStatus(r, "Active"),
           },
         ]}

@@ -434,6 +434,131 @@ describe("Link saved cards from Stripe", () => {
     expect((await preview(bare)).status).toBe(409);
   });
 
+  it("requires Clients, Payments, and Settings modules even for admins", async () => {
+    const t = await setup();
+    fakeStripe([]);
+    for (const disabled of ["clients", "payments", "settings"] as const) {
+      const admin = createTeamMemberRecord(
+        t.db,
+        {
+          email: `no-${disabled}@example.com`,
+          firstName: "Ada",
+          role: "admin",
+          customPermissions: { modules: { [disabled]: false } },
+        },
+        { status: "Active" },
+      );
+      t.setCookie(t.sessionCookie(admin.userSourceId));
+      expect((await preview(t)).status, `preview without ${disabled}`).toBe(403);
+      expect(
+        (
+          await t.request("POST", "/api/settings/stripe-saved-cards/apply", {
+            links: [{ customerId: "cus_x", paymentMethodId: "pm_x", clientSourceId: "101" }],
+          })
+        ).status,
+        `apply without ${disabled}`,
+      ).toBe(403);
+    }
+  });
+
+  it("scopes preview and apply to the admin's Client Access and hides hidden clients' names", async () => {
+    const t = await setup();
+    // Globex (102) is hidden from this admin; Acme (101) and Initech (103) are visible.
+    storeSavedCard(t.db, "102", {
+      customerId: "cus_globexsaved",
+      paymentMethodId: "pm_globexsaved",
+      brand: "visa",
+      last4: "9876",
+      expMonth: 5,
+      expYear: 2031,
+    });
+    const scopedAdmin = createTeamMemberRecord(
+      t.db,
+      {
+        email: "scoped-admin@example.com",
+        firstName: "Ada",
+        role: "admin",
+        clientAccess: { mode: "specific", clientIds: ["101", "103"] },
+      },
+      { status: "Active" },
+    );
+    fakeStripe([
+      // Visible client 101: shown.
+      {
+        id: "cus_acme",
+        name: "Acme",
+        email: "ap@acme.example.com",
+        metadata: { freshbooks_client_id: "101" },
+        invoice_settings: { default_payment_method: card("pm_acme", "4242") },
+      },
+      // Matched exclusively to hidden client 102: omitted from preview.
+      {
+        id: "cus_globex",
+        name: "Globex",
+        email: "billing@globex.example.com",
+        metadata: {},
+        invoice_settings: { default_payment_method: card("pm_globexnew", "1234") },
+      },
+      // Shared email across visible 103 (Initech) and hidden 104 (Initrode): only 103 is shown.
+      {
+        id: "cus_shared",
+        name: "Shared",
+        email: "shared@example.com",
+        metadata: {},
+        invoice_settings: { default_payment_method: card("pm_shared", "1111") },
+      },
+      // Unmatched customer whose card is already saved on hidden client 102: omitted from preview.
+      {
+        id: "cus_globexsaved",
+        name: "Secret Customer",
+        email: "other@example.com",
+        metadata: {},
+        invoice_settings: { default_payment_method: card("pm_globexsaved", "9876") },
+      },
+    ]);
+
+    t.setCookie(t.sessionCookie(scopedAdmin.userSourceId));
+    const p = await preview(t);
+    expect(p.status).toBe(200);
+    const ids = p.json.data.map((r: any) => r.customerId);
+    expect(ids).toEqual(["cus_acme", "cus_shared"]);
+    expect(JSON.stringify(p.json.data)).not.toContain("Globex");
+    expect(JSON.stringify(p.json.data)).not.toContain("Initrode");
+    expect(JSON.stringify(p.json.data)).not.toContain("9876");
+    // Shared email resolved to only the single visible candidate (103).
+    expect(p.json.data[1]).toMatchObject({
+      customerId: "cus_shared",
+      status: "ready",
+      candidates: [{ sourceId: "103", name: "Initech" }],
+    });
+
+    // Applying a card to a hidden client answers 404 and saves nothing.
+    const hiddenTarget = await t.request("POST", "/api/settings/stripe-saved-cards/apply", {
+      links: [{ customerId: "cus_globex", paymentMethodId: "pm_globexnew", clientSourceId: "102" }],
+    });
+    expect(hiddenTarget.status).toBe(404);
+    expect(getSavedCard(t.db, "102")?.paymentMethodId).toBe("pm_globexsaved");
+
+    // Trying to link a payment method already saved on hidden client 102 to visible client 101
+    // returns a generic message without revealing Globex's name.
+    const conflict = await t.request("POST", "/api/settings/stripe-saved-cards/apply", {
+      links: [
+        {
+          customerId: "cus_globexsaved",
+          paymentMethodId: "pm_globexsaved",
+          clientSourceId: "101",
+        },
+      ],
+    });
+    expect(conflict.status).toBe(200);
+    expect(conflict.json.data[0]).toMatchObject({
+      status: "skipped",
+      reason: "That card is already saved for another client",
+    });
+    expect(JSON.stringify(conflict.json)).not.toContain("Globex");
+    expect(getSavedCard(t.db, "101")).toBeNull();
+  });
+
   it("forgets a linked bank account when its mandate is revoked", async () => {
     const t = await setup();
     storeSavedCard(t.db, "102", {

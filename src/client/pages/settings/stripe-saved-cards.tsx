@@ -10,6 +10,7 @@
  */
 import { useRef, useState } from "react";
 import { apiGet, apiSend, errorMessage } from "../../lib/api";
+import { useCanRequest } from "../../lib/can";
 import { MOVING_CARDS_GUIDE_URL } from "../../lib/docs-links";
 import { ClientPicker } from "../../components/client-picker";
 import { useToast } from "../../components/toast";
@@ -112,6 +113,7 @@ export function linkable(r: LinkRow): boolean {
 }
 
 export function StripeSavedCardsLink() {
+  const can = useCanRequest();
   const toast = useToast();
   const [rows, setRows] = useState<LinkRow[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -241,6 +243,8 @@ export function StripeSavedCardsLink() {
     ? rows.filter((r) => checked.has(r.customerId) && picked.get(r.customerId)).length
     : 0;
   const ready = rows?.filter((r) => r.status === "ready").length ?? 0;
+
+  if (!can("POST", "/api/settings/stripe-saved-cards/preview")) return null;
 
   return (
     <div

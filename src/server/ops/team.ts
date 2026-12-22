@@ -23,7 +23,10 @@ import {
   listTeamMembers,
   normalizeRoleName,
   parseRoleName,
+  permissionsExceedEditor,
+  resolveMemberPermissions,
   resolveNextTeamMemberStatus,
+  sanitizeCustomPermissions,
   updateTeamMemberRecord,
 } from "../services/auth-service";
 import type { ResolvedPermissions, TeamMemberRecord } from "../services/auth-service";
@@ -268,14 +271,7 @@ function assertProjectsVisible(ctx: OpContext, before: string[], ids: unknown): 
 function inviterCovers(ctx: OpContext, inviter: TeamMemberRecord, member: TeamMemberRecord) {
   if (inviter.role === "owner") return true;
   if (member.role === "owner" || member.level > inviter.level) return false;
-  if (ALL_MODULE_KEYS.some((k) => member.permissions.modules[k] && !inviter.permissions.modules[k]))
-    return false;
-  if (
-    ALL_CAPABILITY_KEYS.some(
-      (k) => member.permissions.capabilities[k] && !inviter.permissions.capabilities[k],
-    )
-  )
-    return false;
+  if (permissionsExceedEditor(inviter, member.permissions)) return false;
   return clientAccessWithin(effectiveClientAccess(ctx.db, member), inviter.clientAccess);
 }
 
@@ -435,6 +431,16 @@ export const create = defineOp({
     if (auth.member.role !== "owner" && ROLE_DEFINITIONS[role].level > auth.member.level) {
       throw new OpError(403, "You cannot assign a role higher than your own");
     }
+    if (auth.member.role !== "owner") {
+      const requestedCustom = sanitizeCustomPermissions(body.customPermissions ?? body.permissions);
+      const effectivePerms = resolveMemberPermissions(role, requestedCustom);
+      if (permissionsExceedEditor(auth.member, effectivePerms)) {
+        throw new OpError(
+          403,
+          "You cannot grant access to modules or permissions you do not have yourself",
+        );
+      }
+    }
     const fields: Record<string, unknown> = { ...body };
     delete fields.message;
     delete fields.password;
@@ -561,6 +567,12 @@ export const invite = defineOp({
       throw new OpError(403, "Only an owner can invite another owner");
     if (auth.member.role !== "owner" && member.level > auth.member.level) {
       throw new OpError(403, "You cannot invite a member with a higher role than yours");
+    }
+    if (permissionsExceedEditor(auth.member, member.permissions)) {
+      throw new OpError(
+        403,
+        "You cannot invite a member with modules or permissions you do not have yourself",
+      );
     }
     if (member.role === "owner") {
       await confirmOwnerRoleAction(

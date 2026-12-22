@@ -431,3 +431,140 @@ describe("restoring an archived invite", () => {
     expect(restored.json.data.status).toBe("Active");
   });
 });
+
+describe("non-owner role and permission grant caps", () => {
+  it("prevents a limited admin from granting modules or capabilities they lack, including via resetToDefault", async () => {
+    const limitedRes = await invite(owner, {
+      email: "limited-admin@example.com",
+      role: "admin",
+      customPermissions: { modules: { banking: false, accounting: false } },
+    });
+    expect(limitedRes.status).toBe(201);
+    const limitedCookie = (await accept(limitedRes.json.inviteUrl)).cookie;
+
+    // Cannot invite a default admin (who would gain banking and accounting).
+    expect(
+      (await invite(limitedCookie, { email: "new-full-admin@example.com", role: "admin" })).status,
+    ).toBe(403);
+
+    // Can invite an admin whose overrides stay within the inviter's own modules.
+    const narrowed = await invite(limitedCookie, {
+      email: "new-limited-admin@example.com",
+      role: "admin",
+      customPermissions: { modules: { banking: false, accounting: false } },
+    });
+    expect(narrowed.status, JSON.stringify(narrowed.json)).toBe(201);
+    const narrowedId = narrowed.json.data.sourceId;
+
+    // Cannot reset that limited admin back to default admin (which would restore banking/accounting).
+    expect(
+      (
+        await call(limitedCookie, "POST", `/api/team-members/${narrowedId}/permissions`, {
+          resetToDefault: true,
+        })
+      ).status,
+    ).toBe(403);
+
+    // Cannot explicitly grant banking via permissions endpoint.
+    expect(
+      (
+        await call(limitedCookie, "PUT", `/api/team-members/${narrowedId}/permissions`, {
+          customPermissions: { modules: { banking: true, accounting: false } },
+        })
+      ).status,
+    ).toBe(403);
+
+    // Cannot promote an employee to default admin or accountant.
+    const emp = await invite(owner, { email: "emp-cap@example.com", role: "employee" });
+    expect(emp.status).toBe(201);
+    const empId = emp.json.data.sourceId;
+    expect(
+      (await call(limitedCookie, "PUT", `/api/team-members/${empId}`, { role: "admin" })).status,
+    ).toBe(403);
+    expect(
+      (await call(limitedCookie, "PUT", `/api/team-members/${empId}`, { role: "accountant" }))
+        .status,
+    ).toBe(403);
+
+    // Can still promote an employee to manager (whose modules/capabilities the limited admin covers).
+    expect(
+      (await call(limitedCookie, "PUT", `/api/team-members/${empId}`, { role: "manager" })).status,
+    ).toBe(200);
+
+    // Cannot re-send an invite to a pending full admin with modules the limited admin lacks.
+    const pendingFull = await invite(owner, {
+      email: "pending-full-admin@example.com",
+      role: "admin",
+    });
+    expect(pendingFull.status).toBe(201);
+    expect(
+      (
+        await call(
+          limitedCookie,
+          "POST",
+          `/api/team-members/${pendingFull.json.data.sourceId}/invite`,
+          {},
+        )
+      ).status,
+    ).toBe(403);
+
+    // Can still edit a full admin's profile fields without gaining new permissions.
+    const fullAdmin = await invite(owner, { email: "full-admin-edit@example.com", role: "admin" });
+    expect(fullAdmin.status).toBe(201);
+    const fullId = fullAdmin.json.data.sourceId;
+    expect(
+      (await call(limitedCookie, "PUT", `/api/team-members/${fullId}`, { phone: "555-0142" }))
+        .status,
+    ).toBe(200);
+
+    // Cannot undelete a deleted full admin who had modules the limited admin lacks.
+    expect((await call(owner, "DELETE", `/api/team-members/${fullId}`)).status).toBe(200);
+    expect(
+      (
+        await call(limitedCookie, "PUT", `/api/team-members/${fullId}`, {
+          status: "Active",
+          visibilityState: 0,
+        })
+      ).status,
+    ).toBe(403);
+
+    // Owner can still resetToDefault on the limited admin.
+    expect(
+      (
+        await call(owner, "POST", `/api/team-members/${narrowedId}/permissions`, {
+          resetToDefault: true,
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("prevents a manager with invite/edit permissions from inviting or assigning an accountant", async () => {
+    const mgr = await invite(owner, {
+      email: "mgr-cap@example.com",
+      role: "manager",
+      customPermissions: {
+        capabilities: { canInviteTeamMembers: true, canEditTeamRoles: true },
+      },
+    });
+    expect(mgr.status).toBe(201);
+    const mgrCookie = (await accept(mgr.json.inviteUrl)).cookie;
+
+    // Manager lacks accounting/banking/canViewAllReports/canPostJournalEntries, so cannot invite accountant.
+    expect(
+      (await invite(mgrCookie, { email: "new-accountant@example.com", role: "accountant" })).status,
+    ).toBe(403);
+
+    // Manager can invite an employee (covered by manager permissions).
+    const emp = await invite(mgrCookie, { email: "mgr-emp@example.com", role: "employee" });
+    expect(emp.status).toBe(201);
+
+    // Manager cannot change that employee's role to accountant.
+    expect(
+      (
+        await call(mgrCookie, "PUT", `/api/team-members/${emp.json.data.sourceId}`, {
+          role: "accountant",
+        })
+      ).status,
+    ).toBe(403);
+  });
+});

@@ -353,6 +353,16 @@ export type ResourceWriteOptions = {
   allowDraftInvoice?: boolean;
   /** Optional Client Access filter for actions that scan across clients (e.g. generate_invoice). */
   canSeeClient?: ((clientSourceId: string | null) => boolean) | null;
+  /**
+   * Whether the caller (owner/admin, or internal seed/import) may authorize client or contact
+   * emails as client-portal account holders. Defaults to true for internal callers.
+   */
+  portalHolderAuthorized?: boolean;
+  /**
+   * Whether the caller (owner only) may explicitly lift an existing `portalRestricted` flag when
+   * `portalRestricted: false` is passed in the update body.
+   */
+  canLiftPortalRestriction?: boolean;
 };
 
 /** Error carrying an HTTP status for the route error handler (e.g. 409 for a refused delete). */
@@ -1311,7 +1321,11 @@ function fbTimestamp(date = new Date()): string {
  * its lines, as `lines` are (#834). Before, they were ignored and an active 0.00 template saved.
  */
 function linesJsonAlias(resource: ResourceName, body: Body): Body {
-  if (resource !== "recurringProfiles" || body.lines !== undefined) return body;
+  if (
+    (resource !== "recurringProfiles" && resource !== "invoiceProfiles") ||
+    body.lines !== undefined
+  )
+    return body;
   const sent = body.linesJson ?? body.lines_json;
   if (sent === undefined || sent === null) return body;
   let lines: unknown = sent;
@@ -5000,6 +5014,159 @@ function recurringTemplateMath(
   return null;
 }
 
+function recurringPricingSnapshot(math: ReturnType<typeof computeDocumentLinesAndTotals>) {
+  return {
+    subtotal: math.subtotal,
+    discountRate: math.discountRate,
+    discountAmount: math.discountAmount,
+    taxTotal: math.taxTotal,
+    totalAmount: math.totalAmount,
+    lines: math.lines.map((l) => ({
+      lineType: l.lineType,
+      name: l.name,
+      description: l.description,
+      qty: l.qty,
+      unitCost: l.unitCost,
+      lineSubtotal: l.lineSubtotal,
+      taxName1: l.taxName1,
+      taxRate1: l.taxRate1,
+      taxAmount1: l.taxAmount1,
+      taxName2: l.taxName2,
+      taxRate2: l.taxRate2,
+      taxAmount2: l.taxAmount2,
+      compoundedTax: l.compoundedTax,
+      lateFee: l.lateFee,
+      flatRate: l.flatRate,
+    })),
+  };
+}
+
+/**
+ * Whether an update body changes the billed lines, taxes, discounts, or totals of a recurring
+ * template, evaluated through the exact `computeDocumentLinesAndTotals` / `recurringTemplateMath`
+ * pricing pipeline used when saving and issuing invoices.
+ */
+export function recurringTemplatePricingChanged(
+  db: DatabaseClient,
+  resource: ResourceName,
+  existing: Record<string, unknown>,
+  rawBody: Body,
+): boolean {
+  let body: Body;
+  try {
+    const { body: normalizedBody } = normalizeVisibilityFields(rawBody);
+    body = linesJsonAlias(resource, unwrapBody(normalizedBody, resource));
+  } catch {
+    return true;
+  }
+
+  const baseCurrency = loadReportBusinessInfo(db).baseCurrency;
+  const existingCurrency = str(existing.currencyCode) ?? baseCurrency;
+  const nextCurrency = str(body.currencyCode ?? body.currency_code) ?? existingCurrency;
+  if (nextCurrency.toUpperCase() !== existingCurrency.toUpperCase()) return true;
+
+  const existingLines = Array.isArray(existing.linesJson)
+    ? (existing.linesJson as unknown[]).filter(isRecord)
+    : [];
+  const isCompound = compoundTaxes(db);
+  const existingDiscount = discountCopied(existing);
+  const beforeMath = computeDocumentLinesAndTotals(
+    { lines: existingLines, ...existingDiscount },
+    existingLines.length === 0 ? existing.amount : undefined,
+    isCompound,
+    false,
+    existingCurrency,
+  );
+
+  const description =
+    body.description !== undefined
+      ? str(body.description)
+      : (existing.description as string | null);
+  let updatedMath: ReturnType<typeof recurringTemplateMath>;
+  try {
+    updatedMath = recurringTemplateMath(db, existing, body, description);
+  } catch {
+    // Any pricing/line input that fails template math validation (e.g. re-pricing a taxed or
+    // multi-line template via amount, or invalid unit cost) is a pricing change attempt.
+    return true;
+  }
+
+  if (updatedMath) {
+    const afterDiscount =
+      updatedMath.discountValue !== undefined
+        ? {
+            discountValue: updatedMath.discountValue,
+            discountTotal: updatedMath.discountTotal,
+          }
+        : existingDiscount;
+    let afterMath: ReturnType<typeof computeDocumentLinesAndTotals>;
+    try {
+      afterMath = computeDocumentLinesAndTotals(
+        { lines: updatedMath.lines, ...afterDiscount },
+        undefined,
+        isCompound,
+        false,
+        nextCurrency,
+      );
+    } catch {
+      return true;
+    }
+    return (
+      JSON.stringify(recurringPricingSnapshot(beforeMath)) !==
+      JSON.stringify(recurringPricingSnapshot(afterMath))
+    );
+  }
+
+  // No lines/amount repricing ran; still check if any discount field was supplied with a new value.
+  const setsDiscount =
+    DISCOUNT_KEYS.some((k) => body[k] !== undefined) ||
+    body.discount !== undefined ||
+    body.discountTotal !== undefined ||
+    body.discount_total !== undefined ||
+    body.discountAmount !== undefined ||
+    body.discount_amount !== undefined;
+  if (setsDiscount) {
+    // Handle scalar `discount` or `discountAmount`/`discount_amount` aliases as well as standard keys.
+    const discountBody: Body = {
+      ...body,
+      lines: existingLines,
+      ...(typeof body.discount === "number" || typeof body.discount === "string"
+        ? { discountValue: body.discount }
+        : {}),
+      ...(body.discountAmount !== undefined || body.discount_amount !== undefined
+        ? { discountTotal: body.discountAmount ?? body.discount_amount }
+        : {}),
+    };
+    try {
+      const afterMath = computeDocumentLinesAndTotals(
+        discountBody,
+        existingLines.length === 0 ? existing.amount : undefined,
+        isCompound,
+        false,
+        nextCurrency,
+      );
+      if (
+        JSON.stringify(recurringPricingSnapshot(beforeMath)) !==
+        JSON.stringify(recurringPricingSnapshot(afterMath))
+      )
+        return true;
+    } catch {
+      return true;
+    }
+  }
+
+  const existingRaw = isRecord(existing.rawJson) ? existing.rawJson : {};
+  const nextDiscountType = body.discountType ?? body.discount_type;
+  if (
+    nextDiscountType !== undefined &&
+    String(nextDiscountType ?? "").toLowerCase() !==
+      String(existingRaw.discount_type ?? "percent").toLowerCase()
+  )
+    return true;
+
+  return false;
+}
+
 // ----------------------------------------------------------------------------
 // Balance & Status Propagation Helpers
 // ----------------------------------------------------------------------------
@@ -7645,7 +7812,19 @@ function writeManualJournalEntry(db: DatabaseClient, sourceId: string, body: Bod
  * the client's own name and email and is left alone. Contacts keep their id when it matches a stored one.
  * Does nothing when `contacts` isn't an array, so updates that don't mention contacts keep them.
  */
-function syncSecondaryContacts(db: DatabaseClient, clientSourceId: string, contacts: unknown) {
+function normContactEmail(value: unknown): string {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase();
+}
+
+function syncSecondaryContacts(
+  db: DatabaseClient,
+  clientSourceId: string,
+  contacts: unknown,
+  portalHolderAuthorized = true,
+  canLiftPortalRestriction = false,
+) {
   if (!Array.isArray(contacts)) return;
   const stored = db
     .select()
@@ -7657,7 +7836,14 @@ function syncSecondaryContacts(db: DatabaseClient, clientSourceId: string, conta
       ),
     )
     .all();
+  const storedById = new Map(stored.map((c) => [c.sourceId, c]));
   const storedIds = new Set(stored.map((c) => c.sourceId));
+  const restrictedEmails = new Set(
+    stored
+      .filter((c) => isRecord(c.rawJson) && c.rawJson.portalRestricted === true)
+      .map((c) => normContactEmail(c.email))
+      .filter(Boolean),
+  );
   db.delete(clientContacts)
     .where(
       and(
@@ -7674,7 +7860,24 @@ function syncSecondaryContacts(db: DatabaseClient, clientSourceId: string, conta
     if (!firstName && !lastName && !email) continue;
     const given = str(c.sourceId ?? c.id);
     const sourceId = given && storedIds.has(given) ? given : `contact-${crypto.randomUUID()}`;
+    const prev = given && storedIds.has(given) ? storedById.get(given) : undefined;
     storedIds.delete(sourceId);
+    const prevRaw = isRecord(prev?.rawJson) ? prev.rawJson : {};
+    const normalizedEmail = normContactEmail(email);
+    const emailChanged = !prev || normalizedEmail !== normContactEmail(prev.email);
+    const wasRestricted =
+      prevRaw.portalRestricted === true ||
+      (Boolean(normalizedEmail) && restrictedEmails.has(normalizedEmail));
+    const explicitLift = canLiftPortalRestriction && c.portalRestricted === false;
+    const portalRestricted = explicitLift
+      ? false
+      : wasRestricted
+        ? true
+        : portalHolderAuthorized
+          ? false
+          : emailChanged
+            ? Boolean(normalizedEmail)
+            : false;
     db.insert(clientContacts)
       .values({
         clientSourceId,
@@ -7685,7 +7888,13 @@ function syncSecondaryContacts(db: DatabaseClient, clientSourceId: string, conta
         phone: str(c.phone ?? c.busPhone),
         mobilePhone: str(c.mobilePhone ?? c.mobPhone),
         isPrimary: false,
-        rawJson: { userid: sourceId, fname: firstName, lname: lastName, email },
+        rawJson: {
+          userid: sourceId,
+          fname: firstName,
+          lname: lastName,
+          email,
+          ...(portalRestricted ? { portalRestricted: true } : {}),
+        },
       })
       .run();
   }
@@ -7796,6 +8005,8 @@ function createTypedResourceImpl(
       }
 
       const zeroBal = [{ amount: moneyObj(0, currency) }];
+      const portalHolderAuthorized = options.portalHolderAuthorized !== false;
+      const portalRestricted = !portalHolderAuthorized && Boolean(normContactEmail(email));
       const rawJson = {
         id: numId,
         userid: numId,
@@ -7839,6 +8050,7 @@ function createTypedResourceImpl(
         draft_balance: [],
         grand_total_balance: zeroBal,
         ...clientTermsRaw(body),
+        ...(portalRestricted ? { portalRestricted: true } : {}),
       };
 
       db.insert(clients)
@@ -7900,12 +8112,19 @@ function createTypedResourceImpl(
             phone: str(busPhone),
             mobilePhone: str(mobPhone),
             isPrimary: true,
-            rawJson: { contactid: -1, userid: numId, fname: firstName, lname: lastName, email },
+            rawJson: {
+              contactid: -1,
+              userid: numId,
+              fname: firstName,
+              lname: lastName,
+              email,
+              ...(portalRestricted ? { portalRestricted: true } : {}),
+            },
           })
           .onConflictDoNothing()
           .run();
       }
-      syncSecondaryContacts(db, sourceId, body.contacts);
+      syncSecondaryContacts(db, sourceId, body.contacts, portalHolderAuthorized);
 
       return getResource(db, "clients", sourceId);
     }
@@ -9893,6 +10112,8 @@ function createTypedResourceImpl(
       const lastName = str(body.lastName ?? body.lname);
       const email = str(body.email);
       if (!firstName && !lastName && !email) throw new Error("A contact needs a name or an email");
+      const portalHolderAuthorized = options.portalHolderAuthorized !== false;
+      const portalRestricted = !portalHolderAuthorized && Boolean(normContactEmail(email));
       db.insert(clientContacts)
         .values({
           clientSourceId,
@@ -9903,7 +10124,13 @@ function createTypedResourceImpl(
           phone: str(body.phone ?? body.busPhone),
           mobilePhone: str(body.mobilePhone ?? body.mobPhone),
           isPrimary: Boolean(body.isPrimary),
-          rawJson: { userid: sourceId, fname: firstName, lname: lastName, email },
+          rawJson: {
+            userid: sourceId,
+            fname: firstName,
+            lname: lastName,
+            email,
+            ...(portalRestricted ? { portalRestricted: true } : {}),
+          },
         })
         .run();
       return getResource(db, "clientContacts", sourceId, { clientSourceId });
@@ -9956,11 +10183,12 @@ export function updateTypedResource(
   sourceId: string,
   rawBody: Body,
   lookup?: ResourceLookupOptions,
+  options: ResourceWriteOptions = {},
 ) {
   validateResourceBody(unwrapBody(rawBody, resource));
   return inTransaction(db, () => {
     const tracked = resource === "items" ? itemTracksInventory(db, sourceId) : false;
-    const updated = updateTypedResourceImpl(db, resource, sourceId, rawBody, lookup);
+    const updated = updateTypedResourceImpl(db, resource, sourceId, rawBody, lookup, options);
     afterInventoryWrite(
       db,
       resource,
@@ -10012,6 +10240,7 @@ function updateTypedResourceImpl(
   sourceId: string,
   rawBody: Body,
   lookup?: ResourceLookupOptions,
+  options: ResourceWriteOptions = {},
 ) {
   const existing = getResource(db, resource, sourceId, lookup) as
     | Record<string, unknown>
@@ -10110,7 +10339,21 @@ function updateTypedResourceImpl(
         body,
         writingStoredAmounts() ? false : (currencyCode ?? baseCurrency),
       );
-      const nextRaw = {
+      const portalHolderAuthorized = options.portalHolderAuthorized !== false;
+      const canLiftPortalRestriction = options.canLiftPortalRestriction === true;
+      const emailChanged = normContactEmail(email) !== normContactEmail(existing.email);
+      const wasRestricted = prevRaw.portalRestricted === true;
+      const explicitLift = canLiftPortalRestriction && body.portalRestricted === false;
+      const portalRestricted = explicitLift
+        ? false
+        : wasRestricted
+          ? true
+          : portalHolderAuthorized
+            ? false
+            : emailChanged
+              ? Boolean(normContactEmail(email))
+              : false;
+      const nextRaw: Record<string, unknown> = {
         ...prevRaw,
         ...(clientReminders !== undefined ? { late_reminders: clientReminders ?? [] } : {}),
         ...(clientLateFee !== undefined ? { late_fee: clientLateFee } : {}),
@@ -10136,6 +10379,8 @@ function updateTypedResourceImpl(
         vis_state: visibilityState ?? 0,
         updated: nowFb,
       };
+      if (portalRestricted) nextRaw.portalRestricted = true;
+      else delete nextRaw.portalRestricted;
 
       db.update(clients)
         .set({
@@ -10164,7 +10409,30 @@ function updateTypedResourceImpl(
         })
         .where(eq(clients.sourceId, sourceId))
         .run();
-      syncSecondaryContacts(db, sourceId, body.contacts);
+      if (explicitLift) {
+        const primary = db
+          .select()
+          .from(clientContacts)
+          .where(
+            and(eq(clientContacts.clientSourceId, sourceId), eq(clientContacts.isPrimary, true)),
+          )
+          .get();
+        if (primary && isRecord(primary.rawJson) && primary.rawJson.portalRestricted === true) {
+          const updatedPrimaryRaw = { ...primary.rawJson };
+          delete updatedPrimaryRaw.portalRestricted;
+          db.update(clientContacts)
+            .set({ rawJson: updatedPrimaryRaw })
+            .where(eq(clientContacts.id, primary.id))
+            .run();
+        }
+      }
+      syncSecondaryContacts(
+        db,
+        sourceId,
+        body.contacts,
+        portalHolderAuthorized,
+        canLiftPortalRestriction,
+      );
       // Their drafts follow the new details; sent documents keep what they were issued with.
       readdressClientDrafts(db, sourceId);
       // Turning reminders on or off for a client covers their unpaid invoices too (FreshBooks). A
@@ -12933,6 +13201,28 @@ function updateTypedResourceImpl(
       const lastName = pick(["lastName", "lname"], existing.lastName);
       const email = pick(["email"], existing.email);
       if (!firstName && !lastName && !email) throw new Error("A contact needs a name or an email");
+      const portalHolderAuthorized = options.portalHolderAuthorized !== false;
+      const canLiftPortalRestriction = options.canLiftPortalRestriction === true;
+      const emailChanged = normContactEmail(email) !== normContactEmail(existing.email);
+      const wasRestricted = prevRaw.portalRestricted === true;
+      const explicitLift = canLiftPortalRestriction && body.portalRestricted === false;
+      const portalRestricted = explicitLift
+        ? false
+        : wasRestricted
+          ? true
+          : portalHolderAuthorized
+            ? false
+            : emailChanged
+              ? Boolean(normContactEmail(email))
+              : false;
+      const nextRaw: Record<string, unknown> = {
+        ...prevRaw,
+        fname: firstName,
+        lname: lastName,
+        email,
+      };
+      if (portalRestricted) nextRaw.portalRestricted = true;
+      else delete nextRaw.portalRestricted;
       db.update(clientContacts)
         .set({
           firstName,
@@ -12940,7 +13230,7 @@ function updateTypedResourceImpl(
           email,
           phone: pick(["phone", "busPhone"], existing.phone),
           mobilePhone: pick(["mobilePhone", "mobPhone"], existing.mobilePhone),
-          rawJson: { ...prevRaw, fname: firstName, lname: lastName, email },
+          rawJson: nextRaw,
         })
         .where(and(eq(clientContacts.id, rowId), eq(clientContacts.sourceId, sourceId)))
         .run();
@@ -15084,7 +15374,7 @@ function executeSyncResourceAction(
       const copyBody = { ...orig };
       delete copyBody.id;
       delete copyBody.sourceId;
-      const dup = createTypedResource(db, resource, copyBody) as Record<string, unknown>;
+      const dup = createTypedResource(db, resource, copyBody, options) as Record<string, unknown>;
       return { ok: true, data: dup, sourceId: String(dup?.sourceId ?? "") };
     }
 

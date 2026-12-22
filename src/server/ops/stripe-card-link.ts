@@ -38,6 +38,7 @@ import {
 import type { SavedCardDetails, StripeConfig } from "../stripe";
 import { sessionOf } from "./domain-shared";
 import { getStripeConfig } from "./public-shared";
+import { assertVisible, canSeeClient, filterVisible } from "./record-scope";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -96,9 +97,16 @@ export type LinkRow = {
 };
 
 function requireOwnerOrAdmin(ctx: OpContext) {
-  const role = sessionOf(ctx).member.role;
-  if (role !== "owner" && role !== "admin")
+  const { member } = sessionOf(ctx);
+  if (member.role === "owner") return;
+  if (member.role !== "admin")
     throw new OpError(403, "Only owners and admins can link saved cards");
+  if (!member.permissions.modules.settings)
+    throw new OpError(403, "Role 'admin' does not have access to Business Settings");
+  if (!member.permissions.modules.clients)
+    throw new OpError(403, "Role 'admin' does not have access to Clients");
+  if (!member.permissions.modules.payments)
+    throw new OpError(403, "Role 'admin' does not have access to Payments");
 }
 
 function requireStripe(ctx: OpContext): StripeConfig {
@@ -252,15 +260,15 @@ function matchCustomer(
   return { by: null, clients: [] };
 }
 
-/** The (not deleted) client a Stripe payment method is saved on, or null. */
-function savedOnClient(ctx: OpContext, paymentMethodId: string): LinkClient | null {
+/** The (not deleted) client row a Stripe payment method is saved on, or null. */
+function savedOnClientRow(ctx: OpContext, paymentMethodId: string): ClientRow | null {
   const row = ctx.db
     .select()
     .from(clientPaymentMethods)
     .innerJoin(clients, eq(clients.sourceId, clientPaymentMethods.clientSourceId))
     .where(and(eq(clientPaymentMethods.paymentMethodId, paymentMethodId), notDeleted))
     .get();
-  return row ? linkClient(row.clients) : null;
+  return row ? row.clients : null;
 }
 
 export const PreviewInput = z.object({
@@ -287,6 +295,10 @@ export const preview = defineOp({
     const rows: LinkRow[] = [];
     for (const customer of customers) {
       const customerId = String(customer.id);
+      const match = matchCustomer(customer, cands);
+      const visibleClients = filterVisible(ctx, "clients", match.clients);
+      // Omit Stripe customers matched exclusively to clients outside the caller's Client Access.
+      if (match.clients.length > 0 && visibleClients.length === 0) continue;
       let method = defaultMethodOf(customer);
       let otherMethods = 0;
       // No default card: list the customer's payment methods (the copy may not keep the default).
@@ -302,13 +314,22 @@ export const preview = defineOp({
         method = pickMethod(listed);
         otherMethods = Math.max(0, listed.length - 1);
       }
-      const match = matchCustomer(customer, cands);
-      const candidates = match.clients.map(linkClient);
       const linkMethod = method ? toLinkMethod(method) : null;
+      // Already some client's saved method, matched or not (a bank account saved by hand, #702).
+      const savedOnRow = linkMethod ? savedOnClientRow(ctx, linkMethod.paymentMethodId) : null;
+      // Omit rows whose saved method belongs to a client outside the caller's Client Access.
+      if (savedOnRow && filterVisible(ctx, "clients", [savedOnRow]).length === 0) continue;
+      const savedOn = savedOnRow ? linkClient(savedOnRow) : null;
+      const candidates = visibleClients.map(linkClient);
+      const matchedBy =
+        candidates.length === 0
+          ? null
+          : match.by === "metadata" &&
+              visibleClients.some((c) => c.sourceId === match.clients[0]?.sourceId)
+            ? "metadata"
+            : "email";
       let status: LinkRow["status"];
       let currentMethod: string | null = null;
-      // Already some client's saved method, matched or not (a bank account saved by hand, #702).
-      const savedOn = linkMethod ? savedOnClient(ctx, linkMethod.paymentMethodId) : null;
       if (!linkMethod) status = "no_method";
       else if (savedOn)
         status = candidates.some((c) => c.sourceId === savedOn.sourceId)
@@ -329,7 +350,7 @@ export const preview = defineOp({
         currency: typeof customer.currency === "string" ? customer.currency.toUpperCase() : null,
         method: linkMethod,
         otherMethods,
-        matchedBy: match.by,
+        matchedBy,
         candidates,
         status,
         currentMethod,
@@ -375,6 +396,15 @@ export const apply = defineOp({
     requireOwnerOrAdmin(ctx);
     const stripe = requireStripe(ctx);
     const actor = sessionOf(ctx).userSourceId;
+    for (const link of links) {
+      const client = ctx.db
+        .select()
+        .from(clients)
+        .where(eq(clients.sourceId, link.clientSourceId))
+        .get();
+      if (client) assertVisible(ctx, "clients", client);
+      else if (!canSeeClient(ctx, link.clientSourceId)) throw new OpError(404, "Client not found");
+    }
     const results: ApplyResult[] = [];
     const seenClients = new Set<string>();
     for (const link of links) {
@@ -437,16 +467,18 @@ export const apply = defineOp({
       seenClients.add(link.clientSourceId);
       if (outcome === "has_card") skip("The client already has a saved card");
       else if (typeof outcome === "object") {
-        // Says which client, so the owner can find it (#702).
+        // Says which client, so the owner can find it (#702) — only when the caller may see it.
         const owner = ctx.db
           .select()
           .from(clients)
           .where(eq(clients.sourceId, outcome.elsewhere))
           .get();
+        const visibleOwner =
+          owner && filterVisible(ctx, "clients", [owner]).length > 0 ? owner : null;
         const what = (method.methodType ?? "card") === "card" ? "card" : "payment method";
         skip(
-          owner
-            ? `That ${what} is already saved for ${clientDisplayName(owner) ?? owner.sourceId}`
+          visibleOwner
+            ? `That ${what} is already saved for ${clientDisplayName(visibleOwner) ?? visibleOwner.sourceId}`
             : `That ${what} is already saved for another client`,
         );
       } else

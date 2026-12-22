@@ -452,6 +452,22 @@ export function checkApiEndpointPermission(
     return { allowed: true };
   }
 
+  // Settings → Payments → Link saved cards from Stripe: owners and admins with Settings, Clients
+  // and Payments (so turning off Clients or Payments for an admin removes this tool too).
+  if (
+    pathname === "/api/settings/stripe-saved-cards/preview" ||
+    pathname === "/api/settings/stripe-saved-cards/apply"
+  ) {
+    if (!perms.modules.settings) return denyModule(perms, "settings", "Business Settings");
+    if (!perms.modules.clients) return denyModule(perms, "clients", "Clients");
+    return adminWithModule(
+      perms,
+      "payments",
+      "Payments",
+      "Only owners and admins can link saved cards",
+    );
+  }
+
   if (
     pathname.startsWith("/api/settings") ||
     pathname.startsWith("/api/business-profile") ||

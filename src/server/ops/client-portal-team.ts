@@ -44,6 +44,7 @@ import {
   PORTAL_ACCESS_LEVELS,
   activeClientFor,
   clientDisplayName,
+  isActiveTeamEmail,
   normalizeEmail,
   requireFullPortalAccess,
 } from "./client-portal";
@@ -321,6 +322,10 @@ export const portalTeamInvite = defineOp({
     const { client, session } = auth;
     const email = normalizeEmail(input.email);
     if (!email) throw new OpError(400, "Enter a valid email address.", { code: "invalid_email" });
+    if (isActiveTeamEmail(ctx.db, email))
+      throw new OpError(400, "Team member email addresses can't be invited to a client account.", {
+        code: "team_member_email",
+      });
     const name =
       (
         input.name?.trim() ||

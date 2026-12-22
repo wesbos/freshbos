@@ -157,6 +157,8 @@ function moveContacts(ctx: OpContext, keep: ClientRow, dup: ClientRow): number {
     .all();
   const emails = new Set([lc(keep.email), ...existing.map((c) => lc(c.email))].filter(Boolean));
   const ids = new Set(existing.map((c) => c.sourceId).filter(Boolean));
+  const dupRestricted = isRecord(dup.rawJson) && dup.rawJson.portalRestricted === true;
+  const dupEmail = lc(dup.email);
   let moved = 0;
   for (const contact of ctx.db
     .select()
@@ -168,9 +170,20 @@ function moveContacts(ctx: OpContext, keep: ClientRow, dup: ClientRow): number {
     let sourceId = contact.sourceId;
     if (sourceId && ids.has(sourceId))
       sourceId = `${sourceId}-merged-${crypto.randomUUID().slice(0, 8)}`;
+    const contactRaw = isRecord(contact.rawJson) ? contact.rawJson : {};
+    const keepRestricted =
+      contactRaw.portalRestricted === true ||
+      (dupRestricted && Boolean(email) && email === dupEmail);
     ctx.db
       .update(clientContacts)
-      .set({ clientSourceId: keep.sourceId, sourceId, isPrimary: false })
+      .set({
+        clientSourceId: keep.sourceId,
+        sourceId,
+        isPrimary: false,
+        ...(keepRestricted && contactRaw.portalRestricted !== true
+          ? { rawJson: { ...contactRaw, portalRestricted: true } }
+          : {}),
+      })
       .where(eq(clientContacts.id, contact.id))
       .run();
     if (email) emails.add(email);
@@ -181,7 +194,6 @@ function moveContacts(ctx: OpContext, keep: ClientRow, dup: ClientRow): number {
   ctx.db.delete(clientContacts).where(eq(clientContacts.clientSourceId, dup.sourceId)).run();
 
   // The duplicate's own address carries on as a contact.
-  const dupEmail = lc(dup.email);
   if (dupEmail && !emails.has(dupEmail)) {
     const sourceId = `contact-${crypto.randomUUID()}`;
     ctx.db
@@ -201,6 +213,7 @@ function moveContacts(ctx: OpContext, keep: ClientRow, dup: ClientRow): number {
           lname: dup.lastName ?? "",
           email: dup.email?.trim() ?? "",
           merged_from_client: dup.sourceId,
+          ...(dupRestricted ? { portalRestricted: true } : {}),
         },
       })
       .run();

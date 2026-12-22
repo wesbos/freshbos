@@ -44,6 +44,7 @@ import {
 } from "../../shared/email-templates";
 import { clientDocumentLocale } from "../document-locale";
 import { APP_NAME } from "../../shared/app-info";
+import { listTeamMembers } from "../services/auth-service";
 import { runAfterResponse } from "../app-context";
 import { formatCurrencyMinor, fromThousandths, toThousandths } from "../../shared/money";
 import {
@@ -143,18 +144,31 @@ export function clientDisplayName(client: ClientRow): string {
   );
 }
 
+/** True when `email` belongs to an active (or invited) team member of this business. */
+export function isActiveTeamEmail(db: OpContext["db"], email: string): boolean {
+  const normalized = lc(email);
+  if (!normalized) return false;
+  return listTeamMembers(db).some((m) => m.active && lc(m.email) === normalized);
+}
+
 /** Client ids (not deleted) whose own email, or one of whose contacts' emails, is `email`. */
 export function clientsForEmail(ctx: Pick<OpContext, "db">, email: string): ClientRow[] {
+  if (isActiveTeamEmail(ctx.db, email)) return [];
   const byClientEmail = ctx.db
     .select()
     .from(clients)
     .where(sql`lower(trim(${clients.email})) = ${email}`)
-    .all();
+    .all()
+    .filter((c) => !(isRecord(c.rawJson) && c.rawJson.portalRestricted === true));
   const contactClientIds = ctx.db
-    .select({ clientSourceId: clientContacts.clientSourceId })
+    .select({
+      clientSourceId: clientContacts.clientSourceId,
+      rawJson: clientContacts.rawJson,
+    })
     .from(clientContacts)
     .where(sql`lower(trim(${clientContacts.email})) = ${email}`)
     .all()
+    .filter((r) => !(isRecord(r.rawJson) && r.rawJson.portalRestricted === true))
     .map((r) => r.clientSourceId);
   const memberClientIds = ctx.db
     .select({ clientSourceId: clientPortalMembers.clientSourceId })
@@ -199,11 +213,16 @@ export function activeClientFor(
   clientSourceId: string,
   email: string,
 ): { client: ClientRow; role: PortalRole; access: PortalAccess } | null {
+  if (isActiveTeamEmail(ctx.db, email)) return null;
   const client = ctx.db.select().from(clients).where(eq(clients.sourceId, clientSourceId)).get();
   if (!client || isDeleted(client)) return null;
-  if (lc(client.email) === email) return { client, role: "holder", access: "full" };
-  const contact = ctx.db
-    .select({ id: clientContacts.id })
+  const matchesClientEmail = lc(client.email) === email;
+  const clientEmailRestricted =
+    isRecord(client.rawJson) && client.rawJson.portalRestricted === true;
+  if (matchesClientEmail && !clientEmailRestricted)
+    return { client, role: "holder", access: "full" };
+  const contacts = ctx.db
+    .select({ id: clientContacts.id, rawJson: clientContacts.rawJson })
     .from(clientContacts)
     .where(
       and(
@@ -211,8 +230,10 @@ export function activeClientFor(
         sql`lower(trim(${clientContacts.email})) = ${email}`,
       ),
     )
-    .get();
-  if (contact) return { client, role: "holder", access: "full" };
+    .all();
+  if (contacts.some((c) => !(isRecord(c.rawJson) && c.rawJson.portalRestricted === true))) {
+    return { client, role: "holder", access: "full" };
+  }
   const member = ctx.db
     .select({ sourceId: clientPortalMembers.sourceId, access: clientPortalMembers.access })
     .from(clientPortalMembers)
@@ -1048,6 +1069,42 @@ export async function emailClientSignInLink(
   const email = normalizeEmail(client.email);
   if (!email)
     throw new OpError(400, `Add an email address to this client before sending ${opts.what}.`);
+  if (isActiveTeamEmail(ctx.db, email))
+    throw new OpError(
+      400,
+      "Team member email addresses can't be sent client portal sign-in links.",
+    );
+  // An owner sending an explicit portal invite or card request authorizes the client's
+  // primary email as an account holder if it was previously restricted.
+  if (
+    ctx.session?.member.role === "owner" &&
+    isRecord(client.rawJson) &&
+    client.rawJson.portalRestricted === true
+  ) {
+    const updatedRaw = { ...client.rawJson };
+    delete updatedRaw.portalRestricted;
+    ctx.db
+      .update(clients)
+      .set({ rawJson: updatedRaw })
+      .where(eq(clients.sourceId, client.sourceId))
+      .run();
+    const primary = ctx.db
+      .select()
+      .from(clientContacts)
+      .where(
+        and(eq(clientContacts.clientSourceId, client.sourceId), eq(clientContacts.isPrimary, true)),
+      )
+      .get();
+    if (primary && isRecord(primary.rawJson) && primary.rawJson.portalRestricted === true) {
+      const updatedPrimaryRaw = { ...primary.rawJson };
+      delete updatedPrimaryRaw.portalRestricted;
+      ctx.db
+        .update(clientContacts)
+        .set({ rawJson: updatedPrimaryRaw })
+        .where(eq(clientContacts.id, primary.id))
+        .run();
+    }
+  }
   if (!isEmailConfigured(ctx.db)) throw new EmailNotConfiguredError(ctx.db);
   const base = emailLinkBase(ctx.env, ctx.request, false);
   if (!base)

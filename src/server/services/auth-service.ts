@@ -715,6 +715,31 @@ export function resolveNextTeamMemberStatus(
 }
 
 /**
+ * Whether `nextPerms` includes any module or capability that `editor` lacks and that `prevPerms`
+ * did not already hold. Owners may grant anything.
+ */
+export function permissionsExceedEditor(
+  editor: Pick<TeamMemberRecord, "role" | "permissions">,
+  nextPerms: ResolvedPermissions,
+  prevPerms?: ResolvedPermissions | null,
+): boolean {
+  if (editor.role === "owner") return false;
+  for (const k of ALL_MODULE_KEYS) {
+    if (nextPerms.modules[k] && !editor.permissions.modules[k] && !prevPerms?.modules[k])
+      return true;
+  }
+  for (const k of ALL_CAPABILITY_KEYS) {
+    if (
+      nextPerms.capabilities[k] &&
+      !editor.permissions.capabilities[k] &&
+      !prevPerms?.capabilities[k]
+    )
+      return true;
+  }
+  return false;
+}
+
+/**
  * Decides whether `editor` may apply `body` to `target`. Returns an error message, or null when allowed.
  * Rules:
  * - Only owners can change, demote, suspend or delete owners, and only owners can grant the owner role.
@@ -769,6 +794,20 @@ export function authorizeTeamMemberChange(
       return "Only members who see every client can change client access";
   }
   const { status: nextStatus } = resolveNextTeamMemberStatus(target, body);
+  if (!editorIsOwner && !isSelf) {
+    const nextCustom =
+      body.customPermissions !== undefined
+        ? sanitizeCustomPermissions(body.customPermissions)
+        : body.permissions !== undefined
+          ? sanitizeCustomPermissions(body.permissions)
+          : target.customPermissions;
+    const nextPerms = resolveMemberPermissions(nextRole, nextCustom);
+    const prevPerms =
+      target.status === "Deleted" && nextStatus !== "Deleted" ? null : target.permissions;
+    if (permissionsExceedEditor(editor, nextPerms, prevPerms)) {
+      return "You cannot grant access to modules or permissions you do not have yourself";
+    }
+  }
   if (
     isSelf &&
     nextStatus !== target.status &&
