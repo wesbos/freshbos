@@ -342,6 +342,7 @@ test("accepting needs a confirmed sign-in email; an invitation can be declined",
   await apiIn(olivia.page, quiet, "PUT", "/api/settings/emails", {
     provider: "smtp",
     smtpHost: "",
+    password: olivia.password,
   });
   const sam = await newLogin(olivia.page, browser, {
     role: "employee",
@@ -773,7 +774,10 @@ test("a portal sign-in keeps its business through cleanup, sign-out and expired 
 }) => {
   const beta = await createBusiness(page, uniq("Studio"));
   const email = `buyer-${beta}@example.com`;
-  await apiIn(page, beta, "PUT", "/api/settings/emails", { provider: "cloudflare" });
+  await apiIn(page, beta, "PUT", "/api/settings/emails", {
+    provider: "cloudflare",
+    password: OWNER.password,
+  });
   const { data: client } = await apiIn(page, beta, "POST", "/api/resources/clients", {
     organization: "Studio Client",
     email,

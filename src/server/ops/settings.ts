@@ -12,12 +12,19 @@ import { normalizeClientAccess, restrictsClients } from "../../shared/client-acc
 import { z } from "zod";
 import { lateFeeProblem, normalizeRemindersSettings } from "../../shared/late-payments";
 import { isValidFiscalYearEnd, parseFiscalYearEndMonth } from "../../shared/fiscal-year";
+import { APP_NAME } from "../../shared/app-info";
+import { runAfterResponse } from "../app-context";
+import { listTeamMembers } from "../services/auth-service";
 import {
+  createEmailTransport,
   emailSetupProblem,
   emailTransportNeedsOwnerReview,
+  isEmailConfigured,
   parseAddress,
   resolveEmailTransportConfig,
+  sendEmail,
 } from "../services/email-service";
+import type { EmailTransportConfig } from "../services/email-service";
 import {
   EMAIL_TEMPLATE_IDS,
   emailTemplateType,
@@ -267,7 +274,10 @@ function changedEmailTransportFields(db: OpContext["db"], body: Record<string, u
   return EMAIL_TRANSPORT_FIELDS.filter((field) => {
     if (!(field in body)) return false;
     const next = body[field];
-    if (EMAIL_SECRET_FIELDS.has(field)) return next === null || (next !== undefined && next !== "");
+    if (EMAIL_SECRET_FIELDS.has(field)) {
+      if (next === null) return String(current[field] ?? "").trim() !== "";
+      return typeof next === "string" ? next.trim() !== "" : next !== undefined && next !== "";
+    }
     return norm(field, next) !== norm(field, current[field]);
   });
 }
@@ -480,11 +490,13 @@ export const updateSection = defineOp({
       }
     }
     // Where the business's email goes (provider, server, sign-in, key, From address) is the Owner's
-    // to change: that mail also carries sign-in links for the business's people, so whoever
-    // controls it could read them (src/server/services/account-mail.ts). Admins still edit the
-    // templates, reply-to and signature. The page saves the whole section: unchanged values pass.
+    // to change, with their password again (and two-factor code, when on): that mail also carries
+    // sign-in links for the business's people (src/server/services/account-mail.ts). Admins still
+    // edit the templates, reply-to and signature. The page saves the whole section: unchanged values pass.
+    let previousEmailTransport: EmailTransportConfig | null = null;
+    let changedEmailFields: string[] = [];
     if (section === "emails" && !Array.isArray(body)) {
-      // Server-managed / computed fields: clients can't spoof who last changed the transport.
+      // Server-managed / computed fields and confirmation credentials: never saved with settings.
       const {
         transportChangedByRole: _ignoredRole,
         transportChangedByUserId: _ignoredUserId,
@@ -492,16 +504,35 @@ export const updateSection = defineOp({
         configured: _ignoredConfigured,
         problem: _ignoredProblem,
         activeProvider: _ignoredActiveProvider,
+        password,
+        code,
         ...clean
       } = body;
       body = clean;
       const changed = changedEmailTransportFields(ctx.db, body);
-      if (auth.member.role !== "owner" && changed.length)
-        throw new OpError(
-          403,
-          "Only an owner can change how this business sends email (provider, server, API key and From address).",
-          { fields: changed },
-        );
+      if (changed.length > 0) {
+        if (auth.member.role !== "owner")
+          throw new OpError(
+            403,
+            "Only an owner can change how this business sends email (provider, server, API key and From address).",
+            { fields: changed },
+          );
+        const reauth = FreshAuthInput.safeParse({
+          password: password ?? "",
+          code: code || undefined,
+        });
+        if (!reauth.success) throw new OpError(400, "Enter your password");
+        await requireFreshOwnerAuth(ctx, reauth.data, {
+          what: "change email settings",
+          feature: "Email settings",
+          failedEvent: "settings.emails.password_check_failed",
+          source: "settings-api",
+        });
+        changedEmailFields = changed;
+        if (isEmailConfigured(ctx.db)) {
+          previousEmailTransport = resolveEmailTransportConfig(ctx.db);
+        }
+      }
       // Record which role and user saved the sending setup whenever sending fields change, or when
       // an Owner saves Settings → Email to confirm a pre-existing / non-owner setup (#953).
       if (
@@ -582,6 +613,42 @@ export const updateSection = defineOp({
     );
     // A replaced or removed logo: its downscaled document copy goes too (#587).
     if (section === "business") await dropReplacedLogoCopy(ctx, beforeAll.business, data);
+    // Notify the owner(s) via the previous email setup whenever outgoing email transport changes.
+    if (
+      section === "emails" &&
+      previousEmailTransport &&
+      changedEmailFields.length > 0 &&
+      createEmailTransport(previousEmailTransport)
+    ) {
+      const owners = listTeamMembers(ctx.db).filter(
+        (m) => m.role === "owner" && m.status === "Active",
+      );
+      const targets = owners.length ? owners : [auth.member];
+      const recipients: string[] = [];
+      for (const owner of targets) {
+        const loginEmail = await ctx.services.identity.loginEmailOf(owner.userSourceId);
+        const addr =
+          loginEmail && !loginEmail.endsWith("@users.invalid") ? loginEmail : owner.email;
+        const parsed = addr ? parseAddress(addr) : null;
+        if (parsed && !recipients.includes(parsed)) recipients.push(parsed);
+      }
+      if (recipients.length > 0) {
+        const businessName = getBusinessProfile(ctx.db).name || APP_NAME;
+        const prevTransport = previousEmailTransport;
+        const fieldsText = changedEmailFields.join(", ");
+        runAfterResponse(ctx.services, "Email settings changed notice", () =>
+          sendEmail(ctx.db, {
+            entityType: "settings_email_changed",
+            entitySourceId: auth.userSourceId,
+            toEmail: recipients,
+            subject: `Email settings changed for ${businessName}`,
+            body: `Hi ${auth.member.firstName || "there"},\n\nThe outgoing email settings for ${businessName} were just updated (${fieldsText}).\n\nIf you didn't make this change, review Settings → Email and change your password right away.\n\n${APP_NAME}`,
+            attachPdf: false,
+            transportConfig: prevTransport,
+          }),
+        );
+      }
+    }
     // Switched on from an earlier date, or the books unlocked: the fees already known are recorded
     // now, a long history in the alarm.
     if (section === "payment-options" || section === "accounting") {

@@ -396,6 +396,7 @@ test.describe("two-factor in Your account", () => {
     );
     await session.answer(FAILED);
     await section.getByLabel("Password").fill("not-checked-here");
+    await section.getByLabel(/Code from your authenticator app/).fill("123456");
     await section.getByRole("button", { name: "Turn off" }).click();
     await expect(section.getByText("Couldn't load your two-factor status.")).toBeVisible();
     await expect(section.getByText(/^On:/)).toHaveCount(0);

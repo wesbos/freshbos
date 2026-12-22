@@ -220,6 +220,7 @@ describe("settings secrets", () => {
     await t!.request("PUT", "/api/settings/emails", {
       smtpHost: "smtp.example.com",
       smtpPass: "s3cret",
+      password: TEST_OWNER.password,
     });
     let emails = await t!.request("GET", "/api/settings/emails");
     expect(emails.json.smtpPass).toBe("");
@@ -231,7 +232,10 @@ describe("settings secrets", () => {
     emails = await t!.request("GET", "/api/settings/emails");
     expect(emails.json.smtpPassSet).toBe(true);
 
-    await t!.request("PUT", "/api/settings/emails", { smtpPass: null });
+    await t!.request("PUT", "/api/settings/emails", {
+      smtpPass: null,
+      password: TEST_OWNER.password,
+    });
     emails = await t!.request("GET", "/api/settings/emails");
     expect(emails.json.smtpPassSet).toBe(false);
 
@@ -250,6 +254,7 @@ describe("settings secrets", () => {
     await t!.request("PUT", "/api/settings/emails", {
       smtpHost: "smtp.example.com",
       smtpPass: "plain-before-key",
+      password: TEST_OWNER.password,
     });
     const rawBefore = (t!.db.select().from(businessSettings).get()!.rawJson as any).settings.emails
       .smtpPass;
@@ -262,7 +267,11 @@ describe("settings secrets", () => {
       expect(sealed).toMatch(/^enc:v1:/);
       expect(resolveSmtpConfig(t!.db).pass).toBe("plain-before-key");
 
-      await t!.request("PUT", "/api/settings/emails", { smtpUser: "mailer", apiKey: "re_new" });
+      await t!.request("PUT", "/api/settings/emails", {
+        smtpUser: "mailer",
+        apiKey: "re_new",
+        password: TEST_OWNER.password,
+      });
       const stored = (t!.db.select().from(businessSettings).get()!.rawJson as any).settings.emails;
       expect(stored.smtpPass).toMatch(/^enc:v1:/);
       expect(stored.apiKey).toMatch(/^enc:v1:/);
@@ -353,6 +362,7 @@ describe("team invites respect rank", () => {
       firstName: "Olive",
       email: "olive@example.com",
       role: "owner",
+      password: TEST_OWNER.password,
     });
     expect(coOwner.status).toBe(201);
 
@@ -378,6 +388,7 @@ describe("team invites respect rank", () => {
     const resend = await t!.request(
       "POST",
       `/api/team-members/${coOwner.json.member.userSourceId}/invite`,
+      { password: TEST_OWNER.password },
     );
     expect(resend.status).toBe(200);
     expect(resend.json.inviteUrl).toMatch(/invite=1$/);

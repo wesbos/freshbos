@@ -257,7 +257,11 @@ describe("a member limited by Client Access", () => {
   });
 
   it("a deleted former owner can be invited again in a lower role with chosen clients", async () => {
-    const former = await invite(owner, { email: "former-owner@example.com", role: "owner" });
+    const former = await invite(owner, {
+      email: "former-owner@example.com",
+      role: "owner",
+      password: TEST_OWNER.password,
+    });
     expect(former.status).toBe(201);
     expect((await accept(former.json.inviteUrl)).status).toBe(200);
     const memberPath = `/api/team-members/${former.json.data.sourceId}`;
@@ -268,6 +272,7 @@ describe("a member limited by Client Access", () => {
       email: "former-owner@example.com",
       role: "owner",
       clientAccess: chosen,
+      password: TEST_OWNER.password,
     });
     expect(asOwner.status).toBe(403);
     expect(asOwner.json.error).toBe("Owners always see every client");

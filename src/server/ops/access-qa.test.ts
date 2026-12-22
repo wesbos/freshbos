@@ -33,6 +33,7 @@ async function invite(app: NonNullable<typeof t>, role: string, email: string, a
     lastName: role,
     email,
     role,
+    ...(role === "owner" ? { password: TEST_OWNER.password } : {}),
   });
   expect(res.status).toBe(201);
   if (!accept) return { member: res.json.data, cookie: "" };

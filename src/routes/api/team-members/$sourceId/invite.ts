@@ -11,6 +11,8 @@ export const Route = createFileRoute("/api/team-members/$sourceId/invite")({
         return callDb(request, "team.invite", {
           sourceId: params.sourceId,
           ...(typeof body.message === "string" ? { message: body.message } : {}),
+          ...(typeof body.password === "string" ? { password: body.password } : {}),
+          ...(typeof body.code === "string" ? { code: body.code } : {}),
         });
       },
     }),

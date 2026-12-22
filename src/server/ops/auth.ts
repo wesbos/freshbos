@@ -35,6 +35,7 @@ import { getBusinessProfile, isValidTimezone } from "../settings-store";
 import { stopPush } from "../notifications/push";
 import { buildSessionPayload, emailLinkBase, INACTIVE_STATUSES, toSessionUser } from "./session";
 import { accessItems, markAccessReview } from "./access-review";
+import { hasRecentSignIn } from "./fresh-auth";
 import { businessLinkParam, nonPrimaryBusinessId } from "../business-context";
 import { BUSINESS_COOKIE } from "../business-id";
 import type { PersonalProfile } from "../directory/service";
@@ -697,8 +698,9 @@ async function afterPasswordChange(
   member: TeamMemberRecord,
   how: "reset" | "changed" | "admin",
 ): Promise<void> {
-  const { tokens, apps } = await accessItems(ctx, member.userSourceId);
-  if (tokens.length || apps.length) await markAccessReview(ctx, member.userSourceId);
+  const { tokens, apps, oidcLinks } = await accessItems(ctx, member.userSourceId);
+  if (tokens.length || apps.length || oidcLinks.length)
+    await markAccessReview(ctx, member.userSourceId);
   const loginEmail = await ctx.services.identity.loginEmailOf(member.userSourceId);
   const toEmail = loginEmail ?? member.email;
   if (!toEmail || toEmail.endsWith("@users.invalid")) return;
@@ -714,6 +716,7 @@ async function afterPasswordChange(
       (a) =>
         `- Connected app "${a.clientName}"${a.redirectHost ? ` (${a.redirectHost})` : ""}${where(a.businessNames.join(", "))}`,
     ),
+    ...oidcLinks.map((l) => `- Single Sign-On "${l.providerName || l.issuer}" (${l.issuer})`),
   ];
   const what =
     how === "reset"
@@ -848,16 +851,24 @@ export const changePassword = defineOp({
   input: ChangePasswordInput,
   run: async (ctx, input) => {
     const auth = ctx.session!;
+    if (auth.apiTokenId || auth.oauthGrantId)
+      throw new OpError(403, "Passwords can only be changed from a signed-in browser session");
     const { sqlite } = ctx;
     const identity = ctx.services.identity;
     if (!durableRateLimit(sqlite, `change-pw:${auth.userSourceId}`, 10, FIFTEEN_MIN).allowed)
       throw new OpError(429, "Too many attempts. Try again later.");
     const current = typeof input.currentPassword === "string" ? input.currentPassword : "";
-    if (
-      (await identity.hasCredential(auth.userSourceId)) &&
-      !(await identity.verifyPassword(auth.userSourceId, current))
-    ) {
-      throw new OpError(400, "Current password is incorrect");
+    const hasPassword = await identity.hasCredential(auth.userSourceId);
+    if (hasPassword) {
+      if (!(await identity.verifyPassword(auth.userSourceId, current))) {
+        throw new OpError(400, "Current password is incorrect");
+      }
+    } else if (!hasRecentSignIn(auth)) {
+      throw new OpError(
+        403,
+        "Sign in again with SSO (within the last 10 minutes) or use Forgot password on the sign-in page to set your first password.",
+        { reauth: "recentSignIn" },
+      );
     }
     const policy = validatePasswordPolicy(input.newPassword ?? input.password);
     if (!policy.ok) throw new OpError(400, policy.error);
@@ -1025,6 +1036,11 @@ export const updateProfile = defineOp({
     const wantsPasswordChange = typeof newPassword === "string" && newPassword.length > 0;
 
     if (wantsEmailChange || wantsPasswordChange) {
+      if (auth.apiTokenId || auth.oauthGrantId)
+        throw new OpError(
+          403,
+          "Your email and password can only be changed from a signed-in browser session",
+        );
       if (!durableRateLimit(sqlite, `change-pw:${auth.userSourceId}`, 10, FIFTEEN_MIN).allowed)
         throw new OpError(429, "Too many attempts. Try again later.");
       if (
@@ -1040,13 +1056,17 @@ export const updateProfile = defineOp({
     // The email is the sign-in for every business on the install: nobody else may have it.
     const newEmail = wantsEmailChange ? body.email!.trim().toLowerCase() : null;
     if (newEmail) {
+      if (!isValidEmail(newEmail)) throw new OpError(400, "A valid email address is required");
+      if (!canSendAccountEmail(ctx))
+        throw new OpError(
+          503,
+          "This install can't send email yet, so a new sign-in email can't be confirmed. Ask the owner to set up email.",
+          { code: "email_not_configured" },
+        );
       const holder = await ctx.services.identity.findUserByEmail(newEmail);
       if (holder && holder.userId !== auth.userSourceId)
         throw new OpError(400, "That email is already used by another account on this site.");
     }
-    // The new address takes effect only once its emailed link is opened.
-    const pendingEmail = newEmail ? await startEmailChange(ctx, me, newEmail) : null;
-
     let updated: TeamMemberRecord;
     try {
       updated = updateTeamMemberRecord(db, auth.userSourceId, updates);
@@ -1064,6 +1084,9 @@ export const updateProfile = defineOp({
       await stopPushEverywhere(ctx, auth.userSourceId);
       await afterPasswordChange(ctx, updated, "changed");
     }
+    // The new address takes effect only once its emailed link is opened (after any password change,
+    // which cancels earlier pending email-change links).
+    const pendingEmail = newEmail ? await startEmailChange(ctx, me, newEmail) : null;
     // One profile across the person's businesses (#729): kept in the directory, and the route
     // brings it to their other businesses (syncProfile).
     const saved = await ctx.services.identity.updateProfile(auth.userSourceId, {

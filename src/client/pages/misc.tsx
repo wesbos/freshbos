@@ -18,11 +18,13 @@ import {
   Wrench,
 } from "lucide-react";
 import {
+  ApiError,
   useCreateResource,
   useDeleteResource,
   useResourceList,
   useUpdateResource,
 } from "../lib/api";
+import { ConfirmAuthModal } from "../components/confirm-auth-modal";
 import type { GenericRow, Raw } from "../lib/api";
 import { useClientSearch, useClientsByIds } from "../lib/client-picker";
 import { useDebouncedValue } from "../lib/use-debounced-value";
@@ -1824,6 +1826,13 @@ export function TeamMembersPage() {
   const { state: session } = useSession();
   const canInvite = session?.permissions.capabilities.canInviteTeamMembers === true;
   const [inviteLink, setInviteLink] = useState<{ name: string; invite: InviteResult } | null>(null);
+  const [ownerConfirm, setOwnerConfirm] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    needsCode: boolean;
+    run: (auth: { password: string; code?: string }) => Promise<void>;
+  } | null>(null);
 
   const teamApiQuery = useQuery({
     queryKey: ["team-members"],
@@ -2036,18 +2045,38 @@ export function TeamMembersPage() {
       toast(refused, "error");
       return;
     }
-    try {
+    const submitMember = async (auth?: { password: string; code?: string }) => {
+      const bodyPayload = auth ? { ...payload, ...auth } : payload;
       if (modalState?.mode === "create") {
         const resp = await fetch("/api/team-members", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(bodyPayload),
         });
         const data = (await resp.json().catch(() => ({}))) as InviteResult & {
           ok?: boolean;
           error?: string;
+          reauth?: string;
+          twoFactorRequired?: boolean;
         };
         if (!resp.ok || data?.ok === false) {
+          if (resp.status === 403 && data?.reauth) {
+            if (auth) throw new ApiError(resp.status, data?.error || "Confirmation failed", data);
+            setOwnerConfirm({
+              title: "Confirm Owner invitation",
+              description:
+                "Inviting a team member as an Owner grants full access to this business. Confirm it's you to continue.",
+              confirmLabel: "Send Invite",
+              needsCode: Boolean(data.twoFactorRequired),
+              run: async (freshAuth) => {
+                await submitMember(freshAuth);
+                setOwnerConfirm(null);
+              },
+            });
+            return;
+          }
+          if (auth)
+            throw new ApiError(resp.status, data?.error || "Failed to add team member", data);
           toast(data?.error || "Failed to add team member", "error");
           return;
         }
@@ -2069,10 +2098,32 @@ export function TeamMembersPage() {
         const resp = await fetch(`/api/team-members/${encodeURIComponent(targetId)}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(bodyPayload),
         });
-        const data = await resp.json().catch(() => ({}));
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          reauth?: string;
+          twoFactorRequired?: boolean;
+          inviteCancelled?: boolean;
+        };
         if (!resp.ok || data?.ok === false) {
+          if (resp.status === 403 && data?.reauth) {
+            if (auth) throw new ApiError(resp.status, data?.error || "Confirmation failed", data);
+            setOwnerConfirm({
+              title: "Confirm Owner role change",
+              description: `Promoting ${fullName || values.email} to Owner grants full access to this business. Confirm it's you to continue.`,
+              confirmLabel: "Save Changes",
+              needsCode: Boolean(data.twoFactorRequired),
+              run: async (freshAuth) => {
+                await submitMember(freshAuth);
+                setOwnerConfirm(null);
+              },
+            });
+            return;
+          }
+          if (auth)
+            throw new ApiError(resp.status, data?.error || "Failed to update team member", data);
           toast(data?.error || "Failed to update team member", "error");
           return;
         }
@@ -2083,24 +2134,49 @@ export function TeamMembersPage() {
           "success",
         );
       }
+      await refreshTeamQueries();
+      setModalState(null);
+    };
+    try {
+      await submitMember();
     } catch (e) {
       toast(`Couldn't save team member: ${errMsg(e)}`, "error");
-      return;
     }
-    await refreshTeamQueries();
-    setModalState(null);
   };
 
-  const handleResendInvite = async (member: TeamMemberRow) => {
+  const handleResendInvite = async (
+    member: TeamMemberRow,
+    auth?: { password: string; code?: string },
+  ) => {
     try {
       const resp = await fetch(`/api/team-members/${encodeURIComponent(member.sourceId)}/invite`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(auth ?? {}),
       });
       const data = (await resp.json().catch(() => ({}))) as InviteResult & {
         ok?: boolean;
         error?: string;
+        reauth?: string;
+        twoFactorRequired?: boolean;
       };
       if (!resp.ok || data?.ok === false) {
+        if (resp.status === 403 && data?.reauth) {
+          if (auth) throw new ApiError(resp.status, data?.error || "Confirmation failed", data);
+          setOwnerConfirm({
+            title: "Confirm Owner invitation",
+            description: `Resending an Owner invitation for ${member.fullName || member.email} grants full access once accepted. Confirm it's you to continue.`,
+            confirmLabel: "Resend Invite",
+            needsCode: Boolean(data.twoFactorRequired),
+            run: async (freshAuth) => {
+              await handleResendInvite(member, freshAuth);
+              setOwnerConfirm(null);
+            },
+          });
+          return;
+        }
+        if (auth)
+          throw new ApiError(resp.status, data?.error || "Couldn't resend the invite", data);
         toast(data?.error || "Couldn't resend the invite", "error");
         return;
       }
@@ -2109,6 +2185,7 @@ export function TeamMembersPage() {
         setInviteLink({ name: member.fullName || member.email, invite: data });
       else toast(data.emailError || "Couldn't send the invite email", "error");
     } catch (e) {
+      if (auth) throw e;
       toast(`Couldn't resend the invite: ${errMsg(e)}`, "error");
     }
   };
@@ -2539,6 +2616,18 @@ export function TeamMembersPage() {
           onClose={() => setInviteLink(null)}
         />
       )}
+
+      {ownerConfirm ? (
+        <ConfirmAuthModal
+          title={ownerConfirm.title}
+          description={ownerConfirm.description}
+          confirmLabel={ownerConfirm.confirmLabel}
+          busyLabel="Saving…"
+          needsCode={ownerConfirm.needsCode}
+          onClose={() => setOwnerConfirm(null)}
+          onConfirm={ownerConfirm.run}
+        />
+      ) : null}
 
       {defaultAccessOpen && (
         <DefaultClientAccessModal

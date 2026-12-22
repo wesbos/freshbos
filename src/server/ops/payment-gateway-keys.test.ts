@@ -174,6 +174,7 @@ describe("Settings → Payments gateway keys", () => {
       provider: "resend",
       apiKey: "re_owner_key",
       smtpFrom: "billing@example.com",
+      password: TEST_OWNER.password,
     });
     expect(mail.status, JSON.stringify(mail.json)).toBe(200);
     const before = readSettings(t.db);

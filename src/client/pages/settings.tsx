@@ -10,7 +10,8 @@ import { UnsavedChangesGuard, useUnsavedChanges } from "../components/unsaved-ch
 import type { EmailProvider } from "../../shared/email-providers";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LockedSettingsNote } from "../components/locked-settings-note";
-import type { FormEvent, ReactNode } from "react";
+import { ConfirmAuthModal } from "../components/confirm-auth-modal";
+import type { ReactNode } from "react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -1362,7 +1363,8 @@ export function SettingsDetailPage() {
   const sessionState = useSession().state;
   const isOwner = sessionState?.permissions.role === "owner";
   const canEditGatewayKeys = isOwner;
-  const [gatewayConfirm, setGatewayConfirm] = useState<{
+  const [reauthConfirm, setReauthConfirm] = useState<{
+    section: "payments" | "emails";
     payload: Record<string, unknown>;
     needsCode: boolean;
   } | null>(null);
@@ -1575,10 +1577,10 @@ export function SettingsDetailPage() {
       await afterSaved();
       return true;
     } catch (e) {
-      // A gateway key changed: the owner confirms with their password (and two-factor code).
+      // Gateway keys or email sending settings changed: the owner confirms with their password (and two-factor code).
       const body = e instanceof ApiError ? (e.body as Record<string, unknown> | null) : null;
-      if (section === "payments" && body?.reauth) {
-        setGatewayConfirm({ payload, needsCode: Boolean(body.twoFactorRequired) });
+      if ((section === "payments" || section === "emails") && body?.reauth) {
+        setReauthConfirm({ section, payload, needsCode: Boolean(body.twoFactorRequired) });
         return false;
       }
       toast(`Couldn't save settings: ${errMsg(e)}`, "error");
@@ -2736,17 +2738,6 @@ export function SettingsDetailPage() {
                 where clients' payments go. You can turn payment methods on or off.
               </div>
             )}
-            {gatewayConfirm ? (
-              <GatewayKeysConfirm
-                needsCode={gatewayConfirm.needsCode}
-                onClose={() => setGatewayConfirm(null)}
-                onConfirm={async (auth) => {
-                  await save.mutateAsync({ ...gatewayConfirm.payload, ...auth });
-                  setGatewayConfirm(null);
-                  await afterSaved();
-                }}
-              />
-            ) : null}
             <div
               style={{
                 border: "1px solid var(--border)",
@@ -3389,6 +3380,28 @@ export function SettingsDetailPage() {
         </section>
       </div>
 
+      {reauthConfirm ? (
+        <ConfirmAuthModal
+          title={
+            reauthConfirm.section === "emails" ? "Confirm email settings" : "Confirm payment keys"
+          }
+          description={
+            reauthConfirm.section === "emails"
+              ? "These settings decide how this business sends email. Confirm it's you to save them."
+              : "These keys decide where your clients' payments go. Confirm it's you to save them."
+          }
+          confirmLabel="Save"
+          busyLabel="Saving…"
+          needsCode={reauthConfirm.needsCode}
+          onClose={() => setReauthConfirm(null)}
+          onConfirm={async (auth) => {
+            await save.mutateAsync({ ...reauthConfirm.payload, ...auth });
+            setReauthConfirm(null);
+            await afterSaved();
+          }}
+        />
+      ) : null}
+
       {taxModalOpen && (
         <Modal
           onClose={() => setTaxModalOpen(false)}
@@ -3490,7 +3503,7 @@ export function SettingsDetailPage() {
  * Profile & password (never goes through /api/settings)
  * ========================================================================== */
 
-export function ProfileSection() {
+export function ProfileSection({ hasPassword = true }: { hasPassword?: boolean } = {}) {
   const toast = useToast();
   const qc = useQueryClient();
   const { data: user, isLoading, isError } = useSessionUser();
@@ -3570,7 +3583,7 @@ export function ProfileSection() {
   };
 
   const changePassword = async () => {
-    if (!pw.current) {
+    if (hasPassword && !pw.current) {
       toast("Enter your current password", "error");
       return;
     }
@@ -3585,11 +3598,13 @@ export function ProfileSection() {
     setSavingPw(true);
     try {
       await sendJson("/api/auth/change-password", "POST", {
-        currentPassword: pw.current,
+        ...(hasPassword ? { currentPassword: pw.current } : {}),
         newPassword: pw.next,
       });
       setPw({ current: "", next: "", confirm: "" });
-      toast("Password changed", "success");
+      await qc.invalidateQueries({ queryKey: ["settings", "session-user"] });
+      await qc.invalidateQueries({ queryKey: ["oidc-link"] });
+      toast(hasPassword ? "Password changed" : "Password set", "success");
     } catch (e) {
       toast(`Couldn't change password: ${errMsg(e)}`, "error");
     } finally {
@@ -3661,19 +3676,25 @@ export function ProfileSection() {
             gap: 8,
           }}
         >
-          <KeyRound size={16} /> Change Password
+          <KeyRound size={16} /> {hasPassword ? "Change Password" : "Set Password"}
         </h3>
         <p style={{ fontSize: 13, color: "var(--text-muted)", margin: "0 0 16px" }}>
-          Use at least {MIN_PASSWORD_LENGTH} characters. You'll need your current password.
+          {hasPassword
+            ? `Use at least ${MIN_PASSWORD_LENGTH} characters. You'll need your current password.`
+            : `Use at least ${MIN_PASSWORD_LENGTH} characters. You must have signed in with SSO within the last 10 minutes, or use Forgot password on the sign-in page.`}
         </p>
         <div className="form-grid">
-          <TextField
-            label="Current Password"
-            value={pw.current}
-            onChange={(v) => setPw((p) => ({ ...p, current: v }))}
-            type="password"
-          />
-          <div />
+          {hasPassword ? (
+            <>
+              <TextField
+                label="Current Password"
+                value={pw.current}
+                onChange={(v) => setPw((p) => ({ ...p, current: v }))}
+                type="password"
+              />
+              <div />
+            </>
+          ) : null}
           <TextField
             label="New Password"
             value={pw.next}
@@ -3689,7 +3710,7 @@ export function ProfileSection() {
         </div>
         <div style={{ marginTop: 14 }}>
           <button type="button" className="btn" onClick={changePassword} disabled={savingPw}>
-            {savingPw ? "Changing…" : "Change Password"}
+            {savingPw ? "Saving…" : hasPassword ? "Change Password" : "Set Password"}
           </button>
         </div>
       </div>
@@ -3723,95 +3744,6 @@ export function ProfileSection() {
  * ========================================================================== */
 
 /** Write-only secret input. Shows "saved" state without ever receiving the value. null = will be cleared on save. */
-/** The owner's password (and two-factor code) to save new payment gateway keys. */
-function GatewayKeysConfirm({
-  needsCode: initialNeedsCode,
-  onClose,
-  onConfirm,
-}: {
-  needsCode: boolean;
-  onClose: () => void;
-  onConfirm: (auth: { password: string; code?: string }) => Promise<void>;
-}) {
-  const [password, setPassword] = useState("");
-  const [code, setCode] = useState("");
-  const [needsCode, setNeedsCode] = useState(initialNeedsCode);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      await onConfirm({ password, ...(needsCode && code.trim() ? { code: code.trim() } : {}) });
-    } catch (err) {
-      const body = err instanceof ApiError ? (err.body as Record<string, unknown> | null) : null;
-      if (body?.twoFactorRequired) setNeedsCode(true);
-      setError(errMsg(err));
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal
-      title="Confirm payment keys"
-      onClose={busy ? () => {} : onClose}
-      footer={
-        <>
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button
-            type="submit"
-            form="gateway-keys-confirm"
-            className="btn primary"
-            disabled={busy || !password || (needsCode && !code.trim())}
-          >
-            {busy ? "Saving…" : "Save"}
-          </button>
-        </>
-      }
-    >
-      <form
-        id="gateway-keys-confirm"
-        onSubmit={submit}
-        style={{ display: "grid", gap: 12, fontSize: 13.5, lineHeight: 1.5 }}
-      >
-        <p style={{ margin: 0 }}>
-          These keys decide where your clients' payments go. Confirm it's you to save them.
-        </p>
-        <label style={{ display: "grid", gap: 4 }}>
-          <span>Your password</span>
-          <input
-            className="input"
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            disabled={busy}
-          />
-        </label>
-        {needsCode ? (
-          <label style={{ display: "grid", gap: 4 }}>
-            <span>Code from your authenticator app, or a backup code</span>
-            <input
-              className="input"
-              autoComplete="one-time-code"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              disabled={busy}
-            />
-          </label>
-        ) : null}
-        {error ? (
-          <div className="notice warn" role="alert">
-            {error}
-          </div>
-        ) : null}
-      </form>
-    </Modal>
-  );
-}
-
 function SecretField({
   label,
   value,

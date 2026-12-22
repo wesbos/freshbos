@@ -108,9 +108,12 @@ export function TwoFactorSettings() {
   const turnOff = (e: FormEvent) => {
     e.preventDefault();
     if (!password) return setError("Enter your password.");
+    const value = code.replaceAll(/\s/g, "").trim();
+    if (!value) return setError("Enter the code from your authenticator app, or a backup code.");
     void run(async () => {
-      await apiSend("/api/auth/two-factor/disable", "POST", { password });
+      await apiSend("/api/auth/two-factor/disable", "POST", { password, code: value });
       setPassword("");
+      setCode("");
       setNewCodes(null);
       await qc.resetQueries({ queryKey: STATUS_KEY });
       toast("Two-factor authentication is off", "success");
@@ -119,13 +122,16 @@ export function TwoFactorSettings() {
 
   const regenerate = () => {
     if (!password) return setError("Enter your password.");
+    const value = code.replaceAll(/\s/g, "").trim();
+    if (!value) return setError("Enter the code from your authenticator app, or a backup code.");
     void run(async () => {
       const res = await apiSend<{ backupCodes: string[] }>(
         "/api/auth/two-factor/generate-backup-codes",
         "POST",
-        { password },
+        { password, code: value },
       );
       setPassword("");
+      setCode("");
       setNewCodes(res.backupCodes);
     });
   };
@@ -202,6 +208,20 @@ export function TwoFactorSettings() {
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
+          {enabled ? (
+            <div className="field">
+              <label htmlFor="acct-2fa-confirm-code">
+                Code from your authenticator app, or a backup code
+              </label>
+              <input
+                id="acct-2fa-confirm-code"
+                className="input"
+                autoComplete="one-time-code"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+              />
+            </div>
+          ) : null}
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
             {enabled ? (
               <button type="button" className="btn" onClick={regenerate} disabled={busy}>

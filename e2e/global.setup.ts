@@ -55,7 +55,10 @@ setup("first-run setup, sign out and sign in", async ({ page }) => {
 
   // Email goes through Cloudflare Email Service, which the local runtime simulates (it logs each
   // message instead of delivering it), so sending works without any email account.
-  await api(page, "PUT", "/api/settings/emails", { provider: "cloudflare" });
+  await api(page, "PUT", "/api/settings/emails", {
+    provider: "cloudflare",
+    password: OWNER.password,
+  });
 
   await page.context().storageState({ path: OWNER_STATE });
 });

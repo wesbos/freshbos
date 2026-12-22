@@ -248,13 +248,13 @@ describe("two-factor authentication", () => {
     expect(next.json.twoFactorRequired).toBe(true);
   });
 
-  it("is turned off with the password", async () => {
+  it("is turned off with the password and a current code", async () => {
     const app = await setupOwner();
-    await enableTwoFactor(app);
+    const { secret } = await enableTwoFactor(app);
     const off = await app.request(
       "POST",
       "/api/auth/two-factor/disable",
-      { password: TEST_OWNER.password },
+      { password: TEST_OWNER.password, code: totp(secret) },
       ip(),
     );
     expect(off.status).toBe(200);
@@ -277,7 +277,7 @@ describe("two-factor authentication", () => {
     const fresh = await app.request(
       "POST",
       "/api/auth/two-factor/generate-backup-codes",
-      { password: TEST_OWNER.password },
+      { password: TEST_OWNER.password, code: totp(secret) },
       ip(),
     );
     expect(fresh.status).toBe(200);
@@ -288,7 +288,7 @@ describe("two-factor authentication", () => {
     await app.request(
       "POST",
       "/api/auth/two-factor/disable",
-      { password: TEST_OWNER.password },
+      { password: TEST_OWNER.password, code: totp(secret) },
       ip(),
     );
     const id = ownerId(app);

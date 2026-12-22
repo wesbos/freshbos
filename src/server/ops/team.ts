@@ -49,6 +49,7 @@ import { getBusinessProfile, readSettings } from "../settings-store";
 import { businessLinkParam } from "../business-context";
 import { isUnscoped } from "../services/record-scope";
 import { requirePermission } from "./domain-shared";
+import { FreshAuthInput, requireFreshOwnerAuth } from "./fresh-auth";
 import { filterVisible, scopeOf } from "./record-scope";
 import { emailLinkBase, INACTIVE_STATUSES } from "./session";
 import {
@@ -107,6 +108,24 @@ function requireCapability(ctx: OpContext, capability: Capability, message: stri
   const auth = ctx.session!;
   if (!auth.member.permissions.capabilities[capability]) throw new OpError(403, message);
   return auth;
+}
+
+/** Confirms owner password (and 2FA code, when enabled) before assigning or inviting an owner. */
+async function confirmOwnerRoleAction(
+  ctx: OpContext,
+  body: Record<string, unknown>,
+  opts: { what: string; feature: string },
+): Promise<void> {
+  const reauth = FreshAuthInput.safeParse({
+    password: body.password ?? "",
+    code: body.code || undefined,
+  });
+  if (!reauth.success) throw new OpError(400, "Enter your password");
+  await requireFreshOwnerAuth(ctx, reauth.data, {
+    ...opts,
+    failedEvent: "team_members.owner_password_check_failed",
+    source: "team-api",
+  });
 }
 
 /** 400 for a role that isn't one (instead of quietly making the member an employee). */
@@ -407,11 +426,19 @@ export const create = defineOp({
     const role = normalizeRoleName(body.role ?? body.type);
     if (role === "owner" && auth.member.role !== "owner")
       throw new OpError(403, "Only an owner can assign the Owner role");
+    if (role === "owner") {
+      await confirmOwnerRoleAction(ctx, body, {
+        what: "assign the Owner role",
+        feature: "Owner role changes",
+      });
+    }
     if (auth.member.role !== "owner" && ROLE_DEFINITIONS[role].level > auth.member.level) {
       throw new OpError(403, "You cannot assign a role higher than your own");
     }
     const fields: Record<string, unknown> = { ...body };
     delete fields.message;
+    delete fields.password;
+    delete fields.code;
     if (!seesTeamRates(ctx)) delete fields.costRate;
     // Inviting a deleted member's email again brings that member back (Invited), so their past
     // time, expenses and name stay linked to one person instead of a new user.
@@ -517,8 +544,12 @@ export const create = defineOp({
 /** POST /api/team-members/:sourceId/invite: send a fresh invite link to a member who has no password yet. */
 export const invite = defineOp({
   access: "session",
-  input: MemberIdInput.extend({ message: z.string().max(4000).optional() }),
-  run: async (ctx, { sourceId, message }) => {
+  input: MemberIdInput.extend({
+    message: z.string().max(4000).optional(),
+    password: z.string().max(1024).optional(),
+    code: z.string().trim().max(64).optional(),
+  }),
+  run: async (ctx, { sourceId, message, password, code }) => {
     const auth = requireCapability(
       ctx,
       "canInviteTeamMembers",
@@ -530,6 +561,13 @@ export const invite = defineOp({
       throw new OpError(403, "Only an owner can invite another owner");
     if (auth.member.role !== "owner" && member.level > auth.member.level) {
       throw new OpError(403, "You cannot invite a member with a higher role than yours");
+    }
+    if (member.role === "owner") {
+      await confirmOwnerRoleAction(
+        ctx,
+        { password, code },
+        { what: "resend an Owner invitation", feature: "Owner invitations" },
+      );
     }
     if (member.hasPassword)
       throw new OpError(
@@ -640,6 +678,8 @@ export const update = defineOp({
       "canEditTeamRoles",
       "You do not have permission to edit team members",
     );
+    const { password, code, ...cleanBody } = body;
+    body = cleanBody;
     assertValidRole(body.role);
     const member = findMember(ctx, sourceId);
     // An update that sets the deleted state is a delete: same permission, guards and result as DELETE.
@@ -651,6 +691,19 @@ export const update = defineOp({
     }
     const denied = authorizeTeamMemberChange(ctx.db, auth.member, member, body);
     if (denied) throw new OpError(403, denied);
+    if (
+      body.role !== undefined &&
+      body.role !== null &&
+      body.role !== "" &&
+      normalizeRoleName(body.role) === "owner" &&
+      member.role !== "owner"
+    ) {
+      await confirmOwnerRoleAction(
+        ctx,
+        { password, code },
+        { what: "promote a member to Owner", feature: "Owner role changes" },
+      );
+    }
     assertProjectsVisible(ctx, member.assignedProjectIds, body.assignedProjectIds);
     // A login's sign-in email is the person's own: they change it in My Account (#729).
     const newEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : null;
@@ -727,6 +780,8 @@ export const updatePermissions = defineOp({
       "canEditTeamRoles",
       "You do not have permission to modify member access",
     );
+    const { password, code, ...cleanBody } = body;
+    body = cleanBody;
     assertValidRole(body.role);
     const member = findMember(ctx, sourceId);
     const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -742,6 +797,19 @@ export const updatePermissions = defineOp({
     };
     const denied = authorizeTeamMemberChange(ctx.db, auth.member, member, change);
     if (denied) throw new OpError(403, denied);
+    if (
+      body.role !== undefined &&
+      body.role !== null &&
+      body.role !== "" &&
+      normalizeRoleName(body.role) === "owner" &&
+      member.role !== "owner"
+    ) {
+      await confirmOwnerRoleAction(
+        ctx,
+        { password, code },
+        { what: "promote a member to Owner", feature: "Owner role changes" },
+      );
+    }
     const updated = asBadRequest(() =>
       updateTeamMemberRecord(ctx.db, member.userSourceId, change, { ceiling: ceilingFor(auth) }),
     );

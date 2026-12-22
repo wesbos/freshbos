@@ -1,6 +1,8 @@
 /**
- * Owner-only actions that need the owner's password again (and the two-factor code, when it's on):
- * backups (./backups.ts, ./offsite-backups.ts) and the payment gateway keys (./settings.ts).
+ * Actions that need a fresh confirmation of the signed-in user's password (and two-factor code,
+ * when enabled): backups (./backups.ts, ./offsite-backups.ts), payment gateway keys and email
+ * transport settings (./settings.ts), owner role changes (./team.ts), and OIDC configuration and
+ * account linking (./oidc.ts).
  */
 import { z } from "zod";
 import { rateLimitIp } from "../client-ip";
@@ -10,6 +12,18 @@ import { OpError } from "./types";
 import type { OpContext } from "./types";
 
 const FIFTEEN_MIN = 15 * 60 * 1000;
+/** How recent a passwordless (SSO-only) browser sign-in must be for sensitive account actions. */
+export const RECENT_SIGN_IN_MS = 10 * 60 * 1000;
+
+/** True when the browser session was created within `windowMs` (default 10 minutes). */
+export function hasRecentSignIn(
+  session: { sessionCreatedAt?: string } | null | undefined,
+  windowMs = RECENT_SIGN_IN_MS,
+): boolean {
+  if (!session?.sessionCreatedAt) return false;
+  const created = Date.parse(session.sessionCreatedAt);
+  return Number.isFinite(created) && Date.now() - created <= windowMs;
+}
 
 /**
  * The signed-in owner, with a browser session. Throws 403 otherwise.
@@ -64,6 +78,64 @@ export async function requireFreshOwnerAuth(
       { userSourceId: session.userSourceId },
     );
     throw new OpError(403, "Your password is incorrect", { reauth: "password" });
+  }
+  if (await identity.hasTwoFactor(session.userSourceId)) {
+    if (!input.code)
+      throw new OpError(403, "Enter the code from your authenticator app, or a backup code", {
+        reauth: "twoFactor",
+        twoFactorRequired: true,
+      });
+    if (!(await identity.verifyTwoFactorCode(requestInfo(ctx), input.code)))
+      throw new OpError(403, "That two-factor code isn't right", {
+        reauth: "twoFactor",
+        twoFactorRequired: true,
+      });
+  }
+  return { userSourceId: session.userSourceId };
+}
+
+/**
+ * Fresh confirmation for any signed-in member with a browser session (refusing API tokens and
+ * connected apps). Members with a password confirm their password (and two-factor code, when on);
+ * passwordless SSO-only members must have signed in recently (within RECENT_SIGN_IN_MS).
+ */
+export async function requireFreshUserAuth(
+  ctx: OpContext,
+  input: z.infer<typeof FreshAuthInput>,
+  opts: {
+    feature: string;
+    failedEvent?: string;
+    source?: string;
+    recentSignInMessage?: string;
+  },
+): Promise<{ userSourceId: string }> {
+  const session = ctx.session;
+  if (!session) throw new OpError(401, "unauthorized");
+  if (session.apiTokenId || session.oauthGrantId)
+    throw new OpError(403, `${opts.feature} need a signed-in browser session, not an API token`);
+  const identity = ctx.services.identity;
+  if (
+    !rateLimit(ctx.sqlite, `backup-auth:${session.userSourceId}`, 10, FIFTEEN_MIN) ||
+    !rateLimit(ctx.sqlite, `backup-auth-ip:${rateLimitIp(ctx.request.clientIp)}`, 20, FIFTEEN_MIN)
+  )
+    throw new OpError(429, "Too many attempts. Try again in a few minutes.");
+  const hasPassword = await identity.hasCredential(session.userSourceId);
+  if (hasPassword) {
+    if (!input.password || !(await identity.verifyPassword(session.userSourceId, input.password))) {
+      ctx.services.recordEvent(
+        opts.failedEvent ?? "auth.password_check_failed",
+        opts.source ?? "auth-api",
+        { userSourceId: session.userSourceId },
+      );
+      throw new OpError(403, "Your password is incorrect", { reauth: "password" });
+    }
+  } else if (!hasRecentSignIn(session)) {
+    throw new OpError(
+      403,
+      opts.recentSignInMessage ??
+        "Sign in again within the last 10 minutes before making this change.",
+      { reauth: "recentSignIn" },
+    );
   }
   if (await identity.hasTwoFactor(session.userSourceId)) {
     if (!input.code)

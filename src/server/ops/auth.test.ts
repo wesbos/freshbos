@@ -318,6 +318,7 @@ describe("settings and business endpoints", () => {
     const saved = await t!.request("PUT", "/api/settings/emails", {
       smtpHost: "smtp.example.com",
       smtpPass: "very-secret-value",
+      password: TEST_OWNER.password,
     });
     expect(saved.status).toBe(200);
     expect(JSON.stringify(saved.json)).not.toContain("very-secret-value");

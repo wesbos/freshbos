@@ -71,6 +71,8 @@ export type AuthInfo = {
   userSourceId: string;
   member: TeamMemberRecord;
   token: string;
+  /** When this browser session was created (ISO string; omitted for API tokens and OAuth apps). */
+  sessionCreatedAt?: string;
   /** True when authenticated with a read-only personal access token (`fbos_...`). */
   readOnly?: boolean;
   /** ID of the personal access token, when authenticated via one. */

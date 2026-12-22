@@ -14,6 +14,13 @@ type AccessReview = {
   since: string | null;
   tokens: Array<{ id: string; name: string; tokenPrefix: string; readOnly: boolean }>;
   apps: Array<{ id: string; clientName: string; redirectHost: string; readOnly: boolean }>;
+  oidcLinks?: Array<{
+    issuer: string;
+    subject: string;
+    email?: string;
+    providerName?: string | null;
+    linkedAt: string;
+  }>;
 };
 
 export function AccessReviewBanner() {
@@ -28,17 +35,23 @@ export function AccessReviewBanner() {
   });
   if (!data?.pending) return null;
 
+  const hasOidcLinks = (data.oidcLinks?.length ?? 0) > 0;
   const resolve = async (revokeAll: boolean) => {
     setBusy(true);
     try {
       await apiSend("/api/auth/access-review", "POST", { revokeAll });
       toast(
-        revokeAll ? "Revoked every API token and connected app." : "Kept your tokens and apps.",
+        revokeAll
+          ? hasOidcLinks
+            ? "Revoked every API token, connected app, and linked SSO account."
+            : "Revoked every API token and connected app."
+          : "Kept your existing access.",
         "success",
       );
       queryClient.setQueryData(["access-review"], { ...data, pending: false });
       void queryClient.invalidateQueries({ queryKey: ["auth-tokens"] });
       void queryClient.invalidateQueries({ queryKey: ["connected-apps"] });
+      void queryClient.invalidateQueries({ queryKey: ["oidc-link"] });
     } catch (err) {
       toast(`Couldn't update access: ${(err as Error).message}`, "error");
     } finally {
@@ -65,6 +78,11 @@ export function AccessReviewBanner() {
               Connected app <strong>{a.clientName}</strong>
               {a.redirectHost ? ` (${a.redirectHost})` : ""}
               {a.readOnly ? ", read-only" : ""}
+            </li>
+          ))}
+          {(data.oidcLinks ?? []).map((l) => (
+            <li key={`o-${l.issuer}-${l.subject}`}>
+              Single Sign-On <strong>{l.providerName || l.issuer}</strong> ({l.issuer})
             </li>
           ))}
         </ul>

@@ -81,6 +81,8 @@ export type Principal = {
   userId: string;
   /** The session token, personal access token or OAuth access token presented. */
   token: string;
+  /** When this browser session was created (ISO string; omitted for API tokens and OAuth apps). */
+  sessionCreatedAt?: string;
   readOnly?: boolean;
   apiTokenId?: string;
   apiTokenName?: string;
@@ -929,7 +931,7 @@ export class DirectoryService {
     if (!session) return { ...none, unknown: { kind: "session", token } };
     if (!this.isMember(businessId, session.userSourceId)) return { ...none, notMember: true };
     return {
-      principal: { userId: session.userSourceId, token },
+      principal: { userId: session.userSourceId, token, sessionCreatedAt: session.createdAt },
       refreshedCookie:
         session.refreshed && !viaBearer ? signSessionToken(token, this.secret()) : null,
       unknown: null,
@@ -1049,6 +1051,17 @@ export class DirectoryService {
     else this.addMemberUnlessInvited(businessId, userId, profile.roleLabel ?? null);
     setCredentialHash(this.sqlite, userId, hashPassword(password));
     if (opts.revokeSessions) revokeUserSessions(this.sqlite, userId, opts.keepToken ?? null);
+    // Cancel any pending email-change links and unused password-reset links when a password is set.
+    this.sqlite.prepare("DELETE FROM email_change_tokens WHERE user_id = ?").run(userId);
+    const resetRows = this.sqlite
+      .prepare("SELECT token_hash FROM auth_tokens WHERE user_source_id = ? AND purpose = 'reset'")
+      .all(userId) as Array<{ token_hash: string }>;
+    if (resetRows.length) {
+      this.sqlite
+        .prepare("DELETE FROM auth_tokens WHERE user_source_id = ? AND purpose = 'reset'")
+        .run(userId);
+      for (const row of resetRows) this.takeMeta(`link-sent-by:${row.token_hash}`);
+    }
     // The password came from an emailed invite link (consumeUserToken): its address is confirmed.
     const emailed = parseSentNote(this.takeMeta(`invite-confirms:${userId}`));
     if (emailed && this.loginEmailOf(userId) === emailed.email)
@@ -1553,6 +1566,13 @@ export class DirectoryService {
   accessEverywhere(userId: string): {
     tokens: Array<ApiTokenRecord & { businessId: string | null; businessName: string }>;
     apps: Array<ConnectedApp & { businessNames: string[] }>;
+    oidcLinks: Array<{
+      issuer: string;
+      subject: string;
+      email: string;
+      providerName: string | null;
+      linkedAt: string;
+    }>;
   } {
     const nameOf = (id: string | null) =>
       id
@@ -1577,11 +1597,33 @@ export class DirectoryService {
       ).map((r) => r.business_id);
       return { ...app, businessNames: ids.map(nameOf).filter(Boolean) };
     });
-    return { tokens, apps };
+    const oidcStatus = this.getOidcPublicStatus();
+    const oidcLinks = (
+      this.sqlite
+        .prepare(
+          "SELECT issuer, subject, email, created_at FROM oidc_links WHERE user_id = ? ORDER BY created_at DESC",
+        )
+        .all(userId) as Array<{
+        issuer: string;
+        subject: string;
+        email: string;
+        created_at: string;
+      }>
+    ).map((r) => ({
+      issuer: r.issuer,
+      subject: r.subject,
+      email: r.email,
+      providerName: oidcStatus.providerName,
+      linkedAt: r.created_at,
+    }));
+    return { tokens, apps, oidcLinks };
   }
 
-  /** Revokes every personal access token and disconnects every app of the person, in every business. */
-  revokeAccessEverywhere(userId: string): { tokens: number; apps: number } {
+  /**
+   * Revokes every personal access token and disconnects every app of the person, in every business.
+   * Also unlinks linked SSO identities when the person has a local password so they aren't locked out.
+   */
+  revokeAccessEverywhere(userId: string): { tokens: number; apps: number; oidcLinks: number } {
     const tokens = listApiTokens(this.sqlite, userId).length;
     this.sqlite
       .prepare(
@@ -1595,7 +1637,17 @@ export class DirectoryService {
         .run(userId, app.clientId);
       disconnectAppIn(this.sqlite, userId, app.clientId);
     }
-    return { tokens, apps: apps.length };
+    let oidcLinks = 0;
+    if (hasCredential(this.sqlite, userId)) {
+      const row = this.sqlite
+        .prepare("SELECT COUNT(*) AS n FROM oidc_links WHERE user_id = ?")
+        .get(userId) as { n?: number } | undefined;
+      oidcLinks = Number(row?.n ?? 0);
+      if (oidcLinks > 0) {
+        this.sqlite.prepare("DELETE FROM oidc_links WHERE user_id = ?").run(userId);
+      }
+    }
+    return { tokens, apps: apps.length, oidcLinks };
   }
 
   /** Asks the person, in whichever business they open next, to review what still has access. */
@@ -2504,6 +2556,7 @@ export class DirectoryService {
     enabled: boolean;
     providerName: string | null;
     hasPassword: boolean;
+    twoFactorRequired: boolean;
     link: { issuer: string; subject: string; linkedAt: string } | null;
   } {
     const status = this.getOidcPublicStatus();
@@ -2516,6 +2569,7 @@ export class DirectoryService {
       enabled: status.enabled,
       providerName: status.providerName,
       hasPassword: hasCredential(this.sqlite, userId),
+      twoFactorRequired: hasTwoFactor(this.sqlite, userId),
       link: linkRow
         ? { issuer: linkRow.issuer, subject: linkRow.subject, linkedAt: linkRow.created_at }
         : null,

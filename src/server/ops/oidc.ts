@@ -7,18 +7,26 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { memberships, users } from "../../db/schema";
+import { APP_NAME } from "../../shared/app-info";
+import { runAfterResponse } from "../app-context";
 import { isOidcDefaultRole } from "../auth/oidc";
 import { originOf } from "../auth/mcp-http";
 import { nonPrimaryBusinessId } from "../business-context";
 import { rateLimitIp } from "../client-ip";
+import { accountMailRoute, sendAccountEmail } from "../services/account-mail";
 import {
   createTeamMemberRecord,
   getTeamMemberByUserId,
   listTeamMembers,
   touchLastLogin,
 } from "../services/auth-service";
-import { FreshAuthInput, requireFreshOwnerAuth, requireOwnerSession } from "./fresh-auth";
-import { INACTIVE_STATUSES } from "./session";
+import {
+  FreshAuthInput,
+  requireFreshOwnerAuth,
+  requireFreshUserAuth,
+  requireOwnerSession,
+} from "./fresh-auth";
+import { emailLinkBase, INACTIVE_STATUSES } from "./session";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -193,10 +201,42 @@ export const publicStatus = defineOp({
   run: async (ctx) => ctx.services.identity.getOidcPublicStatus(),
 });
 
-/** GET /api/auth/oidc/start: creates PKCE state and returns redirect URL + binding cookie token. */
+/** GET /api/auth/oidc/start: creates PKCE state for sign-in and returns redirect URL + binding cookie token. */
 export const start = defineOp({
   access: "public",
   input: OidcStartInput,
+  run: async (ctx, input) => {
+    if (input.mode === "link") {
+      throw new OpError(
+        403,
+        "Confirm your password in My Account before linking your SSO account.",
+      );
+    }
+    const origin = oidcPublicOrigin(ctx.env, ctx.request);
+    const allowed = await ctx.services.identity.rateLimit(
+      `oidc-start:${rateLimitIp(ctx.request.clientIp)}`,
+      OIDC_STARTS_PER_IP,
+      FIFTEEN_MIN,
+    );
+    if (!allowed) throw new OpError(429, "Too many sign-in attempts. Try again in a few minutes.");
+    const started = await ctx.services.identity.startOidcAuth({
+      origin,
+      mode: "login",
+      userId: null,
+      allowLocalhost: oidcAllowLocalhost(ctx.env),
+    });
+    if (!started.ok) throw new OpError(400, started.error);
+    return started;
+  },
+});
+
+/**
+ * POST /api/auth/oidc/link: confirms the signed-in user's password (and two-factor code, when on)
+ * — or a recent sign-in for passwordless SSO accounts — before starting an OIDC link flow.
+ */
+export const startLink = defineOp({
+  access: "session",
+  input: FreshAuthInput,
   run: async (ctx, input) => {
     const origin = oidcPublicOrigin(ctx.env, ctx.request);
     const allowed = await ctx.services.identity.rateLimit(
@@ -205,21 +245,17 @@ export const start = defineOp({
       FIFTEEN_MIN,
     );
     if (!allowed) throw new OpError(429, "Too many sign-in attempts. Try again in a few minutes.");
-    let userId: string | null = null;
-    if (input.mode === "link") {
-      const who = await ctx.services.identity.whoIs({
-        url: ctx.request.url,
-        forwardedProto: ctx.request.forwardedProto,
-        authorization: ctx.request.authorization,
-        cookie: ctx.request.cookie,
-      });
-      if (!who) throw new OpError(401, "Sign in before linking your SSO account.");
-      userId = who.userId;
-    }
+    const { userSourceId } = await requireFreshUserAuth(ctx, input, {
+      feature: "Single Sign-On linking",
+      failedEvent: "auth.oidc_link_password_check_failed",
+      source: "auth-api",
+      recentSignInMessage:
+        "Sign in again within the last 10 minutes before linking your SSO account.",
+    });
     const started = await ctx.services.identity.startOidcAuth({
       origin,
-      mode: input.mode,
-      userId,
+      mode: "link",
+      userId: userSourceId,
       allowLocalhost: oidcAllowLocalhost(ctx.env),
     });
     if (!started.ok) throw new OpError(400, started.error);
@@ -329,7 +365,7 @@ export const finalize = defineOp({
   },
 });
 
-/** Records auth.oidc_linked in the signed-in user's current business audit log. */
+/** Records auth.oidc_linked in the signed-in user's current business audit log and notifies them. */
 export const recordLinked = defineOp({
   access: "public",
   input: OidcRecordLinkedInput,
@@ -347,6 +383,28 @@ export const recordLinked = defineOp({
       userSourceId: who.userId,
       issuer: input.issuer,
     });
+    const loginEmail = await ctx.services.identity.loginEmailOf(member.userSourceId);
+    const toEmail =
+      loginEmail && !loginEmail.endsWith("@users.invalid") ? loginEmail : member.email;
+    if (toEmail && !toEmail.endsWith("@users.invalid")) {
+      const route = await accountMailRoute(ctx, member.userSourceId);
+      if (route.via === "business" || route.via === "install") {
+        const base = emailLinkBase(ctx.env, ctx.request, false);
+        const status = await ctx.services.identity.getOidcPublicStatus();
+        const provider = status.providerName || input.issuer;
+        const body = `Hi ${member.firstName || "there"},\n\nA Single Sign-On identity (${provider}, ${input.issuer}) was just linked to your ${APP_NAME} account.\n\nIf you didn't make this change, unlink it in My Account${base ? ` (${base}/account)` : ""}, change your password right away, and tell the account owner.\n\n${APP_NAME}`;
+        runAfterResponse(ctx.services, "SSO linked email", () =>
+          sendAccountEmail(ctx, route, {
+            entityType: "auth_oidc_linked",
+            entitySourceId: member.userSourceId,
+            toEmail,
+            subject: `Single Sign-On linked to your ${APP_NAME} account`,
+            body,
+            attachPdf: false,
+          }),
+        );
+      }
+    }
     return { ok: true as const };
   },
 });

@@ -73,6 +73,11 @@ export type SendEmailInput = {
    * (src/server/services/account-mail.ts).
    */
   via?: "install";
+  /**
+   * Explicit transport config to deliver with instead of reading current settings (for notifying
+   * the owner via the previous setup when email settings change).
+   */
+  transportConfig?: EmailTransportConfig;
 };
 
 export type ListSentEmailsFilter = {
@@ -1118,7 +1123,8 @@ export async function sendEmail(db: DatabaseClient, input: SendEmailInput) {
   const body = resolvedBody ?? "";
 
   const transportConfig =
-    input.via === "install" ? installEmailConfig(db) : resolveEmailTransportConfig(db);
+    input.transportConfig ??
+    (input.via === "install" ? installEmailConfig(db) : resolveEmailTransportConfig(db));
   const transport = transportConfig ? createEmailTransport(transportConfig) : null;
   if (!transport || !transportConfig?.from) throw new EmailNotConfiguredError(db);
   const templateId = templateIdFor(entityType, str(input.kind));

@@ -334,7 +334,7 @@ describe("one login across businesses", { timeout: 60_000 }, () => {
     expect(await canCreate()).toBe(false);
     expect(await canCreateInGlobex()).toBe(false);
     // Promoted to Owner in Globex: may create from Globex, but not from Acme, where they're a contractor.
-    expect((await setInGlobex({ role: "owner" })).status).toBe(200);
+    expect((await setInGlobex({ role: "owner", password: TEST_OWNER.password })).status).toBe(200);
     expect(await canCreateInGlobex()).toBe(true);
     expect(await canCreate()).toBe(false);
     expect((await create()).status).toBe(403);
@@ -438,6 +438,7 @@ describe("one login across businesses", { timeout: 60_000 }, () => {
       smtpPass: "s3cret-pass",
       smtpFrom: "billing@acme.example.com",
       defaultSubject: "Acme's own subject",
+      password: TEST_OWNER.password,
     });
     expect(put.status, JSON.stringify(put.json)).toBe(200);
     const created = await acme.request("POST", "/api/businesses", {

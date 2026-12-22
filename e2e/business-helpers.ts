@@ -5,7 +5,7 @@
  */
 import AxeBuilder from "@axe-core/playwright";
 import type { APIRequestContext, Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
-import { api, expect, simulatedEmailsSince, uniq } from "./helpers";
+import { OWNER, api, expect, simulatedEmailsSince, uniq } from "./helpers";
 
 type Requester = Page | APIRequestContext;
 const requestOf = (r: Requester): APIRequestContext => ("request" in r ? r.request : r);
@@ -137,15 +137,23 @@ export async function newLogin(
     role,
     name = firstName("Morgan"),
     businessId,
+    inviterPassword = OWNER.password,
   }: {
     role: "owner" | "admin" | "manager" | "employee" | "contractor" | "accountant";
     name?: string;
     businessId?: string | "primary";
+    inviterPassword?: string;
   },
 ): Promise<Login & { invite: { inviteUrl?: string; emailSent?: boolean } }> {
   const address = email(role);
   const password = `e2e-${role}-password-1`;
-  const body = { firstName: name, lastName: "Tester", email: address, role };
+  const body = {
+    firstName: name,
+    lastName: "Tester",
+    email: address,
+    role,
+    ...(role === "owner" ? { password: inviterPassword } : {}),
+  };
   let home: { id: string; name: string };
   if (businessId === "primary") {
     const primary = (await myBusinesses(inviter)).data.find((b) => b.primary)!;

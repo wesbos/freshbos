@@ -350,6 +350,7 @@ describe("email transport saver tracking (#953)", { timeout: 60_000 }, () => {
       provider: "resend",
       apiKey: "re_acme_owner",
       smtpFrom: "books@acme.example.com",
+      password: TEST_OWNER.password,
     });
     expect(saved.status, JSON.stringify(saved.json)).toBe(200);
     expect(saved.json.data.transportChangedByRole).toBe("owner");
@@ -362,6 +363,7 @@ describe("email transport saver tracking (#953)", { timeout: 60_000 }, () => {
       firstName: "Morgan",
       email: "morgan@acme.example.com",
       role: "owner",
+      password: TEST_OWNER.password,
     });
     expect(coOwner.status, JSON.stringify(coOwner.json)).toBe(201);
     const ownerB = coOwner.json.data.userSourceId as string;
@@ -381,6 +383,7 @@ describe("email transport saver tracking (#953)", { timeout: 60_000 }, () => {
     // Changing a sending field updates transportChangedByUserId to Owner B.
     const fromEdit = await t.request("PUT", "/api/settings/emails", {
       smtpFrom: "billing@acme.example.com",
+      password: "CoOwner-Pw-123456!",
     });
     expect(fromEdit.status).toBe(200);
     expect(fromEdit.json.data.transportChangedByRole).toBe("owner");

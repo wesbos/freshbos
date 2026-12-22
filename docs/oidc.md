@@ -28,8 +28,10 @@ OIDC configuration is **install-level** (shared across all businesses on a multi
 Existing Freshbos members — including the account owner — can link their OIDC identity from **My Account → Single Sign-On** (`/account`):
 
 1. Sign in with your email and password.
-2. Open **My Account** and click **Link \<Provider Name\>**.
+2. Open **My Account**, click **Link \<Provider Name\>**, and confirm your password (and two-factor code if enabled).
 3. Complete sign-in at your identity provider.
+
+When an SSO identity is linked, Freshbos sends a confirmation email to your sign-in address and lists the link in the post-password-change access review.
 
 Once linked, Freshbos recognizes you strictly by your provider's **`(issuer, sub)`** pair — never by matching email addresses. Even if your email later changes at the identity provider, your linked Freshbos account still signs in cleanly.
 
@@ -45,7 +47,7 @@ When you turn **Automatic user provisioning** on:
 - **Non-owner roles only:** the default role can be `Employee`, `Contractor`, `Accountant`, `Manager`, or `Admin`. Freshbos strictly refuses to auto-provision the `Owner` role.
 - **No silent account takeover:** if a Freshbos account with the same email already exists (such as the owner account), Freshbos refuses to auto-provision or sign into it automatically. That person must sign in with their password and explicitly link their OIDC identity in **My Account**.
 - **Confirmed email only:** the identity provider must mark the email as confirmed (`email_verified: true` in the ID token or UserInfo). Providers that don't send `email_verified` can't auto-provision; invite those people instead and let them link in My Account.
-- Auto-provisioned accounts have no local password until they set one in My Account.
+- Auto-provisioned accounts have no local password until they set one in My Account (which requires a recent SSO sign-in within 10 minutes, or a password reset link from **Forgot password?** on `/login`).
 - Suspended, archived, or deleted team members are refused on OIDC sign-in.
 
 ## Two-factor authentication

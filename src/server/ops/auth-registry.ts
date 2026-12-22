@@ -15,6 +15,7 @@ export const authOps = {
   "auth.logout": auth.logout,
   "auth.oidc.status": oidc.publicStatus,
   "auth.oidc.start": oidc.start,
+  "auth.oidc.startLink": oidc.startLink,
   "auth.oidc.finalize": oidc.finalize,
   "auth.oidc.recordLinked": oidc.recordLinked,
   "auth.oidc.linkStatus": oidc.linkStatus,

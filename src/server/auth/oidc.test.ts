@@ -384,13 +384,18 @@ describe("OIDC Authorization Code + PKCE, JWT verification, linking & auto-provi
     onTestFinished(() => app.close());
     expect((await configureOidc(app)).status).toBe(200);
 
-    // Owner links their account via mode=link (using RS256).
-    const linkStart = await app.app.request(
-      "https://books.example.com/api/auth/oidc/start?mode=link",
-      { headers: { Cookie: app.getCookie() } },
-    );
-    expect(linkStart.status).toBe(303);
-    const authUrl = new URL(linkStart.headers.get("location")!);
+    // Owner links their account via POST /api/auth/oidc/link (using RS256).
+    const linkStart = await app.app.request("https://books.example.com/api/auth/oidc/link", {
+      method: "POST",
+      headers: {
+        Cookie: app.getCookie(),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ password: TEST_OWNER.password }),
+    });
+    expect(linkStart.status).toBe(200);
+    const linkStartJson = (await linkStart.json()) as { authorizeUrl: string };
+    const authUrl = new URL(linkStartJson.authorizeUrl);
     expect(authUrl.origin).toBe(ISSUER);
     expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
     const challenge = authUrl.searchParams.get("code_challenge")!;
@@ -718,11 +723,13 @@ describe("OIDC Authorization Code + PKCE, JWT verification, linking & auto-provi
 
     // 5. Owner (who HAS a local password) can link and then unlink cleanly.
     app.setCookie(ownerCookie);
-    const ownerLinkStart = await app.app.request(
-      "https://books.example.com/api/auth/oidc/start?mode=link",
-      { headers: { Cookie: ownerCookie } },
-    );
-    const ou = new URL(ownerLinkStart.headers.get("location")!);
+    const ownerLinkStart = await app.app.request("https://books.example.com/api/auth/oidc/link", {
+      method: "POST",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ password: TEST_OWNER.password }),
+    });
+    expect(ownerLinkStart.status).toBe(200);
+    const ou = new URL(((await ownerLinkStart.json()) as { authorizeUrl: string }).authorizeUrl);
     const os = ou.searchParams.get("state")!;
     const on = ou.searchParams.get("nonce")!;
     const oc = extractCookie(ownerLinkStart.headers, "freshbos_oidc_state");
@@ -817,13 +824,28 @@ describe("OIDC hardening", () => {
     const now = Math.floor(Date.now() / 1000);
     const ownerCookie = app.getCookie();
     async function flow(mode: "login" | "link", cookie = "") {
-      const startRes = await app.app.request(
-        `https://books.example.com/api/auth/oidc/start${mode === "link" ? "?mode=link" : ""}`,
-        { headers: cookie ? { Cookie: cookie } : {} },
-      );
-      const u = new URL(startRes.headers.get("location")!);
+      let u: URL;
+      let stateCookie: string;
+      if (mode === "link") {
+        const startRes = await app.app.request("https://books.example.com/api/auth/oidc/link", {
+          method: "POST",
+          headers: {
+            ...(cookie ? { Cookie: cookie } : {}),
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ password: TEST_OWNER.password, code: totp(secret) }),
+        });
+        expect(startRes.status).toBe(200);
+        u = new URL(((await startRes.json()) as { authorizeUrl: string }).authorizeUrl);
+        stateCookie = extractCookie(startRes.headers, "freshbos_oidc_state");
+      } else {
+        const startRes = await app.app.request("https://books.example.com/api/auth/oidc/start", {
+          headers: cookie ? { Cookie: cookie } : {},
+        });
+        u = new URL(startRes.headers.get("location")!);
+        stateCookie = extractCookie(startRes.headers, "freshbos_oidc_state");
+      }
       const nonce = u.searchParams.get("nonce")!;
-      const stateCookie = extractCookie(startRes.headers, "freshbos_oidc_state");
       idp.nextIdToken = () =>
         signJwt(ec, { iss: ISSUER, sub: "owner-2fa-sub", aud: CLIENT_ID, exp: now + 300, nonce });
       return app.app.request(
@@ -895,18 +917,22 @@ describe("OIDC hardening", () => {
     expect(crafted.headers.get("location")).toBe("/login?oidcError=1");
     expect(oidcError(crafted)).not.toMatch(/555/);
 
-    // Linking starts only from Freshbos itself, never from another site.
-    const crossSite = await app.app.request(
-      "https://books.example.com/api/auth/oidc/start?mode=link",
-      { headers: { Cookie: app.getCookie(), "Sec-Fetch-Site": "cross-site" } },
-    );
-    expect(crossSite.headers.get("location")).toBe("/account?oidcError=1");
-    expect(extractCookie(crossSite.headers, "freshbos_oidc_state")).toBe("");
-    const sameSite = await app.app.request(
+    // Linking starts only via confirmed POST /api/auth/oidc/link, never via GET ?mode=link.
+    const getLink = await app.app.request(
       "https://books.example.com/api/auth/oidc/start?mode=link",
       { headers: { Cookie: app.getCookie(), "Sec-Fetch-Site": "same-origin" } },
     );
-    expect(new URL(sameSite.headers.get("location")!).origin).toBe(ISSUER);
+    expect(getLink.headers.get("location")).toBe("/account?oidcError=1");
+    expect(extractCookie(getLink.headers, "freshbos_oidc_state")).toBe("");
+    const confirmedLink = await app.app.request("https://books.example.com/api/auth/oidc/link", {
+      method: "POST",
+      headers: { Cookie: app.getCookie(), "Content-Type": "application/json" },
+      body: JSON.stringify({ password: TEST_OWNER.password }),
+    });
+    expect(confirmedLink.status).toBe(200);
+    expect(
+      new URL(((await confirmedLink.json()) as { authorizeUrl: string }).authorizeUrl).origin,
+    ).toBe(ISSUER);
 
     // Starts are limited per address.
     let allowed = 0;
@@ -920,5 +946,215 @@ describe("OIDC hardening", () => {
     }
     expect(allowed).toBe(60);
     expect(oidcError(refused!)).toMatch(/too many/i);
+  });
+
+  it("confirms SSO linking, notifies the user, lists links in access review, and clears them on revoke all", async ({
+    onTestFinished,
+  }) => {
+    const ec = await createMockKey("ES256", "ec-1");
+    const idp: MockIdpState = { issuer: ISSUER, keys: [ec] };
+    const sent: Array<{ to: string[]; subject: string; text: string }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url) === "https://api.resend.com/emails") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        sent.push({ to: body.to, subject: body.subject, text: body.text });
+        return new Response(JSON.stringify({ id: `m${sent.length}` }), { status: 200 });
+      }
+      return origFetch(url as never, init);
+    }) as typeof fetch;
+    onTestFinished(() => {
+      globalThis.fetch = origFetch;
+    });
+
+    const app = createTestApp(
+      {
+        vars: {
+          SETTINGS_ENCRYPTION_KEY: ENCRYPTION_KEY,
+          EMAIL_PROVIDER: "resend",
+          EMAIL_API_KEY: "re_install",
+          EMAIL_FROM: "books@example.com",
+        },
+      },
+      { fetch: createMockIdpFetch(idp) },
+    );
+    onTestFinished(() => app.close());
+    expect(
+      (await app.request("POST", "/api/setup", { business: TEST_BUSINESS, owner: TEST_OWNER }))
+        .status,
+    ).toBe(200);
+    expect((await configureOidc(app, { autoProvision: true })).status).toBe(200);
+
+    // 1. POST /api/auth/oidc/link refuses API tokens, missing password, and wrong password.
+    const pat = (await app.request("POST", "/api/auth/tokens", { name: "CLI" })).json
+      .token as string;
+    const tokenAttempt = await app.request(
+      "POST",
+      "/api/auth/oidc/link",
+      { password: TEST_OWNER.password },
+      { Authorization: `Bearer ${pat}`, Cookie: "" },
+    );
+    expect(tokenAttempt.status).toBe(403);
+
+    const noPass = await app.request("POST", "/api/auth/oidc/link", {});
+    expect(noPass.status).toBe(403);
+    expect(noPass.json.reauth).toBe("password");
+
+    const wrongPass = await app.request("POST", "/api/auth/oidc/link", {
+      password: "wrong-password-1",
+    });
+    expect(wrongPass.status).toBe(403);
+
+    // 2. Enabling 2FA also requires a 2FA code to start linking.
+    const twoFa = await app.request(
+      "POST",
+      "/api/auth/two-factor/enable",
+      { password: TEST_OWNER.password },
+      { "cf-connecting-ip": "203.0.113.41" },
+    );
+    expect(twoFa.status).toBe(200);
+    const secret = new URL(twoFa.json.totpURI).searchParams.get("secret")!;
+    expect(
+      (
+        await app.request(
+          "POST",
+          "/api/auth/two-factor/verify-totp",
+          { code: totp(secret) },
+          { "cf-connecting-ip": "203.0.113.41" },
+        )
+      ).status,
+    ).toBe(200);
+
+    const missing2fa = await app.request(
+      "POST",
+      "/api/auth/oidc/link",
+      { password: TEST_OWNER.password },
+      { "cf-connecting-ip": "203.0.113.42" },
+    );
+    expect(missing2fa.status).toBe(403);
+    expect(missing2fa.json.reauth).toBe("twoFactor");
+    expect(missing2fa.json.twoFactorRequired).toBe(true);
+
+    // Confirmed link succeeds and sends a notification email upon completion.
+    const startRes = await app.app.request("https://books.example.com/api/auth/oidc/link", {
+      method: "POST",
+      headers: {
+        Cookie: app.getCookie(),
+        "Content-Type": "application/json",
+        "cf-connecting-ip": "203.0.113.43",
+      },
+      body: JSON.stringify({ password: TEST_OWNER.password, code: totp(secret) }),
+    });
+    expect(startRes.status).toBe(200);
+    const authUrl = new URL(((await startRes.json()) as { authorizeUrl: string }).authorizeUrl);
+    const stateCookie = extractCookie(startRes.headers, "freshbos_oidc_state");
+    const now = Math.floor(Date.now() / 1000);
+    idp.nextIdToken = () =>
+      signJwt(ec, {
+        iss: ISSUER,
+        sub: "owner-reviewed-sub",
+        aud: CLIENT_ID,
+        exp: now + 300,
+        nonce: authUrl.searchParams.get("nonce")!,
+        email: TEST_OWNER.email,
+      });
+    const cbRes = await app.app.request(
+      `https://books.example.com/api/auth/oidc/callback?code=c-link&state=${encodeURIComponent(authUrl.searchParams.get("state")!)}`,
+      { headers: { Cookie: `${app.getCookie()}; ${stateCookie}` } },
+    );
+    expect(cbRes.status).toBe(303);
+    expect(cbRes.headers.get("location")).toBe("/account?oidc=linked");
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(
+      sent.some((m) => m.to.includes(TEST_OWNER.email) && /single sign-on|linked/i.test(m.subject)),
+    ).toBe(true);
+
+    // 3. Changing password triggers access review listing the linked SSO identity.
+    sent.length = 0;
+    const changed = await app.request(
+      "POST",
+      "/api/auth/change-password",
+      { currentPassword: TEST_OWNER.password, newPassword: "updated-owner-pass-2" },
+      { "cf-connecting-ip": "203.0.113.44" },
+    );
+    expect(changed.status, JSON.stringify(changed.json)).toBe(200);
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 10));
+
+    const review = await app.request("GET", "/api/auth/access-review");
+    expect(review.status).toBe(200);
+    expect(review.json.pending).toBe(true);
+    expect(review.json.oidcLinks).toHaveLength(1);
+    expect(review.json.oidcLinks[0]).toMatchObject({
+      issuer: ISSUER,
+      subject: "owner-reviewed-sub",
+    });
+    const pwMail = sent.find((m) => m.to.includes(TEST_OWNER.email) && /password/i.test(m.subject));
+    expect(pwMail?.text).toMatch(/single sign-on/i);
+
+    // 4. Revoke all unlinks SSO when the user has a password.
+    const revoked = await app.request("POST", "/api/auth/access-review", { revokeAll: true });
+    expect(revoked.status).toBe(200);
+    expect(revoked.json.revokedOidcLinks).toBe(1);
+    const linkAfter = await app.request("GET", "/api/auth/oidc/link");
+    expect(linkAfter.json.link).toBeNull();
+
+    // 5. Passwordless SSO user: kept linked on revokeAccessEverywhere, and can only set a first
+    //    password within the recent sign-in window.
+    const ssoStart = await app.app.request("https://books.example.com/api/auth/oidc/start");
+    const su = new URL(ssoStart.headers.get("location")!);
+    idp.nextIdToken = () =>
+      signJwt(ec, {
+        iss: ISSUER,
+        sub: "sso-only-sub-7",
+        aud: CLIENT_ID,
+        exp: now + 300,
+        nonce: su.searchParams.get("nonce")!,
+        email: "riley@example.com",
+        email_verified: true,
+        given_name: "Riley",
+        family_name: "Worker",
+      });
+    const ssoCb = await app.app.request(
+      `https://books.example.com/api/auth/oidc/callback?code=c-sso&state=${encodeURIComponent(su.searchParams.get("state")!)}`,
+      { headers: { Cookie: extractCookie(ssoStart.headers, "freshbos_oidc_state") } },
+    );
+    expect(ssoCb.status).toBe(303);
+    expect(ssoCb.headers.get("location")).toBe("/");
+    const rileyCookie = extractCookie(ssoCb.headers, "freshbos_session");
+    app.setCookie(rileyCookie);
+
+    const rileyRow = app.directory.sqlite
+      .prepare("SELECT id FROM auth_user WHERE email = ?")
+      .get("riley@example.com") as { id: string };
+
+    // Revoking access for a passwordless user keeps their SSO link so they are not locked out.
+    const keptRevoke = app.directory.service.revokeAccessEverywhere(rileyRow.id);
+    expect(keptRevoke.oidcLinks).toBe(0);
+    expect((await app.request("GET", "/api/auth/oidc/link")).json.link).not.toBeNull();
+
+    // Backdate Riley's session past 10 minutes: setting a first password is refused.
+    app.directory.sqlite
+      .prepare("UPDATE auth_session SET created_at = ? WHERE user_id = ?")
+      .run(Date.now() - 12 * 60 * 1000, rileyRow.id);
+    const tooOld = await app.request(
+      "POST",
+      "/api/auth/change-password",
+      { newPassword: "riley-first-password-1" },
+      { "cf-connecting-ip": "203.0.113.45" },
+    );
+    expect(tooOld.status).toBe(403);
+    expect(tooOld.json.reauth).toBe("recentSignIn");
+
+    // Recent session (within 10 minutes) can set the first password.
+    app.directory.sqlite
+      .prepare("UPDATE auth_session SET created_at = ? WHERE user_id = ?")
+      .run(Date.now() - 30 * 1000, rileyRow.id);
+    const freshSet = await app.request(
+      "POST",
+      "/api/auth/change-password",
+      { newPassword: "riley-first-password-1" },
+      { "cf-connecting-ip": "203.0.113.46" },
+    );
+    expect(freshSet.status, JSON.stringify(freshSet.json)).toBe(200);
   });
 });

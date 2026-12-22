@@ -290,6 +290,7 @@ describe("POST /api/emails/send document number resolution", () => {
         await as("owner").request("PUT", "/api/settings/emails", {
           provider: "cloudflare",
           smtpFrom: "billing@example.com",
+          password: TEST_OWNER.password,
         })
       ).status,
     ).toBe(200);

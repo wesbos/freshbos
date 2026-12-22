@@ -23,7 +23,7 @@ const reviewKey = (userSourceId: string) => `access-review:${userSourceId}`;
 
 /** What still has access to the account, besides browser sessions, in every business. */
 export async function accessItems(ctx: OpContext, userSourceId: string) {
-  const { tokens, apps } = await ctx.services.identity.accessEverywhere(userSourceId);
+  const { tokens, apps, oidcLinks } = await ctx.services.identity.accessEverywhere(userSourceId);
   return {
     tokens: tokens.map((t) => ({
       id: t.id,
@@ -45,10 +45,17 @@ export async function accessItems(ctx: OpContext, userSourceId: string) {
       /** The businesses the app is connected to. */
       businessNames: a.businessNames,
     })),
+    oidcLinks: oidcLinks.map((l) => ({
+      issuer: l.issuer,
+      subject: l.subject,
+      email: l.email,
+      providerName: l.providerName,
+      linkedAt: l.linkedAt,
+    })),
   };
 }
 
-/** Asks the person to review their tokens and apps next time they're signed in, anywhere. */
+/** Asks the person to review their tokens, apps and linked SSO identities next time they're signed in, anywhere. */
 export async function markAccessReview(ctx: OpContext, userSourceId: string): Promise<void> {
   await ctx.services.identity.markAccessReview(userSourceId);
 }
@@ -76,12 +83,12 @@ export const get = defineOp({
   run: async (ctx) => {
     const auth = requireBrowserSession(ctx);
     const since = await reviewSince(ctx, auth.userSourceId);
-    if (!since) return { pending: false, since: null, tokens: [], apps: [] };
+    if (!since) return { pending: false, since: null, tokens: [], apps: [], oidcLinks: [] };
     const items = await accessItems(ctx, auth.userSourceId);
-    if (items.tokens.length === 0 && items.apps.length === 0) {
-      // Nothing left to review (revoked on Settings → AI Assistants in the meantime).
+    if (items.tokens.length === 0 && items.apps.length === 0 && items.oidcLinks.length === 0) {
+      // Nothing left to review (revoked on Settings → AI Assistants or My Account in the meantime).
       await clearAccessReview(ctx, auth.userSourceId);
-      return { pending: false, since: null, tokens: [], apps: [] };
+      return { pending: false, since: null, tokens: [], apps: [], oidcLinks: [] };
     }
     return { pending: true, since, ...items };
   },
@@ -98,18 +105,24 @@ export const resolve = defineOp({
     const userSourceId = auth.userSourceId;
     let tokens = 0;
     let apps = 0;
+    let oidcLinks = 0;
     if (revokeAll) {
-      // Every business's: an intruder's token may be in any of them.
       const revoked = await ctx.services.identity.revokeAccessEverywhere(userSourceId);
       tokens = revoked.tokens;
       apps = revoked.apps;
+      oidcLinks = revoked.oidcLinks;
     }
     await clearAccessReview(ctx, userSourceId);
     ctx.services.recordEvent(
       revokeAll ? "auth.access_review.revoke_all" : "auth.access_review.keep",
       "auth-api",
-      { userSourceId, tokens, apps },
+      { userSourceId, tokens, apps, oidcLinks },
     );
-    return { ok: true as const, revokedTokens: tokens, revokedApps: apps };
+    return {
+      ok: true as const,
+      revokedTokens: tokens,
+      revokedApps: apps,
+      revokedOidcLinks: oidcLinks,
+    };
   },
 });

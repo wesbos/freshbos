@@ -6,6 +6,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { ConfirmAuthModal } from "../components/confirm-auth-modal";
 import { ProfileSection } from "./settings";
 import { apiGet, apiSend, errorMessage } from "../lib/api";
 import { takeOidcError } from "../lib/oidc-error";
@@ -18,6 +19,8 @@ export function AccountPage() {
   const [error, setError] = useState<string | null>(null);
   const [verified, setVerified] = useState<string | null>(null);
   const [unlinking, setUnlinking] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [linkConfirmOpen, setLinkConfirmOpen] = useState(false);
   const oidcLink = useQuery({
     queryKey: ["oidc-link"],
     queryFn: () =>
@@ -25,6 +28,7 @@ export function AccountPage() {
         enabled: boolean;
         providerName: string | null;
         hasPassword: boolean;
+        twoFactorRequired?: boolean;
         link: { issuer: string; subject: string; linkedAt: string } | null;
       }>("/api/auth/oidc/link"),
   });
@@ -74,7 +78,7 @@ export function AccountPage() {
           {verified}
         </div>
       ) : null}
-      <ProfileSection />
+      <ProfileSection hasPassword={oidcLink.data?.hasPassword ?? true} />
       {oidcLink.data && (oidcLink.data.enabled || oidcLink.data.link) ? (
         <section className="card" style={{ padding: 20, display: "grid", gap: 10 }}>
           <h2 style={{ margin: 0, fontSize: 16 }}>Single Sign-On</h2>
@@ -123,13 +127,52 @@ export function AccountPage() {
                 Link your {oidcLink.data.providerName || "SSO"} identity to sign in without a
                 password.
               </p>
-              <a
-                href="/api/auth/oidc/start?mode=link"
+              <button
+                type="button"
                 className="btn btn-secondary"
                 style={{ justifySelf: "start" }}
+                disabled={linking}
+                onClick={async () => {
+                  setError(null);
+                  if (oidcLink.data.hasPassword || oidcLink.data.twoFactorRequired) {
+                    setLinkConfirmOpen(true);
+                    return;
+                  }
+                  setLinking(true);
+                  try {
+                    const res = await apiSend<{ authorizeUrl: string }>(
+                      "/api/auth/oidc/link",
+                      "POST",
+                      {},
+                    );
+                    window.location.assign(res.authorizeUrl);
+                  } catch (err) {
+                    setError(errorMessage(err));
+                    setLinking(false);
+                  }
+                }}
               >
-                Link {oidcLink.data.providerName || "SSO"}
-              </a>
+                {linking ? "Redirecting…" : `Link ${oidcLink.data.providerName || "SSO"}`}
+              </button>
+              {linkConfirmOpen ? (
+                <ConfirmAuthModal
+                  title={`Link ${oidcLink.data.providerName || "SSO"}`}
+                  description={`Confirm it's you before linking ${oidcLink.data.providerName || "SSO"} to your account.`}
+                  confirmLabel="Continue"
+                  busyLabel="Redirecting…"
+                  needsPassword={oidcLink.data.hasPassword}
+                  needsCode={Boolean(oidcLink.data.twoFactorRequired)}
+                  onClose={() => setLinkConfirmOpen(false)}
+                  onConfirm={async (auth) => {
+                    const res = await apiSend<{ authorizeUrl: string }>(
+                      "/api/auth/oidc/link",
+                      "POST",
+                      auth,
+                    );
+                    window.location.assign(res.authorizeUrl);
+                  }}
+                />
+              ) : null}
             </>
           )}
         </section>

@@ -227,6 +227,9 @@ export async function executeOp(
                 userSourceId: active.userSourceId,
                 member: active,
                 token: principal.token,
+                ...(principal.sessionCreatedAt
+                  ? { sessionCreatedAt: principal.sessionCreatedAt }
+                  : {}),
                 ...(principal.apiTokenId
                   ? { readOnly: principal.readOnly, apiTokenId: principal.apiTokenId }
                   : {}),

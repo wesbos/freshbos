@@ -12,6 +12,7 @@ import {
   getMeta,
   resetDurableRateLimit,
   setMeta,
+  verifyPassword,
 } from "../services/auth-store";
 import { originOf } from "../auth/mcp-http";
 import { createFreshbosAuth } from "./better-auth";
@@ -189,6 +190,12 @@ const AUDITED_AUTH_PATHS = new Set([
   "/api/auth/oauth2/consent",
 ]);
 
+/** Two-factor management endpoints that require a current TOTP or backup code when 2FA is on. */
+const TWO_FACTOR_CONFIRM_PATHS = new Set([
+  "/api/auth/two-factor/disable",
+  "/api/auth/two-factor/generate-backup-codes",
+]);
+
 /** The second step of a two-factor sign-in: a code from the authenticator app, or a backup code. */
 const SIGN_IN_CODE_PATHS = new Set([
   "/api/auth/two-factor/verify-totp",
@@ -331,7 +338,107 @@ async function runAudited(
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   const userId = session?.user?.id;
   const wasOn = userId ? twoFactorOn(services, userId) : false;
-  const response = await auth.handler(request);
+  let forwardRequest = request;
+  if (userId && wasOn && TWO_FACTOR_CONFIRM_PATHS.has(path)) {
+    const jsonError = (status: number, payload: Record<string, unknown>) =>
+      new Response(JSON.stringify(payload), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    if (
+      !durableRateLimitReached(
+        services.sqlite,
+        twoFactorFailureKey(userId),
+        TWO_FACTOR_MAX_FAILURES,
+      ).allowed
+    ) {
+      services.recordEvent("auth.two_factor.locked", "auth-api", { userSourceId: userId });
+      return jsonError(429, {
+        code: "TOO_MANY_ATTEMPTS",
+        error: "Too many wrong codes. Wait 15 minutes, then try again.",
+        message: "Too many wrong codes. Wait 15 minutes, then try again.",
+      });
+    }
+    const rawCode = typeof body.code === "string" ? body.code.replaceAll(/\s/g, "").trim() : "";
+    if (!rawCode) {
+      return jsonError(403, {
+        error: "Enter the code from your authenticator app, or a backup code",
+        message: "Enter the code from your authenticator app, or a backup code",
+        reauth: "twoFactor",
+        twoFactorRequired: true,
+      });
+    }
+    const password = typeof body.password === "string" ? body.password : "";
+    if (!password || !verifyPassword(services.sqlite, userId, password)) {
+      return jsonError(400, {
+        code: "INVALID_PASSWORD",
+        error: "Invalid password",
+        message: "Invalid password",
+      });
+    }
+    const forwarded = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const origin = originOf(request.url, forwarded);
+    const isTotp = /^\d{6}$/.test(rawCode);
+    const verifyHeaders = new Headers({ "content-type": "application/json" });
+    for (const h of [
+      "origin",
+      "referer",
+      "user-agent",
+      "cf-connecting-ip",
+      "cookie",
+      "authorization",
+    ] as const) {
+      const value = request.headers.get(h);
+      if (value) verifyHeaders.set(h, value);
+    }
+    const verifyRes = await auth.handler(
+      new Request(
+        `${origin}/api/auth/two-factor/${isTotp ? "verify-totp" : "verify-backup-code"}`,
+        {
+          method: "POST",
+          headers: verifyHeaders,
+          body: JSON.stringify(
+            isTotp ? { code: rawCode } : { code: rawCode, disableSession: true },
+          ),
+        },
+      ),
+    );
+    if (!verifyRes.ok) {
+      if (verifyRes.status === 403) {
+        const text = await verifyRes
+          .clone()
+          .text()
+          .catch(() => "");
+        if (text.includes("MISSING_OR_NULL_ORIGIN")) return verifyRes;
+      }
+      durableRateLimit(
+        services.sqlite,
+        twoFactorFailureKey(userId),
+        TWO_FACTOR_MAX_FAILURES,
+        TWO_FACTOR_FAILURE_WINDOW_MS,
+      );
+      services.recordEvent("auth.two_factor.failed", "auth-api", {
+        userSourceId: userId,
+        method: isTotp ? "totp" : "backup_code",
+      });
+      return jsonError(403, {
+        error: "That two-factor code isn't right",
+        message: "That two-factor code isn't right",
+        reauth: "twoFactor",
+        twoFactorRequired: true,
+      });
+    }
+    resetDurableRateLimit(services.sqlite, twoFactorFailureKey(userId));
+    const { code: _code, ...restBody } = body;
+    const forwardHeaders = new Headers(request.headers);
+    forwardHeaders.delete("content-length");
+    forwardRequest = new Request(request.url, {
+      method: request.method,
+      headers: forwardHeaders,
+      body: JSON.stringify(restBody),
+    });
+  }
+  const response = await auth.handler(forwardRequest);
   if (!userId || !response.ok) return response;
   const record = (type: string, extra: Record<string, unknown> = {}) =>
     services.recordEvent(type, "auth-api", { userSourceId: userId, ...extra });
