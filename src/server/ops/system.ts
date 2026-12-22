@@ -74,20 +74,22 @@ const REPOSITORY_NAME = /^[\w.-]+\/[\w.-]+$/;
 /**
  * Links straight to this copy's Update Freshbos pull request and workflow, when the repository is
  * known: the FRESHBOS_REPOSITORY variable ("owner/name"), else the repository the build came from.
- * No GitHub token: the pull request link is the list of open pull requests from the update branch
- * (the one the Action opens), and the workflow page has the "Run workflow" button.
+ * No GitHub token: the pull request link filters open pull requests on the update branch to the
+ * repository's workflow bot, `compare` opens a same-repository pull request when Actions cannot,
+ * and the workflow page has the "Run workflow" button.
  */
 export function updateLinks(
   vars: Record<string, unknown> | undefined,
-): { pullRequest: string; runWorkflow: string } | null {
+): { pullRequest: string; runWorkflow: string; compare: string } | null {
   const configured = String(vars?.FRESHBOS_REPOSITORY ?? "").trim();
   const repo = REPOSITORY_NAME.test(configured) ? configured : APP_REPOSITORY;
   const upstream = new URL(REPO_URL).pathname.replaceAll(/^\/|\/$/g, "");
   if (!REPOSITORY_NAME.test(repo) || repo.toLowerCase() === upstream.toLowerCase()) return null;
   const base = `https://github.com/${repo}`;
   return {
-    pullRequest: `${base}/pulls?q=${encodeURIComponent("is:pr is:open head:freshbos-update")}`,
+    pullRequest: `${base}/pulls?q=${encodeURIComponent("is:pr is:open head:freshbos-update author:app/github-actions")}`,
     runWorkflow: `${base}/actions/workflows/update-freshbos.yml`,
+    compare: `${base}/compare/freshbos-update`,
   };
 }
 

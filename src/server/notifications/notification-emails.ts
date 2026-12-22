@@ -1580,7 +1580,12 @@ function updateLines(p: Record<string, unknown>): string[] {
       : []),
     ...(text(links.pullRequest)
       ? [
-          `2. Install it: ${text(links.pullRequest)} (open the ${APP_NAME} update and click Merge pull request)`,
+          `2. Install it: ${text(links.pullRequest)} (open the ${APP_NAME} update, verify it comes from your repository's freshbos-update branch, and click Merge pull request)`,
+        ]
+      : []),
+    ...(text(links.compare)
+      ? [
+          `   If GitHub Actions isn't allowed to open pull requests, open one from your repository's branch: ${text(links.compare)}`,
         ]
       : []),
     `How to update: ${REPO_URL}/blob/main/docs/updating.md`,

@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const SCRIPT = path.resolve(__dirname, "../../scripts/update-freshbos.sh");
+const WORKFLOW = path.resolve(__dirname, "../../.github/workflows/update-freshbos.yml");
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -192,5 +193,155 @@ describe("scripts/update-freshbos.sh", () => {
     expect(res.status).toBe(2);
     expect(git(fork, "diff", "--name-only", "--diff-filter=U")).toBe("README.md");
     expect(res.stderr).toContain("conflicts with your changes in:\nREADME.md");
+  });
+});
+
+function runJq(filter: string, input: unknown, vars: Record<string, string> = {}): string {
+  const args = ["-r"];
+  for (const [k, v] of Object.entries(vars)) args.push("--arg", k, v);
+  args.push(filter);
+  const res = spawnSync("jq", args, {
+    input: JSON.stringify(input),
+    encoding: "utf-8",
+  });
+  if (res.status !== 0) throw new Error(`jq failed: ${res.stderr}`);
+  return res.stdout.trim();
+}
+
+const hasJq = spawnSync("jq", ["--version"], { encoding: "utf-8" }).status === 0;
+
+describe(".github/workflows/update-freshbos.yml", () => {
+  const workflow = readFileSync(WORKFLOW, "utf-8");
+
+  it("scopes the existing update PR lookup to same-repository workflow-authored PRs", () => {
+    expect(workflow).toContain("REPO_OWNER: ${{ github.repository_owner }}");
+    expect(workflow).toContain("REPO_NAME: ${{ github.event.repository.name }}");
+
+    const prMatch = workflow.match(
+      /existing=\$\(gh pr list --head "\$BRANCH" --state open --limit 100 --json ([^\s]+) \| jq -r --arg owner "\$REPO_OWNER" --arg repo "\$REPO_NAME" '([^']+)'\)/,
+    );
+    expect(prMatch).not.toBeNull();
+    const [, fields, filter] = prMatch!;
+    expect(fields.split(",")).toEqual([
+      "number",
+      "isCrossRepository",
+      "headRepository",
+      "headRepositoryOwner",
+      "author",
+    ]);
+    expect(filter).toContain("isCrossRepository");
+    expect(filter).toContain("headRepositoryOwner");
+    expect(filter).toContain("headRepository");
+    expect(filter).toContain("app/github-actions");
+    expect(filter).toContain("github-actions[bot]");
+
+    if (!hasJq) return;
+
+    const repoVars = { owner: "Jane", repo: "Freshbos" };
+    // Fork PRs, non-bot PRs, and entries with missing head metadata are ignored.
+    expect(
+      runJq(
+        filter,
+        [
+          {
+            number: 10,
+            isCrossRepository: true,
+            headRepository: { name: "freshbos" },
+            headRepositoryOwner: { login: "other-user" },
+            author: { login: "app/github-actions" },
+          },
+          {
+            number: 11,
+            isCrossRepository: false,
+            headRepository: { name: "freshbos" },
+            headRepositoryOwner: { login: "other-user" },
+            author: { login: "app/github-actions" },
+          },
+          {
+            number: 12,
+            isCrossRepository: false,
+            headRepository: { name: "freshbos" },
+            headRepositoryOwner: { login: "jane" },
+            author: { login: "jane" },
+          },
+          {
+            number: 13,
+            isCrossRepository: false,
+            headRepository: null,
+            headRepositoryOwner: null,
+            author: { login: "app/github-actions" },
+          },
+        ],
+        repoVars,
+      ),
+    ).toBe("");
+
+    // When a newer fork PR appears ahead of the workflow-authored same-repo PR, picks the workflow PR.
+    expect(
+      runJq(
+        filter,
+        [
+          {
+            number: 20,
+            isCrossRepository: true,
+            headRepository: { name: "freshbos" },
+            headRepositoryOwner: { login: "fork-owner" },
+            author: { login: "fork-owner" },
+          },
+          {
+            number: 19,
+            isCrossRepository: false,
+            headRepository: { name: "freshbos" },
+            headRepositoryOwner: { login: "jane" },
+            author: { login: "app/github-actions" },
+          },
+        ],
+        repoVars,
+      ),
+    ).toBe("19");
+
+    // Matches all GitHub Actions bot login formats case-insensitively on owner/repo.
+    for (const login of ["app/github-actions", "github-actions", "github-actions[bot]"]) {
+      expect(
+        runJq(
+          filter,
+          [
+            {
+              number: 42,
+              isCrossRepository: false,
+              headRepository: { name: "FRESHBOS" },
+              headRepositoryOwner: { login: "JANE" },
+              author: { login },
+            },
+          ],
+          repoVars,
+        ),
+      ).toBe("42");
+    }
+  });
+
+  it("scopes issue lookups to workflow-authored issues", () => {
+    const issueMatches = [
+      ...workflow.matchAll(
+        /issue=\$\(gh issue list --state open --limit 100 --search "(?:\\.|[^"])+" --json ([^\s]+) \| jq -r '([^']+)'\)/g,
+      ),
+    ];
+    expect(issueMatches).toHaveLength(3);
+
+    for (const [, fields, filter] of issueMatches) {
+      expect(fields.split(",")).toEqual(["number", "author"]);
+      expect(filter).toContain("app/github-actions");
+      expect(filter).toContain("github-actions[bot]");
+
+      if (!hasJq) continue;
+
+      expect(
+        runJq(filter, [
+          { number: 30, author: { login: "other-user" } },
+          { number: 29, author: { login: "github-actions[bot]" } },
+        ]),
+      ).toBe("29");
+      expect(runJq(filter, [{ number: 30, author: { login: "other-user" } }])).toBe("");
+    }
   });
 });

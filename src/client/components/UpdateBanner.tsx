@@ -20,7 +20,7 @@ type UpdateInfo = {
   security?: boolean;
   howToUpdateUrl?: string;
   /** This copy's Update Freshbos pull request and workflow, when the repository is known. */
-  updateLinks?: { pullRequest: string; runWorkflow: string } | null;
+  updateLinks?: { pullRequest: string; runWorkflow: string; compare?: string } | null;
 };
 
 const DISMISS_KEY = "freshbos:update-dismissed";
@@ -151,9 +151,20 @@ export function UpdateBanner({ role }: { role: string | undefined }) {
                 Install it <ExternalLink size={14} aria-hidden="true" />
               </a>
               <p>
-                Open the {APP_NAME} update and click the green <strong>Merge pull request</strong>{" "}
-                button. Cloudflare installs it in a minute or two, and your data updates itself.
+                Open the {APP_NAME} update, verify it comes from your repository&apos;s{" "}
+                <code>freshbos-update</code> branch, and click the green{" "}
+                <strong>Merge pull request</strong> button. Cloudflare installs it in a minute or
+                two, and your data updates itself.
               </p>
+              {links.compare ? (
+                <p className="muted">
+                  If GitHub Actions isn&apos;t allowed to open pull requests, open one from{" "}
+                  <a href={links.compare} target="_blank" rel="noopener noreferrer">
+                    your repository&apos;s update branch
+                  </a>{" "}
+                  instead.
+                </p>
+              ) : null}
             </li>
           </ol>
           <p className="muted update-panel-note">

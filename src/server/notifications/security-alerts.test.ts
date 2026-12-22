@@ -111,7 +111,8 @@ describe("security advisory emails", () => {
     expect(body).toContain(
       [
         "1. Get the update ready: https://github.com/jane/freshbos/actions/workflows/update-freshbos.yml (click Run workflow, then Run workflow again; it takes about a minute)",
-        `2. Install it: https://github.com/jane/freshbos/pulls?q=is%3Apr%20is%3Aopen%20head%3Afreshbos-update (open the ${APP_NAME} update and click Merge pull request)`,
+        `2. Install it: https://github.com/jane/freshbos/pulls?q=is%3Apr%20is%3Aopen%20head%3Afreshbos-update%20author%3Aapp%2Fgithub-actions (open the ${APP_NAME} update, verify it comes from your repository's freshbos-update branch, and click Merge pull request)`,
+        "   If GitHub Actions isn't allowed to open pull requests, open one from your repository's branch: https://github.com/jane/freshbos/compare/freshbos-update",
         `How to update: ${REPO_URL}/blob/main/docs/updating.md`,
       ].join("\n"),
     );
@@ -282,7 +283,8 @@ describe("announced security release emails", () => {
     expect(sent[0].body).toContain(
       [
         "1. Get the update ready: https://github.com/jane/freshbos/actions/workflows/update-freshbos.yml (click Run workflow, then Run workflow again; it takes about a minute)",
-        `2. Install it: https://github.com/jane/freshbos/pulls?q=is%3Apr%20is%3Aopen%20head%3Afreshbos-update (open the ${APP_NAME} update and click Merge pull request)`,
+        `2. Install it: https://github.com/jane/freshbos/pulls?q=is%3Apr%20is%3Aopen%20head%3Afreshbos-update%20author%3Aapp%2Fgithub-actions (open the ${APP_NAME} update, verify it comes from your repository's freshbos-update branch, and click Merge pull request)`,
+        "   If GitHub Actions isn't allowed to open pull requests, open one from your repository's branch: https://github.com/jane/freshbos/compare/freshbos-update",
         `How to update: ${REPO_URL}/blob/main/docs/updating.md`,
       ].join("\n"),
     );

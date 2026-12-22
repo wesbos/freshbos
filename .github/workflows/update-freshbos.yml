@@ -24,6 +24,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       BRANCH: freshbos-update
+      REPO_OWNER: ${{ github.repository_owner }}
+      REPO_NAME: ${{ github.event.repository.name }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,20 +55,21 @@ jobs:
         env:
           VERSION: ${{ steps.update.outputs.version }}
         run: |
+          set -o pipefail
           if ! git push --force origin "$BRANCH"; then
             # The Actions token may not change files under .github/workflows. When an update does,
             # it has to be pulled in by hand once.
             text="A Freshbos update ($VERSION) is available, but it changes GitHub workflow files, which this workflow is not allowed to push. Update by hand once: clone this repository, run \`pnpm run update:freshbos\`, then push."
-            issue=$(gh issue list --state open --search "in:title \"Freshbos update needs attention\"" --json number --jq '.[0].number')
+            issue=$(gh issue list --state open --limit 100 --search "in:title \"Freshbos update needs attention\"" --json number,author | jq -r 'map(select((.author.login // "") as $a | ($a == "app/github-actions" or $a == "github-actions" or $a == "github-actions[bot]"))) | .[0].number // empty')
             if [ -n "$issue" ]; then gh issue comment "$issue" --body "$text"; else gh issue create --title "Freshbos update needs attention" --body "$text"; fi
             exit 0
           fi
           base="${{ github.event.repository.default_branch }}"
           title="Update Freshbos to $VERSION"
-          body="Brings in the latest changes from https://github.com/wesbos/freshbos. Merging this deploys the update (Workers Builds). Database migrations run automatically.
+          body="Brings in the latest changes from https://github.com/wesbos/freshbos on this repository's \`$BRANCH\` branch. Merging this deploys the update (Workers Builds). Database migrations run automatically.
 
           Release notes: https://github.com/wesbos/freshbos/commits/main"
-          existing=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          existing=$(gh pr list --head "$BRANCH" --state open --limit 100 --json number,isCrossRepository,headRepository,headRepositoryOwner,author | jq -r --arg owner "$REPO_OWNER" --arg repo "$REPO_NAME" 'map(select((.isCrossRepository | not) and ((.headRepositoryOwner.login // "" | ascii_downcase) == ($owner | ascii_downcase)) and ((.headRepository.name // "" | ascii_downcase) == ($repo | ascii_downcase)) and ((.author.login // "") as $a | ($a == "app/github-actions" or $a == "github-actions" or $a == "github-actions[bot]")))) | .[0].number // empty')
           if [ -n "$existing" ]; then
             gh pr edit "$existing" --title "$title"
             echo "Updated pull request #$existing"
@@ -75,7 +78,7 @@ jobs:
             # General → "Allow GitHub Actions to create and approve pull requests"). Leave an issue
             # with a one-click link instead.
             compare="${{ github.server_url }}/${{ github.repository }}/compare/$base...$BRANCH?expand=1"
-            issue=$(gh issue list --state open --search "in:title \"Freshbos update available\"" --json number --jq '.[0].number')
+            issue=$(gh issue list --state open --limit 100 --search "in:title \"Freshbos update available\"" --json number,author | jq -r 'map(select((.author.login // "") as $a | ($a == "app/github-actions" or $a == "github-actions" or $a == "github-actions[bot]"))) | .[0].number // empty')
             text="A Freshbos update ($VERSION) is ready on the \`$BRANCH\` branch. [Open the pull request]($compare) and merge it to deploy.
 
           To let this workflow open the pull request itself, turn on Settings → Actions → General → **Allow GitHub Actions to create and approve pull requests**."
@@ -85,11 +88,12 @@ jobs:
       - name: Report conflicts
         if: steps.update.outputs.code == '2'
         run: |
+          set -o pipefail
           files=$(git diff --name-only --diff-filter=U | sed 's/^/- /')
           text="A Freshbos update is available, but it conflicts with your changes in:
 
           $files
 
           Update by hand: clone this repository, run \`pnpm run update:freshbos\`, fix the conflicts, commit and push."
-          issue=$(gh issue list --state open --search "in:title \"Freshbos update needs attention\"" --json number --jq '.[0].number')
+          issue=$(gh issue list --state open --limit 100 --search "in:title \"Freshbos update needs attention\"" --json number,author | jq -r 'map(select((.author.login // "") as $a | ($a == "app/github-actions" or $a == "github-actions" or $a == "github-actions[bot]"))) | .[0].number // empty')
           if [ -n "$issue" ]; then gh issue comment "$issue" --body "$text"; else gh issue create --title "Freshbos update needs attention" --body "$text"; fi
