@@ -192,7 +192,7 @@ ok("dashboard returns 200");
 {
   const secret = `smtp-secret-${crypto.randomUUID()}`;
   await expectStatus("PUT", "/api/settings/emails", 200, {
-    body: { smtpHost: "smtp.example.com", smtpUser: "mailer", smtpPass: secret },
+    body: { smtpHost: "smtp.example.com", smtpUser: "mailer", smtpPass: secret, password },
   });
   const all = await expectStatus("GET", "/api/settings", 200);
   const one = await expectStatus("GET", "/api/settings/emails", 200);
