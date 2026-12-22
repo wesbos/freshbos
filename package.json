@@ -1,6 +1,6 @@
 {
   "name": "freshbos",
-  "version": "0.8.21",
+  "version": "0.8.22",
   "private": true,
   "description": "Open-source, self-hosted invoicing and accounting for small businesses. Import from FreshBooks.",
   "keywords": [],
