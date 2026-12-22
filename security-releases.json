@@ -2,6 +2,16 @@
   "announcements": [],
   "advisories": [
     {
+      "ghsaId": "GHSA-f5jg-43cj-vgrf",
+      "severity": "medium",
+      "fixedVersion": "0.8.22"
+    },
+    {
+      "ghsaId": "GHSA-hrm3-cjqw-25pv",
+      "severity": "medium",
+      "fixedVersion": "0.8.22"
+    },
+    {
       "ghsaId": "GHSA-vx59-673r-2xvj",
       "severity": "high",
       "fixedVersion": "0.8.21"
