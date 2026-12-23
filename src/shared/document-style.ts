@@ -32,7 +32,7 @@ export const DEFAULT_DOCUMENT_BRAND: DocumentBrand = {
 /** Accent swatches shared by Settings → Brand Appearance and the document editor style panel. */
 export const DOCUMENT_ACCENT_SWATCHES: readonly string[] = [
   DEFAULT_DOCUMENT_BRAND.accentColor,
-  "#0075dd",
+  "#1f4662",
   "#592888",
   "#18294a",
   "#2b8002",
@@ -42,7 +42,7 @@ export const DOCUMENT_ACCENT_SWATCHES: readonly string[] = [
   "#111827",
 ];
 
-export const DOCUMENT_HEX_COLOR_ERROR = "Use a 6-digit hex color, e.g. #0075dd";
+export const DOCUMENT_HEX_COLOR_ERROR = "Use a 6-digit hex color, e.g. #1f4662";
 
 export const DOCUMENT_TEMPLATE_OPTIONS: ReadonlyArray<{
   value: DocumentTemplate;

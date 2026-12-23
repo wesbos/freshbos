@@ -722,10 +722,10 @@ export function ReportsPage() {
                     border: 0,
                     padding: 6,
                     cursor: "pointer",
-                    color: "#3b82f6",
+                    color: "var(--accent)",
                   }}
                 >
-                  <Star size={14} fill="#3b82f6" stroke="#3b82f6" />
+                  <Star size={14} fill="var(--accent)" stroke="var(--accent)" />
                 </button>
 
                 {/* Circular blue SVG icon */}
@@ -903,13 +903,13 @@ export function ReportsPage() {
                       border: 0,
                       padding: 6,
                       cursor: "pointer",
-                      color: isFav ? "#3b82f6" : "#64748b",
+                      color: isFav ? "var(--accent)" : "#64748b",
                     }}
                   >
                     <Star
                       size={14}
-                      fill={isFav ? "#3b82f6" : "none"}
-                      stroke={isFav ? "#3b82f6" : "#64748b"}
+                      fill={isFav ? "var(--accent)" : "none"}
+                      stroke={isFav ? "var(--accent)" : "#64748b"}
                     />
                   </button>
                 </div>

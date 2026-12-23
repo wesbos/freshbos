@@ -8,8 +8,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
-/** Hex values of --accent, --accent-hover and --accent-soft. */
-const ACCENT_HEX = /#(0067c0|00559f|e6f2ff)\b/i;
+/** Hex values of --accent, --accent-hover and --accent-soft (Cobalt2), and the old blue they replaced. */
+const ACCENT_HEX = /#(1f4662|122738|edf3f8|0067c0|00559f|e6f2ff)\b/i;
 
 /**
  * Lines where the hex is a stored colour value, not page styling: the default

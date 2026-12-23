@@ -467,7 +467,7 @@ export function DashboardPage() {
                   display: "inline-flex",
                   alignItems: "center",
                   gap: 8,
-                  color: "#fff",
+                  color: "var(--on-primary)",
                   fontWeight: 700,
                 }}
               >
@@ -484,22 +484,22 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* Style override so the Create New... dropdown button uses the brand green */}
+      {/* Style override so the Create New... dropdown button uses the primary (Cobalt2 yellow) */}
       <style>{`
         .page-head .actions .dropdown > .btn {
-          background: var(--ui-green);
-          border-color: var(--ui-green);
-          color: #ffffff;
+          background: var(--primary);
+          border-color: var(--primary);
+          color: var(--on-primary);
           font-weight: 700;
           padding: 9px 18px;
           font-size: 15px;
         }
         .page-head .actions .dropdown > .btn:hover {
-          background: var(--ui-green-hover);
-          border-color: var(--ui-green-hover);
+          background: var(--primary-hover);
+          border-color: var(--primary-hover);
         }
         .page-head .actions .dropdown > .btn svg {
-          color: #ffffff;
+          color: var(--on-primary);
         }
       `}</style>
 
@@ -1491,11 +1491,11 @@ function ProfitAndLossCard({
                   );
                 })}
 
-                {/* Blue Net Profit Line */}
+                {/* Net Profit line, in the accent colour */}
                 {linePoints.length > 1 && (
                   <polyline
                     fill="none"
-                    stroke="#2563eb"
+                    stroke="var(--accent)"
                     strokeWidth="2.5"
                     points={polylineStr}
                     style={{ pointerEvents: "none" }}
@@ -1510,7 +1510,7 @@ function ProfitAndLossCard({
                     cy={p.cy}
                     r={hoveredMonth === p.idx ? 6.5 : 5}
                     fill="var(--surface)"
-                    stroke="#2563eb"
+                    stroke="var(--accent)"
                     strokeWidth="2.5"
                     style={{ pointerEvents: "none" }}
                   />

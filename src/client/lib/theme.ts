@@ -4,8 +4,8 @@ export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "color-scheme";
-export const LIGHT_THEME_COLOR = "#0067c0";
-export const DARK_THEME_COLOR = "#094785";
+export const LIGHT_THEME_COLOR = "#193549";
+export const DARK_THEME_COLOR = "#15232d";
 
 const listeners = new Set<() => void>();
 let inMemoryPreference: ThemePreference | null = null;
