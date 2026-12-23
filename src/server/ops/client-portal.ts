@@ -1100,7 +1100,7 @@ export async function emailClientSignInLink(
     query?: string;
     /**
      * Card requests: the card or bank account already on file ("Visa ending 4242"). The built-in
-     * text then asks the client to update it, and custom templates get it as {{saved_method}}.
+     * text then asks the client for another one, and custom templates get it as {{saved_method}}.
      */
     savedMethod?: string | null;
     /** Project invites: the project's name ({{project}}). */

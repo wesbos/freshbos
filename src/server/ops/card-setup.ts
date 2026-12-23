@@ -5,7 +5,7 @@
  *   client a one-time link to their client account (7 days) that opens "Add a payment method".
  *   Used from the client's page and from a recurring template with AutoPay.
  * - POST /api/portal/card-setup: the signed-in client's account holder starts a setup-mode Stripe
- *   Checkout ("Add a payment method" / "Update payment method") and is sent to it.
+ *   Checkout ("Add a payment method" / "Add another payment method") and is sent to it.
  * - GET /api/portal/card-setup: back from Stripe, the client's latest setup is read from Stripe and
  *   recorded if its webhook hasn't arrived yet (Stripe's success_url check).
  */

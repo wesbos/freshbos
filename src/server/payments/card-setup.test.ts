@@ -773,7 +773,7 @@ describe("Request card details", () => {
     expect(sent).toHaveLength(2);
   });
 
-  it("asks to update the payment details when a card is already on file (#377)", async () => {
+  it("asks to add another payment method when a card is already on file (#1260)", async () => {
     const s = await setup();
     fakeStripe();
     const sent = captureEmail(s.t);
@@ -802,16 +802,18 @@ describe("Request card details", () => {
     resetDurableRateLimit(s.t.sqlite, "portal-link-email:billing@globex.example.com");
     s.t.setCookie(s.staffCookie);
     expect((await s.t.request("POST", "/api/clients/c-acme/card-request")).status).toBe(200);
-    expect(sent[0].subject).toBe(`${TEST_BUSINESS.name} asks you to update your payment details`);
-    expect(sent[0].text).toContain("update the card or bank account on file");
-    expect(sent[0].text).toContain("Update your payment details with this link.");
-    expect(sent[0].text).not.toContain("add a card");
+    expect(sent[0].subject).toBe(`${TEST_BUSINESS.name} asks you to add another payment method`);
+    expect(sent[0].text).toContain("add another card or bank account");
+    expect(sent[0].text).toContain("already saved stays on file");
+    expect(sent[0].text).toContain("becomes your default");
+    expect(sent[0].text).toContain("Add your payment details with this link.");
+    expect(sent[0].text).not.toMatch(/update|replaces/i);
     expect(sent[0].text).toMatch(/\/portal\?card=add#token=/);
 
     // In the client's language too.
     expect((await s.t.request("POST", "/api/clients/c-globex/card-request")).status).toBe(200);
     expect(sent[1].subject).toBe(
-      `${TEST_BUSINESS.name} vous demande de mettre à jour vos informations de paiement`,
+      `${TEST_BUSINESS.name} vous demande d'ajouter un autre moyen de paiement`,
     );
   });
 
