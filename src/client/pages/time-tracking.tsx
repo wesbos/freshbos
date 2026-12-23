@@ -1962,7 +1962,7 @@ export function TimeTrackingPage() {
                       <span
                         style={{
                           background: "var(--accent-solid)",
-                          color: "var(--on-accent-solid)",
+                          color: "#ffffff",
                           fontWeight: 700,
                           fontSize: 12,
                           padding: "1px 6px",
@@ -2689,7 +2689,7 @@ export function TimeTrackingPage() {
                           fontWeight: isSelected ? 700 : 500,
                           fontSize: 13,
                           color: isSelected
-                            ? "var(--on-accent-solid)"
+                            ? "#ffffff"
                             : cell.inMonth
                               ? "var(--ui-navy)"
                               : "var(--text-faint)",

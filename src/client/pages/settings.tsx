@@ -2547,7 +2547,7 @@ export function SettingsDetailPage() {
                   style={{
                     background: "var(--accent-solid)",
                     borderColor: "var(--accent-solid)",
-                    color: "var(--on-accent-solid)",
+                    color: "#fff",
                   }}
                   onClick={handleSendTestEmail}
                   disabled={sendingTestEmail || !configured}

@@ -84,8 +84,8 @@ const TEXT_PAIRS: Array<[string, string]> = [
     ].map((fg): [string, string] => [fg, bg]),
   ),
   // Buttons and the sidebar: text on a coloured fill.
-  ["--on-accent-solid", "--accent-solid"],
-  ["--on-accent-solid", "--accent-solid-hover"],
+  ["#ffffff", "--accent-solid"],
+  ["#ffffff", "--accent-solid-hover"],
   ["--on-primary", "--primary"],
   ["--on-primary", "--primary-hover"],
   ["#ffffff", "--ui-green"],
