@@ -1,4 +1,4 @@
-import { REPORT_TYPES } from "../../server/mcp/server";
+import { REPORT_TYPES } from "../../shared/report-types";
 import type { CommandGroup, OptionSpec } from "../types";
 import { endpointCommand } from "./crud";
 
@@ -83,7 +83,6 @@ const REPORT_QUERY_MAP: Record<string, string> = {
   "group-by": "groupBy",
   period: "period",
   tax: "tax",
-  "percent-of-income": "percentOfIncome",
   changes: "changes",
   "revenue-type": "revenueType",
   item: "item",
@@ -134,6 +133,13 @@ export const reportsGroup: CommandGroup = {
       ],
       options: REPORT_QUERY_OPTIONS,
       queryMap: REPORT_QUERY_MAP,
+      queryTransform(ctx, query) {
+        // Server expects `percentOfIncome=show` (F-22).
+        if (ctx.options["percent-of-income"] === true) {
+          return { ...query, percentOfIncome: "show" };
+        }
+        return query;
+      },
       examples: [
         "bosbooks reports run profit-loss --start 2026-01-01 --end 2026-12-31 --currency USD --format json",
         "bosbooks reports run accounts-aging --as-of 2026-12-31 --format table",

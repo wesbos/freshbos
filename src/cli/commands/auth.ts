@@ -1,7 +1,27 @@
-import { loadConfig, resolveProfileName, saveConfig } from "../config";
+import { getProfile, loadConfig, resolveProfileName, saveConfig } from "../config";
 import type { CliProfile } from "../config";
-import type { CommandGroup } from "../types";
+import { encodePathSegment, urlOrigin } from "../security";
+import type { CommandContext, CommandGroup } from "../types";
+import { CliError, ExitCode } from "../types";
 import { endpointCommand, requireArg } from "./crud";
+
+async function readSecretFromInput(
+  ctx: CommandContext,
+  opts: { stdinFlag: string; promptLabel: string },
+): Promise<string | undefined> {
+  if (ctx.options[opts.stdinFlag] === true) {
+    const text = (await ctx.io.stdinText()).replace(/\r?\n$/, "");
+    if (!text) {
+      throw new CliError(`Expected secret on stdin (--${opts.stdinFlag})`, ExitCode.USAGE);
+    }
+    return text;
+  }
+  if (ctx.io.isStdinTty && ctx.io.promptSecret) {
+    const val = await ctx.io.promptSecret(opts.promptLabel);
+    if (val) return val;
+  }
+  return undefined;
+}
 
 export const authGroup: CommandGroup = {
   name: "auth",
@@ -13,61 +33,108 @@ export const authGroup: CommandGroup = {
       summary: "Sign in with email/username and password and save session cookie to local profile",
       options: [
         { name: "identifier", alias: "u", type: "string", description: "Email or username" },
-        { name: "password", type: "string", description: "Password (or pass via --data / stdin)" },
+        {
+          name: "password",
+          type: "string",
+          description: "Password (prefer --password-stdin, interactive TTY prompt, or --data @-)",
+        },
+        {
+          name: "password-stdin",
+          type: "boolean",
+          description: "Read password from stdin (keeps secrets out of argv and shell history)",
+        },
         {
           name: "save",
           type: "boolean",
           default: true,
-          description: "Save returned session cookie to the active CLI profile",
+          description: "Save returned session cookie or minted token to the active CLI profile",
         },
         {
           name: "mint-token",
           type: "string",
           description:
-            "Also mint and save a personal access token with this name (recommended for scripts)",
+            "Also mint a personal access token with this name and log out the temporary session (recommended for scripts)",
         },
       ],
       endpoints: [{ method: "POST", path: "/api/auth/login" }],
       mutating: true,
       async run(ctx) {
-        const body = await ctx.resolveBody({
-          ...(ctx.options.identifier ? { identifier: ctx.options.identifier } : {}),
-          ...(ctx.options.password ? { password: ctx.options.password } : {}),
-        });
+        const extra: Record<string, unknown> = {};
+        if (ctx.explicitOptions.has("identifier")) extra.identifier = ctx.options.identifier;
+        if (ctx.explicitOptions.has("password")) extra.password = ctx.options.password;
+        const body = await ctx.resolveBody(extra);
+
+        if (body.password === undefined) {
+          const secret = await readSecretFromInput(ctx, {
+            stdinFlag: "password-stdin",
+            promptLabel: "Password: ",
+          });
+          if (secret !== undefined) body.password = secret;
+        }
+
         const data = await ctx.client.requestJson<Record<string, unknown>>(
           "POST",
           "/api/auth/login",
           { body, skipAuth: true },
         );
-        if (!ctx.global.dryRun && ctx.options.save !== false && ctx.client.lastSetCookie) {
-          const cfg = loadConfig(ctx.configPath);
-          const profileName = resolveProfileName(cfg, ctx.global);
-          const prof: CliProfile = {
-            ...(cfg.profiles[profileName] ?? {}),
-            url: ctx.client.baseUrl,
-            cookie: ctx.client.lastSetCookie,
-          };
-          const mintName = ctx.options["mint-token"] as string | undefined;
+
+        const mintName = ctx.options["mint-token"] as string | undefined;
+        const shouldSave = ctx.options.save !== false;
+
+        if (!ctx.global.dryRun && ctx.client.lastSetCookie) {
+          const tempCookie = ctx.client.lastSetCookie;
+          let mintedToken: string | undefined;
+
+          // Mint PAT even when --no-save is passed (F-35), then log out the temporary session (SEC-16).
           if (mintName) {
             const minted = await ctx.client.requestJson<Record<string, unknown>>(
               "POST",
               "/api/auth/tokens",
               {
                 body: { name: mintName },
-                headers: { Cookie: ctx.client.lastSetCookie },
+                headers: { Cookie: tempCookie },
                 skipAuth: true,
               },
             );
-            const rawToken =
+            mintedToken =
               (minted.token as string | undefined) ??
               ((minted.data as Record<string, unknown> | undefined)?.token as string | undefined);
-            if (rawToken) {
-              prof.token = rawToken;
+
+            // Cleanly revoke the temporary login session cookie so it does not linger (SEC-16).
+            await ctx.client
+              .requestJson("POST", "/api/auth/logout", {
+                body: {},
+                headers: { Cookie: tempCookie },
+                skipAuth: true,
+              })
+              .catch(() => undefined);
+          }
+
+          if (shouldSave) {
+            const cfg = loadConfig(ctx.configPath);
+            const profileName = resolveProfileName(cfg, ctx.global, ctx.env);
+            const existing = getProfile(cfg, profileName);
+            const oldOrigin = urlOrigin(existing.url);
+            const newOrigin = urlOrigin(ctx.client.baseUrl);
+            const prof: CliProfile = { ...existing, url: ctx.client.baseUrl };
+            // Clear stale credentials if login targets a new origin (SEC-02).
+            if (oldOrigin && newOrigin && oldOrigin !== newOrigin) {
+              delete prof.token;
               delete prof.cookie;
             }
+            if (mintedToken) {
+              prof.token = mintedToken;
+              delete prof.cookie;
+            } else {
+              prof.cookie = tempCookie;
+              // Do not keep a stale token from a previous login alongside a fresh cookie.
+              delete prof.token;
+            }
+            cfg.profiles[profileName] = prof;
+            saveConfig(ctx.configPath, cfg);
+          } else if (mintedToken) {
+            return { data: { ...data, token: mintedToken } };
           }
-          cfg.profiles[profileName] = prof;
-          saveConfig(ctx.configPath, cfg);
         }
         return { data };
       },
@@ -81,8 +148,8 @@ export const authGroup: CommandGroup = {
         const data = await ctx.client.requestJson("POST", "/api/auth/logout", { body: {} });
         if (!ctx.global.dryRun) {
           const cfg = loadConfig(ctx.configPath);
-          const profileName = resolveProfileName(cfg, ctx.global);
-          if (cfg.profiles[profileName]) {
+          const profileName = resolveProfileName(cfg, ctx.global, ctx.env);
+          if (Object.hasOwn(cfg.profiles, profileName)) {
             delete cfg.profiles[profileName]!.cookie;
             saveConfig(ctx.configPath, cfg);
           }
@@ -109,11 +176,29 @@ export const authGroup: CommandGroup = {
       path: "/api/auth/change-password",
       options: [
         { name: "current-password", type: "string", description: "Current password" },
-        { name: "new-password", type: "string", description: "New password" },
+        {
+          name: "new-password",
+          type: "string",
+          description: "New password (prefer --new-password-stdin or --data @-)",
+        },
+        {
+          name: "new-password-stdin",
+          type: "boolean",
+          description: "Read new password from stdin",
+        },
       ],
       bodyMap: {
         "current-password": "currentPassword",
         "new-password": "newPassword",
+      },
+      async bodyTransform(ctx, body) {
+        if (body.newPassword === undefined && ctx.options["new-password-stdin"] === true) {
+          body.newPassword = await readSecretFromInput(ctx, {
+            stdinFlag: "new-password-stdin",
+            promptLabel: "New password: ",
+          });
+        }
+        return body;
       },
     }),
     endpointCommand({
@@ -141,10 +226,24 @@ export const authGroup: CommandGroup = {
       path: "/api/auth/reset-password",
       options: [
         { name: "reset-token", type: "string", description: "Reset token" },
-        { name: "password", type: "string", description: "New password" },
+        {
+          name: "password",
+          type: "string",
+          description: "New password (prefer --password-stdin or --data @-)",
+        },
+        { name: "password-stdin", type: "boolean", description: "Read new password from stdin" },
       ],
       bodyMap: { "reset-token": "token", password: "password" },
       skipAuth: true,
+      async bodyTransform(ctx, body) {
+        if (body.password === undefined && ctx.options["password-stdin"] === true) {
+          body.password = await readSecretFromInput(ctx, {
+            stdinFlag: "password-stdin",
+            promptLabel: "New password: ",
+          });
+        }
+        return body;
+      },
     }),
     endpointCommand({
       name: "magic-link",
@@ -182,20 +281,61 @@ export const authGroup: CommandGroup = {
     }),
     endpointCommand({
       name: "profile-update",
-      summary: "Update the signed-in user's name, email or password (PUT /api/auth/profile)",
+      summary: "Update the signed-in user's profile (PUT /api/auth/profile)",
       method: "PUT",
       path: "/api/auth/profile",
       options: [
-        { name: "name", type: "string", description: "Display name" },
-        { name: "email", type: "string", description: "Email address" },
+        { name: "first-name", type: "string", description: "First name" },
+        { name: "last-name", type: "string", description: "Last name" },
+        { name: "phone", type: "string", description: "Phone number" },
+        { name: "timezone", type: "string", description: "IANA time zone (e.g. Europe/London)" },
+        { name: "language", type: "string", description: "Language code (e.g. en-GB)" },
+        { name: "username", type: "string", description: "Username" },
+        { name: "job-title", type: "string", description: "Job title" },
+        {
+          name: "email",
+          type: "string",
+          description: "Email address (requires --current-password)",
+        },
+        { name: "current-password", type: "string", description: "Current password" },
+        { name: "new-password", type: "string", description: "New password" },
       ],
-      bodyMap: { name: "name", email: "email" },
+      bodyMap: {
+        "first-name": "firstName",
+        "last-name": "lastName",
+        phone: "phone",
+        timezone: "timezone",
+        language: "language",
+        username: "username",
+        "job-title": "jobTitle",
+        email: "email",
+        "current-password": "currentPassword",
+        "new-password": "newPassword",
+      },
     }),
     endpointCommand({
       name: "profile-post",
       summary: "Submit a profile change action (POST /api/auth/profile)",
       method: "POST",
       path: "/api/auth/profile",
+      options: [
+        { name: "first-name", type: "string", description: "First name" },
+        { name: "last-name", type: "string", description: "Last name" },
+        { name: "phone", type: "string", description: "Phone number" },
+        { name: "timezone", type: "string", description: "IANA time zone" },
+        { name: "email", type: "string", description: "Email address" },
+        { name: "current-password", type: "string", description: "Current password" },
+        { name: "new-password", type: "string", description: "New password" },
+      ],
+      bodyMap: {
+        "first-name": "firstName",
+        "last-name": "lastName",
+        phone: "phone",
+        timezone: "timezone",
+        email: "email",
+        "current-password": "currentPassword",
+        "new-password": "newPassword",
+      },
     }),
     endpointCommand({
       name: "access-review",
@@ -208,7 +348,19 @@ export const authGroup: CommandGroup = {
       summary: "Confirm completion of the periodic access review",
       method: "POST",
       path: "/api/auth/access-review",
-      sendEmptyObject: true,
+      options: [
+        {
+          name: "revoke-all",
+          type: "boolean",
+          description:
+            "Revoke all personal access tokens, OAuth apps and OIDC links (default: false)",
+        },
+      ],
+      bodyMap: { "revoke-all": "revokeAll" },
+      bodyTransform(_ctx, body) {
+        if (body.revokeAll === undefined) body.revokeAll = false;
+        return body;
+      },
     }),
   ],
   subgroups: [
@@ -327,7 +479,7 @@ export const authGroup: CommandGroup = {
           path: "/api/auth/push/:subscriptionId",
           args: [{ name: "subscriptionId", description: "Subscription ID", required: true }],
           resolvePath: (ctx) =>
-            `/api/auth/push/${encodeURIComponent(requireArg(ctx, "subscriptionId"))}`,
+            `/api/auth/push/${encodePathSegment(requireArg(ctx, "subscriptionId"), "subscriptionId")}`,
         }),
         endpointCommand({
           name: "test",

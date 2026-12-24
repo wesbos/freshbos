@@ -1,10 +1,59 @@
-import type { CommandGroup } from "../types";
+import type { CommandGroup, OptionSpec } from "../types";
 import {
   archiveLifecycleActions,
+  COMMON_PAGED_LIST_OPTIONS,
   endpointCommand,
   multipartUploadCommand,
   resourceCrudCommands,
 } from "./crud";
+
+const BILL_LIST_OPTIONS: readonly OptionSpec[] = [
+  ...COMMON_PAGED_LIST_OPTIONS,
+  { name: "status", type: "string", description: "Filter by status" },
+  { name: "vendor", type: "string", description: "Filter by vendor sourceId or name" },
+  { name: "aging", type: "string", description: "Filter by aging bucket" },
+  { name: "from", type: "string", description: "Issue date start (YYYY-MM-DD)" },
+  { name: "to", type: "string", description: "Issue date end (YYYY-MM-DD)" },
+  { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
+];
+
+const BILL_LIST_QUERY_MAP: Record<string, string> = {
+  view: "view",
+  query: "q",
+  status: "status",
+  vendor: "vendor",
+  aging: "aging",
+  from: "from",
+  to: "to",
+  currency: "currency",
+  sort: "sort",
+  dir: "dir",
+  limit: "limit",
+  offset: "offset",
+  all: "all",
+};
+
+const BILL_OPTIONS: readonly OptionSpec[] = [
+  { name: "vendor", type: "string", description: "Vendor sourceId" },
+  { name: "bill-number", type: "string", description: "Vendor bill number" },
+  { name: "issue-date", type: "string", description: "Issue date (YYYY-MM-DD)" },
+  { name: "due-date", type: "string", description: "Due date (YYYY-MM-DD)" },
+  { name: "currency", type: "string", description: "3-letter currency code" },
+  { name: "amount", type: "number", description: "Bill total amount" },
+  { name: "notes", type: "string", description: "Bill notes" },
+  { name: "lines", type: "json", description: "Bill line items as JSON array" },
+];
+
+const BILL_MAP: Record<string, string> = {
+  vendor: "vendorSourceId",
+  "bill-number": "billNumber",
+  "issue-date": "issueDate",
+  "due-date": "dueDate",
+  currency: "currencyCode",
+  amount: "amount",
+  notes: "notes",
+  lines: "lines",
+};
 
 export const billsGroup: CommandGroup = {
   name: "bills",
@@ -16,6 +65,8 @@ export const billsGroup: CommandGroup = {
       singular: "bill",
       plural: "bills",
       listPath: "/api/bills/list",
+      listOptions: BILL_LIST_OPTIONS,
+      listQueryMap: BILL_LIST_QUERY_MAP,
       columns: [
         "sourceId",
         "billNumber",
@@ -26,6 +77,8 @@ export const billsGroup: CommandGroup = {
         "currencyCode",
         "amount",
       ],
+      createOptions: BILL_OPTIONS,
+      createOptionMap: BILL_MAP,
       includeHistory: true,
       actions: archiveLifecycleActions("bill"),
     }),
@@ -114,6 +167,22 @@ export const billsGroup: CommandGroup = {
         singular: "bill payment",
         plural: "bill payments",
         columns: ["sourceId", "billSourceId", "paidDate", "paymentType", "currencyCode", "amount"],
+        createOptions: [
+          { name: "bill", type: "string", description: "Bill sourceId" },
+          { name: "amount", type: "number", description: "Payment amount" },
+          { name: "date", type: "string", description: "Paid date (YYYY-MM-DD)" },
+          { name: "type", type: "string", description: "Payment method" },
+          { name: "currency", type: "string", description: "3-letter currency code" },
+          { name: "note", type: "string", description: "Notes" },
+        ],
+        createOptionMap: {
+          bill: "billSourceId",
+          amount: "amount",
+          date: "paidDate",
+          type: "paymentType",
+          currency: "currencyCode",
+          note: "note",
+        },
         includeHistory: true,
       }),
     },

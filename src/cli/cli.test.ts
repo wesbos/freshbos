@@ -36,6 +36,8 @@ function makeHarness(
     else if (init?.body instanceof FormData) bodyText = "[FormData]";
     else if (init?.body instanceof Uint8Array || Buffer.isBuffer(init?.body)) {
       bodyText = `[Binary:${init.body.byteLength}]`;
+    } else if (init?.body && typeof (init.body as ReadableStream).getReader === "function") {
+      bodyText = "[ReadableStream]";
     }
     const rec: RecordedRequest = {
       method: init?.method ?? "GET",
@@ -127,7 +129,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
       if (req.url.endsWith("/api/files/upload") && req.method === "POST") {
         return jsonRes({ ok: true, data: { sourceId: "file-9", filename: "receipt.pdf" } });
       }
-      if (req.url.endsWith("/api/invoices/1/pdf")) {
+      if (req.url.includes("/api/invoices/1/pdf")) {
         return new Response("%PDF-1.7", {
           status: 200,
           headers: {
@@ -149,7 +151,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
         "biz-42",
       ];
 
-      // 1. Business profile update (gap that MCP cannot perform)
+      // 1. Business profile update
       expect(
         await runCli(
           [...base, "business", "update-profile", "--name", "Acme Studio", "--currency", "USD"],
@@ -163,7 +165,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
         currency: "USD",
       });
 
-      // 2. Bank transaction matching (gap that MCP cannot perform)
+      // 2. Bank transaction matching
       h.reset();
       expect(
         await runCli(
@@ -186,7 +188,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
         sourceId: "pay-7",
       });
 
-      // 3. Report run with query flags
+      // 3. Report run with query flags including --percent-of-income -> percentOfIncome=show (F-22)
       h.reset();
       expect(
         await runCli(
@@ -201,12 +203,14 @@ describe("BosBooks CLI end-to-end command execution", () => {
             "2026-12-31",
             "--currency",
             "USD",
+            "--percent-of-income",
           ],
           { configPath: h.configPath, fetchImpl: h.fetchImpl, io: h.io },
         ),
       ).toBe(ExitCode.OK);
       expect(h.requests[0]!.url).toContain("start=2026-01-01");
       expect(h.requests[0]!.url).toContain("end=2026-12-31");
+      expect(h.requests[0]!.url).toContain("percentOfIncome=show");
       expect(JSON.parse(h.getStdout())).toMatchObject({ netProfit: 12000 });
 
       // 4. File upload (multipart)
@@ -214,7 +218,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
       const receiptPath = path.join(h.dir, "receipt.pdf");
       writeFileSync(receiptPath, "%PDF-receipt");
       expect(
-        await runCli([...base, "files", "upload", receiptPath, "--purpose", "receipt", "-q"], {
+        await runCli([...base, "files", "upload", receiptPath, "-q"], {
           configPath: h.configPath,
           fetchImpl: h.fetchImpl,
           io: h.io,
@@ -223,7 +227,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
       expect(h.requests[0]!.bodyText).toBe("[FormData]");
       expect(h.getStdout().trim()).toBe("file-9");
 
-      // 5. Invoice PDF binary download
+      // 5. Invoice PDF binary download sends ?download=1 (F-03)
       h.reset();
       const pdfOut = path.join(h.dir, "inv.pdf");
       expect(
@@ -233,6 +237,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
           io: h.io,
         }),
       ).toBe(ExitCode.OK);
+      expect(h.requests[0]!.url).toContain("download=1");
       expect(readFileSync(pdfOut, "utf-8")).toBe("%PDF-1.7");
     } finally {
       h.cleanup();
@@ -286,7 +291,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
       const h = makeHarness(() => jsonRes({ error: `HTTP ${status} failure` }, status));
       try {
         const code = await runCli(
-          ["--url", "https://books.example.com", "--token", "tok", "clients", "list"],
+          ["--url", "https://books.example.com", "--token", "tok", "--no-retry", "clients", "list"],
           { configPath: h.configPath, fetchImpl: h.fetchImpl, io: h.io },
         );
         expect(code).toBe(expectedExit);
@@ -314,10 +319,13 @@ describe("BosBooks CLI end-to-end command execution", () => {
           "login",
           "--identifier",
           "owner@example.com",
-          "--password",
-          "demo-pass",
+          "--password-stdin",
         ],
-        { configPath: h.configPath, fetchImpl: h.fetchImpl, io: h.io },
+        {
+          configPath: h.configPath,
+          fetchImpl: h.fetchImpl,
+          io: { ...h.io, stdinText: async () => "demo-pass\n" },
+        },
       );
       expect(code).toBe(ExitCode.OK);
       const saved = JSON.parse(readFileSync(h.configPath, "utf-8"));
@@ -328,7 +336,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
     }
   });
 
-  it("handles unknown options, invalid choices and --no-* boolean negation via commander", async () => {
+  it("handles unknown options, invalid choices, --no-* negation, and does not let defaults clobber --data (F-09)", async () => {
     const h = makeHarness(() => jsonRes({ ok: true }));
     try {
       expect(
@@ -347,6 +355,25 @@ describe("BosBooks CLI end-to-end command execution", () => {
           io: h.io,
         }),
       ).toBe(ExitCode.USAGE);
+
+      h.reset();
+      expect(
+        await runCli(
+          [
+            "--url",
+            "https://books.example.com",
+            "--token",
+            "tok",
+            "payments",
+            "create",
+            "-d",
+            '{"invoiceSourceId":"1","amount":100,"date":"2026-01-01","sendClientNotification":true}',
+          ],
+          { configPath: h.configPath, fetchImpl: h.fetchImpl, io: h.io },
+        ),
+      ).toBe(ExitCode.OK);
+      // Explicit --data value MUST NOT be overwritten by default false (F-09).
+      expect(JSON.parse(h.requests[0]!.bodyText!).sendClientNotification).toBe(true);
 
       h.reset();
       expect(

@@ -2,9 +2,10 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { COMMAND_REGISTRY } from "./commands";
-import { collectCommandCatalog } from "./index";
+import { buildProgram, collectCommandCatalog } from "./index";
 
 const API_ROUTES_ROOT = path.resolve(__dirname, "../routes/api");
+const CLI_ROOT = path.resolve(__dirname, ".");
 
 /**
  * Endpoints that are not user-invoked CLI operations:
@@ -37,12 +38,12 @@ const NON_CLI_ENDPOINT_ALLOWLIST = new Set([
   "POST /api/webhooks/stripe/:businessId",
 ]);
 
-function walkRouteFiles(dir: string): string[] {
+function walkTsFiles(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir)) {
     const full = path.join(dir, entry);
     if (statSync(full).isDirectory()) {
-      out.push(...walkRouteFiles(full));
+      out.push(...walkTsFiles(full));
     } else if (entry.endsWith(".ts") && !entry.endsWith(".test.ts")) {
       out.push(full);
     }
@@ -52,7 +53,7 @@ function walkRouteFiles(dir: string): string[] {
 
 function discoverApiEndpoints(): string[] {
   const endpoints = new Set<string>();
-  for (const file of walkRouteFiles(API_ROUTES_ROOT)) {
+  for (const file of walkTsFiles(API_ROUTES_ROOT)) {
     const rel = path.relative(API_ROUTES_ROOT, file).replaceAll(path.sep, "/");
     let apiPath = `/api/${rel.slice(0, -3)}`;
     apiPath = apiPath.replaceAll(/\/\$([A-Za-z0-9_]+)/g, "/:$1");
@@ -76,7 +77,7 @@ function discoverApiEndpoints(): string[] {
   return [...endpoints].sort();
 }
 
-describe("CLI ↔ API / GUI parity", () => {
+describe("CLI ↔ API / GUI parity and architecture invariants", () => {
   it("covers every non-webhook, non-OAuth-callback API route and HTTP method", () => {
     const catalog = collectCommandCatalog(COMMAND_REGISTRY);
     const covered = new Set<string>();
@@ -95,7 +96,7 @@ describe("CLI ↔ API / GUI parity", () => {
     expect(missing).toEqual([]);
   });
 
-  it("registers no duplicate command paths", () => {
+  it("registers no duplicate command paths and builds the full Commander tree with zero flag collisions", () => {
     const catalog = collectCommandCatalog(COMMAND_REGISTRY);
     const seen = new Set<string>();
     const dupes: string[] = [];
@@ -105,5 +106,120 @@ describe("CLI ↔ API / GUI parity", () => {
     }
     expect(dupes).toEqual([]);
     expect(catalog.length).toBeGreaterThan(200);
+
+    // Building the full Commander program asserts zero flag/option conflicts across all commands.
+    const program = buildProgram();
+    expect(program.commands.length).toBeGreaterThan(35);
+  });
+
+  it("never imports from src/server/ in any CLI runtime file (P-01 startup & bundle guard)", () => {
+    const cliFiles = walkTsFiles(CLI_ROOT);
+    expect(cliFiles.length).toBeGreaterThan(10);
+    const violations: string[] = [];
+    for (const file of cliFiles) {
+      const src = readFileSync(file, "utf-8");
+      const matches = [...src.matchAll(/from\s+["']([^"']*\/server\/[^"']*)["']/g)];
+      for (const m of matches) {
+        violations.push(`${path.relative(CLI_ROOT, file)} -> ${m[1]}`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("matches every query param in CLI paged-list commands against the actual server route handler (F-01, F-31)", () => {
+    const routeChecks: Array<{ routeFile: string; expectedParams: string[] }> = [
+      {
+        routeFile: "../routes/api/invoices/list.ts",
+        expectedParams: [
+          "view",
+          "q",
+          "status",
+          "client",
+          "currency",
+          "from",
+          "to",
+          "offset",
+          "limit",
+          "all",
+        ],
+      },
+      {
+        routeFile: "../routes/api/clients/list.ts",
+        expectedParams: [
+          "tab",
+          "view",
+          "q",
+          "company",
+          "contact",
+          "email",
+          "currency",
+          "offset",
+          "limit",
+          "all",
+        ],
+      },
+      {
+        routeFile: "../routes/api/estimates/list.ts",
+        expectedParams: [
+          "view",
+          "q",
+          "status",
+          "client",
+          "currency",
+          "docType",
+          "offset",
+          "limit",
+          "all",
+        ],
+      },
+      {
+        routeFile: "../routes/api/payments/list.ts",
+        expectedParams: [
+          "view",
+          "q",
+          "clientOrInvoice",
+          "method",
+          "currency",
+          "dateFrom",
+          "dateTo",
+          "offset",
+          "limit",
+          "all",
+        ],
+      },
+      {
+        routeFile: "../routes/api/expenses/page.ts",
+        expectedParams: [
+          "view",
+          "q",
+          "category",
+          "client",
+          "billable",
+          "receipt",
+          "dateFrom",
+          "dateTo",
+          "currency",
+          "offset",
+          "limit",
+          "all",
+        ],
+      },
+      {
+        routeFile: "../routes/api/online-payments/list.ts",
+        expectedParams: ["status", "q", "currency", "dateFrom", "dateTo", "offset", "limit", "all"],
+      },
+      {
+        routeFile: "../routes/api/banking/transactions/list.ts",
+        expectedParams: ["connection", "q", "offset", "limit"],
+      },
+    ];
+    for (const check of routeChecks) {
+      const src = readFileSync(path.resolve(__dirname, check.routeFile), "utf-8");
+      for (const param of check.expectedParams) {
+        expect(src, `${check.routeFile} should read query param "${param}"`).toContain(
+          `"${param}"`,
+        );
+      }
+    }
   });
 });

@@ -30,7 +30,16 @@ export function parseSetValue(raw: string): unknown {
 }
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const ARRAY_INDEX_RE = /^(0|[1-9]\d*)$/;
 
+function isArrayIndex(part: string): boolean {
+  return ARRAY_INDEX_RE.test(part);
+}
+
+/**
+ * Set a dotted path inside a JSON body object, preserving and indexing arrays when a segment
+ * is a non-negative integer (e.g. `lines.0.unitCost=5`).
+ */
 export function setNestedValue(
   target: Record<string, unknown>,
   dottedPath: string,
@@ -40,19 +49,71 @@ export function setNestedValue(
   if (parts.length === 0) {
     throw new CliError(`Invalid --set key "${dottedPath}"`, ExitCode.USAGE);
   }
-  let cur: Record<string, unknown> = target;
+  for (const part of parts) {
+    if (UNSAFE_KEYS.has(part)) {
+      throw new CliError(`Unsafe key "${part}" in --set`, ExitCode.USAGE);
+    }
+  }
+
+  let cur: Record<string, unknown> | unknown[] = target;
   for (let i = 0; i < parts.length - 1; i++) {
     const k = parts[i]!;
-    if (UNSAFE_KEYS.has(k)) throw new CliError(`Unsafe key "${k}" in --set`, ExitCode.USAGE);
-    const existing = cur[k];
-    if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
-      cur[k] = {};
+    const nextIsIndex = isArrayIndex(parts[i + 1]!);
+
+    if (Array.isArray(cur)) {
+      if (!isArrayIndex(k)) {
+        throw new CliError(
+          `Cannot access non-numeric property "${k}" on an array in --set "${dottedPath}"`,
+          ExitCode.USAGE,
+        );
+      }
+      const idx = Number(k);
+      const existing = cur[idx];
+      if (!existing || typeof existing !== "object") {
+        cur[idx] = nextIsIndex ? [] : {};
+      }
+      cur = cur[idx] as Record<string, unknown> | unknown[];
+    } else {
+      const existing = Object.hasOwn(cur, k) ? cur[k] : undefined;
+      if (existing && typeof existing === "object") {
+        if (Array.isArray(existing) && !nextIsIndex) {
+          throw new CliError(
+            `Cannot access non-numeric property "${parts[i + 1]}" on array "${k}" in --set "${dottedPath}"`,
+            ExitCode.USAGE,
+          );
+        }
+        cur = existing as Record<string, unknown> | unknown[];
+      } else {
+        const nextContainer: Record<string, unknown> | unknown[] = nextIsIndex ? [] : {};
+        cur[k] = nextContainer;
+        cur = nextContainer;
+      }
     }
-    cur = cur[k] as Record<string, unknown>;
   }
+
   const leaf = parts[parts.length - 1]!;
-  if (UNSAFE_KEYS.has(leaf)) throw new CliError(`Unsafe key "${leaf}" in --set`, ExitCode.USAGE);
-  cur[leaf] = value;
+  if (Array.isArray(cur)) {
+    if (!isArrayIndex(leaf)) {
+      throw new CliError(
+        `Cannot set non-numeric property "${leaf}" on an array in --set "${dottedPath}"`,
+        ExitCode.USAGE,
+      );
+    }
+    cur[Number(leaf)] = value;
+  } else {
+    cur[leaf] = value;
+  }
+}
+
+function readJsonFile(filePath: string): string {
+  try {
+    return readFileSync(filePath, "utf-8");
+  } catch (err) {
+    throw new CliError(
+      `Could not read JSON file "${filePath}": ${(err as Error).message}`,
+      ExitCode.USAGE,
+    );
+  }
 }
 
 function loadJsonObject(raw: string, source: string): Record<string, unknown> {
@@ -76,7 +137,7 @@ export async function buildRequestBody(
   let base: Record<string, unknown> = {};
 
   if (global.dataFile) {
-    base = { ...base, ...loadJsonObject(readFileSync(global.dataFile, "utf-8"), global.dataFile) };
+    base = { ...base, ...loadJsonObject(readJsonFile(global.dataFile), global.dataFile) };
   }
 
   if (global.data !== undefined) {
@@ -85,7 +146,7 @@ export async function buildRequestBody(
       if (content.trim()) base = { ...base, ...loadJsonObject(content, "stdin") };
     } else if (global.data.startsWith("@")) {
       const filePath = global.data.slice(1);
-      base = { ...base, ...loadJsonObject(readFileSync(filePath, "utf-8"), filePath) };
+      base = { ...base, ...loadJsonObject(readJsonFile(filePath), filePath) };
     } else {
       base = { ...base, ...loadJsonObject(global.data, "--data") };
     }

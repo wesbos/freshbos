@@ -1,10 +1,59 @@
-import type { CommandGroup } from "../types";
+import type { CommandGroup, OptionSpec } from "../types";
 import {
   archiveLifecycleActions,
+  COMMON_PAGED_LIST_OPTIONS,
   endpointCommand,
-  PAGE_LIST_OPTIONS,
   resourceCrudCommands,
 } from "./crud";
+
+const EXPENSE_PAGE_OPTIONS: readonly OptionSpec[] = [
+  ...COMMON_PAGED_LIST_OPTIONS,
+  { name: "category", type: "string", description: "Filter by expense category" },
+  {
+    name: "archived",
+    type: "string",
+    choices: ["include"],
+    description: "Pass 'include' to include archived",
+  },
+  { name: "client", type: "string", description: "Filter by client sourceId" },
+  {
+    name: "billable",
+    type: "string",
+    choices: ["billable", "non-billable"],
+    description: "Filter by billable state",
+  },
+  {
+    name: "receipt",
+    type: "string",
+    choices: ["with-receipt", "no-receipt"],
+    description: "Filter by receipt presence",
+  },
+  { name: "from", type: "string", description: "Start date (YYYY-MM-DD, dateFrom)" },
+  { name: "to", type: "string", description: "End date (YYYY-MM-DD, dateTo)" },
+  { name: "merchant", type: "string", description: "Filter by merchant/vendor" },
+  { name: "exact", type: "boolean", description: "Require exact merchant match" },
+  { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
+];
+
+const EXPENSE_PAGE_QUERY_MAP: Record<string, string> = {
+  view: "view",
+  query: "q",
+  category: "category",
+  archived: "archived",
+  client: "client",
+  billable: "billable",
+  receipt: "receipt",
+  from: "dateFrom",
+  to: "dateTo",
+  merchant: "merchant",
+  exact: "exact",
+  currency: "currency",
+  sort: "sort",
+  dir: "dir",
+  limit: "limit",
+  offset: "offset",
+  all: "all",
+};
 
 export const expensesGroup: CommandGroup = {
   name: "expenses",
@@ -39,6 +88,8 @@ export const expensesGroup: CommandGroup = {
           type: "boolean",
           description: "Include archived and deleted expenses",
         },
+        { name: "page", type: "number", description: "1-indexed page number" },
+        { name: "page-size", type: "number", description: "Rows per page" },
         { name: "limit", type: "number", description: "Maximum rows" },
         { name: "offset", type: "number", description: "Offset" },
       ],
@@ -53,6 +104,7 @@ export const expensesGroup: CommandGroup = {
         limit: "limit",
         offset: "offset",
       },
+      booleanQueryStyle: "1",
       columns: [
         "sourceId",
         "date",
@@ -69,21 +121,9 @@ export const expensesGroup: CommandGroup = {
       summary: "List expenses using the paginated UI endpoint (/api/expenses/page)",
       method: "GET",
       path: "/api/expenses/page",
-      options: PAGE_LIST_OPTIONS,
-      queryMap: {
-        query: "q",
-        status: "status",
-        client: "clientSourceId",
-        project: "projectSourceId",
-        currency: "currency",
-        from: "from",
-        to: "to",
-        tab: "tab",
-        sort: "sort",
-        dir: "dir",
-        page: "page",
-        "page-size": "pageSize",
-      },
+      options: EXPENSE_PAGE_OPTIONS,
+      queryMap: EXPENSE_PAGE_QUERY_MAP,
+      booleanQueryStyle: "1",
     }),
     endpointCommand({
       name: "get",
@@ -94,7 +134,7 @@ export const expensesGroup: CommandGroup = {
     }),
     endpointCommand({
       name: "create",
-      summary: "Record a new business expense",
+      summary: "Record a new business expense (supports 1-step local --receipt upload)",
       method: "POST",
       path: "/api/expenses",
       options: [
@@ -108,7 +148,16 @@ export const expensesGroup: CommandGroup = {
         { name: "project", type: "string", description: "Project sourceId" },
         { name: "billable", type: "boolean", description: "Mark expense as billable to client" },
         { name: "personal", type: "boolean", description: "Mark expense as personal" },
-        { name: "receipt-file", type: "string", description: "Uploaded receipt fileSourceId" },
+        {
+          name: "receipt-file",
+          type: "string",
+          description: "Already-uploaded receipt fileSourceId",
+        },
+        {
+          name: "receipt",
+          type: "string",
+          description: "Local receipt file path to upload and attach in one step",
+        },
       ],
       bodyMap: {
         vendor: "vendor",
@@ -122,6 +171,20 @@ export const expensesGroup: CommandGroup = {
         billable: "billable",
         personal: "isPersonal",
         "receipt-file": "receiptFileSourceId",
+      },
+      async bodyTransform(ctx, body) {
+        const localReceipt = ctx.options.receipt as string | undefined;
+        if (localReceipt && !body.receiptFileSourceId && !ctx.global.dryRun) {
+          const uploaded = await ctx.client.uploadMultipart<Record<string, unknown>>(
+            "/api/files/upload",
+            localReceipt,
+            { fieldName: "file" },
+          );
+          const inner = (uploaded.data ?? uploaded) as Record<string, unknown>;
+          const fileId = (inner.sourceId ?? inner.id) as string | undefined;
+          if (fileId) body.receiptFileSourceId = fileId;
+        }
+        return body;
       },
     }),
     endpointCommand({
@@ -138,8 +201,10 @@ export const expensesGroup: CommandGroup = {
         { name: "category", type: "string", description: "Category sourceId" },
         { name: "notes", type: "string", description: "Notes" },
         { name: "client", type: "string", description: "Client sourceId" },
+        { name: "project", type: "string", description: "Project sourceId" },
         { name: "billable", type: "boolean", description: "Billable flag" },
-        { name: "expected-version", type: "string", description: "Optimistic concurrency version" },
+        { name: "personal", type: "boolean", description: "Personal expense flag" },
+        { name: "receipt-file", type: "string", description: "Uploaded receipt fileSourceId" },
       ],
       bodyMap: {
         vendor: "vendor",
@@ -149,8 +214,10 @@ export const expensesGroup: CommandGroup = {
         category: "categorySourceId",
         notes: "notes",
         client: "clientSourceId",
+        project: "projectSourceId",
         billable: "billable",
-        "expected-version": "expectedVersion",
+        personal: "isPersonal",
+        "receipt-file": "receiptFileSourceId",
       },
     }),
     endpointCommand({

@@ -1,10 +1,38 @@
 import type { CommandGroup, OptionSpec } from "../types";
 import {
   archiveLifecycleActions,
+  COMMON_PAGED_LIST_OPTIONS,
   endpointCommand,
   multipartUploadCommand,
   resourceCrudCommands,
 } from "./crud";
+
+const ESTIMATE_LIST_OPTIONS: readonly OptionSpec[] = [
+  ...COMMON_PAGED_LIST_OPTIONS,
+  { name: "status", type: "string", description: "Filter by status" },
+  { name: "client", type: "string", description: "Filter by client sourceId" },
+  { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
+  {
+    name: "doc-type",
+    type: "string",
+    choices: ["estimate", "proposal"],
+    description: "Filter by document type (estimate or proposal)",
+  },
+];
+
+const ESTIMATE_LIST_QUERY_MAP: Record<string, string> = {
+  view: "view",
+  query: "q",
+  status: "status",
+  client: "client",
+  currency: "currency",
+  "doc-type": "docType",
+  sort: "sort",
+  dir: "dir",
+  limit: "limit",
+  offset: "offset",
+  all: "all",
+};
 
 const ESTIMATE_OPTIONS: readonly OptionSpec[] = [
   { name: "client", type: "string", description: "Client sourceId" },
@@ -36,6 +64,8 @@ export const estimatesGroup: CommandGroup = {
       singular: "estimate",
       plural: "estimates",
       listPath: "/api/estimates/list",
+      listOptions: ESTIMATE_LIST_OPTIONS,
+      listQueryMap: ESTIMATE_LIST_QUERY_MAP,
       columns: [
         "sourceId",
         "estimateNumber",
@@ -77,7 +107,6 @@ export const estimatesGroup: CommandGroup = {
           action: "convert_to_project",
           summary: "Convert an estimate into a new project",
         },
-        { name: "share-link", action: "share_link", summary: "Generate or fetch the share link" },
         {
           name: "duplicate",
           action: "duplicate",
@@ -100,15 +129,17 @@ export const estimatesGroup: CommandGroup = {
     }),
     endpointCommand({
       name: "pdf",
-      summary: "Download an estimate as a PDF file",
+      summary: "Download an estimate as a binary PDF file",
       method: "GET",
       path: "/api/estimates/:sourceId/pdf",
       args: [{ name: "sourceId", description: "Estimate sourceId", required: true }],
+      staticQuery: { download: "1" },
       binary: true,
     }),
     endpointCommand({
-      name: "share-link-get",
-      summary: "Get the public share link for an estimate",
+      name: "share-link",
+      aliases: ["share-link-get"],
+      summary: "Get the public share link for an estimate (does not mark drafts as sent)",
       method: "GET",
       path: "/api/estimates/:sourceId/share-link",
       args: [{ name: "sourceId", description: "Estimate sourceId", required: true }],

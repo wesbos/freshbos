@@ -30,14 +30,6 @@ export const filesGroup: CommandGroup = {
       name: "upload",
       summary: "Upload a receipt, logo or document file (up to 10 MB)",
       path: "/api/files/upload",
-      options: [
-        {
-          name: "purpose",
-          type: "string",
-          description: "Optional upload purpose (e.g. receipt, logo, inbox)",
-        },
-      ],
-      extraFieldsMap: { purpose: "purpose" },
     }),
     endpointCommand({
       name: "download",

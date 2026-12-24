@@ -4,14 +4,17 @@ import path from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { buildRequestBody, parseSetValue, setNestedValue } from "./body";
 import type { GlobalOptions } from "./types";
-import { CliError } from "./types";
+import { CliError, ExitCode } from "./types";
 
 function makeGlobal(overrides: Partial<GlobalOptions> = {}): GlobalOptions {
   return {
+    tokenStdin: false,
     includeRaw: false,
     dryRun: false,
     quiet: false,
     set: [],
+    retry: true,
+    allowInsecureHttp: false,
     help: false,
     version: false,
     verbose: false,
@@ -52,12 +55,42 @@ describe("CLI request body assembly", () => {
     }
   });
 
+  it("supports array indexing in --set without clobbering arrays into objects (F-10)", async () => {
+    const body = await buildRequestBody(
+      makeGlobal({
+        data: JSON.stringify({
+          lines: [
+            { name: "Design", qty: 1, unitCost: 100 },
+            { name: "Dev", qty: 2, unitCost: 200 },
+          ],
+        }),
+        set: ["lines.0.unitCost=250", "lines.1.qty=3", "tags.0=urgent"],
+      }),
+      async () => "",
+    );
+    expect(Array.isArray(body.lines)).toBe(true);
+    expect(body.lines).toEqual([
+      { name: "Design", qty: 1, unitCost: 250 },
+      { name: "Dev", qty: 3, unitCost: 200 },
+    ]);
+    expect(body.tags).toEqual(["urgent"]);
+  });
+
   it("reads JSON from stdin with --data @-", async () => {
     const body = await buildRequestBody(
       makeGlobal({ data: "@-" }),
       async () => '{"organization":"Acme Inc."}',
     );
     expect(body).toEqual({ organization: "Acme Inc." });
+  });
+
+  it("throws ExitCode.USAGE when --data-file does not exist", async () => {
+    await expect(
+      buildRequestBody(
+        makeGlobal({ dataFile: "/nonexistent/bosbooks-missing.json" }),
+        async () => "",
+      ),
+    ).rejects.toMatchObject({ exitCode: ExitCode.USAGE });
   });
 
   it("parses typed --set values safely and blocks prototype pollution", () => {
@@ -68,5 +101,6 @@ describe("CLI request body assembly", () => {
 
     const target: Record<string, unknown> = {};
     expect(() => setNestedValue(target, "__proto__.polluted", true)).toThrow(CliError);
+    expect(() => setNestedValue(target, "a.constructor.x", true)).toThrow(CliError);
   });
 });

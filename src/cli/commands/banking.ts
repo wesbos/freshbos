@@ -1,10 +1,32 @@
-import type { CommandGroup } from "../types";
-import {
-  endpointCommand,
-  multipartUploadCommand,
-  PAGE_LIST_OPTIONS,
-  resourceCrudCommands,
-} from "./crud";
+import { LONG_OPERATION_TIMEOUT_MS } from "../client";
+import type { CommandGroup, OptionSpec } from "../types";
+import { CliError, ExitCode } from "../types";
+import { endpointCommand, multipartUploadCommand, resourceCrudCommands } from "./crud";
+
+const BANK_TX_LIST_OPTIONS: readonly OptionSpec[] = [
+  {
+    name: "connection",
+    type: "string",
+    description:
+      "Bank connection sourceId (required to list transactions; omit to fetch per-connection counts)",
+  },
+  { name: "query", alias: "Q", type: "string", description: "Free-text search filter (q)" },
+  {
+    name: "page",
+    type: "number",
+    description: "1-indexed page number (converted to offset/limit)",
+  },
+  { name: "page-size", type: "number", description: "Rows per page" },
+  { name: "limit", type: "number", description: "Maximum number of rows" },
+  { name: "offset", type: "number", description: "Row offset" },
+];
+
+const BANK_TX_LIST_QUERY_MAP: Record<string, string> = {
+  connection: "connection",
+  query: "q",
+  limit: "limit",
+  offset: "offset",
+};
 
 export const bankingGroup: CommandGroup = {
   name: "banking",
@@ -18,19 +40,46 @@ export const bankingGroup: CommandGroup = {
       path: "/api/banking/import-statement",
       options: [
         { name: "connection", type: "string", description: "Bank connection sourceId" },
-        { name: "currency", type: "string", description: "3-letter currency code" },
+        { name: "format", type: "string", description: "Statement format (csv, ofx, qfx)" },
+        {
+          name: "institution",
+          type: "string",
+          description: "Institution name (when creating connection)",
+        },
+        { name: "account-name", type: "string", description: "Account display name" },
+        {
+          name: "currency",
+          type: "string",
+          description: "Default 3-letter currency code (defaultCurrency)",
+        },
+        {
+          name: "auto-expenses",
+          type: "boolean",
+          description:
+            "Auto-convert outflows to expenses (pass --no-auto-expenses to import bank lines only)",
+        },
         { name: "amount-sign", type: "string", description: "Amount sign convention" },
         {
           name: "import-from",
           type: "string",
           description: "Only import transactions on/after YYYY-MM-DD",
         },
+        {
+          name: "import-duplicates",
+          type: "boolean",
+          description: "Import rows flagged as possible duplicates",
+        },
       ],
       extraFieldsMap: {
         connection: "bankConnectionSourceId",
-        currency: "currencyCode",
+        format: "format",
+        institution: "institutionName",
+        "account-name": "accountName",
+        currency: "defaultCurrency",
+        "auto-expenses": "autoConvertExpenses",
         "amount-sign": "amountSign",
         "import-from": "importFrom",
+        "import-duplicates": "importPossibleDuplicates",
       },
     }),
     multipartUploadCommand({
@@ -125,6 +174,7 @@ export const bankingGroup: CommandGroup = {
           ],
           bodyMap: { reconnect: "reconnect", "import-from": "importFrom" },
           sendEmptyObject: true,
+          timeoutMs: LONG_OPERATION_TIMEOUT_MS,
         }),
         endpointCommand({
           name: "ledger-account",
@@ -190,7 +240,8 @@ export const bankingGroup: CommandGroup = {
       commands: [
         endpointCommand({
           name: "connect",
-          summary: "Connect a SimpleFIN setup token or access URL",
+          summary:
+            "Connect a SimpleFIN setup token or access URL (prefer --data @- for credentials)",
           method: "POST",
           path: "/api/banking/simplefin/connect",
           options: [
@@ -203,6 +254,7 @@ export const bankingGroup: CommandGroup = {
             "access-url": "accessUrl",
             "import-from": "importFrom",
           },
+          timeoutMs: LONG_OPERATION_TIMEOUT_MS,
         }),
       ],
     },
@@ -216,11 +268,8 @@ export const bankingGroup: CommandGroup = {
           singular: "bank transaction",
           plural: "bank transactions",
           listPath: "/api/banking/transactions/list",
-          listOptions: [
-            ...PAGE_LIST_OPTIONS,
-            { name: "connection", type: "string", description: "Filter by bankConnectionSourceId" },
-            { name: "matched", type: "string", description: "Filter by match status" },
-          ],
+          listOptions: BANK_TX_LIST_OPTIONS,
+          listQueryMap: BANK_TX_LIST_QUERY_MAP,
           columns: [
             "sourceId",
             "date",
@@ -234,9 +283,21 @@ export const bankingGroup: CommandGroup = {
             { name: "connection", type: "string", description: "Bank connection sourceId" },
             { name: "date", type: "string", description: "Transaction date (YYYY-MM-DD)" },
             {
+              name: "in",
+              type: "number",
+              description:
+                "Money IN / deposit amount (positive number; stored as negative per BosBooks convention)",
+            },
+            {
+              name: "out",
+              type: "number",
+              description: "Money OUT / withdrawal amount (positive number; stored as positive)",
+            },
+            {
               name: "amount",
               type: "number",
-              description: "Amount (negative = money in/deposit, positive = money out/expense)",
+              description:
+                "Raw signed amount (negative = money in/deposit, positive = money out/expense)",
             },
             { name: "currency", type: "string", description: "3-letter currency code" },
             { name: "merchant", type: "string", description: "Merchant / counterparty" },
@@ -249,6 +310,24 @@ export const bankingGroup: CommandGroup = {
             currency: "currencyCode",
             merchant: "merchant",
             description: "description",
+          },
+          createTransform(ctx, body) {
+            const hasIn = ctx.explicitOptions.has("in");
+            const hasOut = ctx.explicitOptions.has("out");
+            const hasAmount = ctx.explicitOptions.has("amount");
+            const count = Number(hasIn) + Number(hasOut) + Number(hasAmount);
+            if (count > 1) {
+              throw new CliError(
+                "Pass only one of --in, --out, or --amount when creating a bank transaction",
+                ExitCode.USAGE,
+              );
+            }
+            if (hasIn) {
+              body.amount = -Math.abs(Number(ctx.options.in));
+            } else if (hasOut) {
+              body.amount = Math.abs(Number(ctx.options.out));
+            }
+            return body;
           },
         }),
         endpointCommand({
@@ -303,6 +382,15 @@ export const bankingGroup: CommandGroup = {
           args: [
             { name: "transactionId", description: "Bank transaction sourceId", required: true },
           ],
+          options: [
+            {
+              name: "matches",
+              type: "json",
+              description:
+                'JSON array of match targets (e.g. \'[{"type":"payment","sourceId":"1"}]\')',
+            },
+          ],
+          bodyMap: { matches: "matches" },
         }),
         endpointCommand({
           name: "unmatch",
@@ -331,6 +419,21 @@ export const bankingGroup: CommandGroup = {
           args: [
             { name: "transactionId", description: "Bank transaction sourceId", required: true },
           ],
+          options: [
+            { name: "vendor", type: "string", description: "Vendor name" },
+            { name: "category", type: "string", description: "Expense category sourceId" },
+            { name: "notes", type: "string", description: "Expense notes" },
+            { name: "client", type: "string", description: "Client sourceId (when billable)" },
+            { name: "billable", type: "boolean", description: "Mark expense billable" },
+          ],
+          bodyMap: {
+            vendor: "vendor",
+            category: "categorySourceId",
+            notes: "notes",
+            client: "clientSourceId",
+            billable: "billable",
+          },
+          sendEmptyObject: true,
         }),
         endpointCommand({
           name: "create-income",
@@ -340,6 +443,13 @@ export const bankingGroup: CommandGroup = {
           args: [
             { name: "transactionId", description: "Bank transaction sourceId", required: true },
           ],
+          options: [
+            { name: "source", type: "string", description: "Income source / payer" },
+            { name: "category", type: "string", description: "Income category name" },
+            { name: "note", type: "string", description: "Notes" },
+          ],
+          bodyMap: { source: "source", category: "categoryName", note: "note" },
+          sendEmptyObject: true,
         }),
         endpointCommand({
           name: "transfer",
@@ -349,6 +459,23 @@ export const bankingGroup: CommandGroup = {
           args: [
             { name: "transactionId", description: "Bank transaction sourceId", required: true },
           ],
+          options: [
+            {
+              name: "counterpart",
+              type: "string",
+              description: "Counterpart bank transaction sourceId",
+            },
+            {
+              name: "account",
+              type: "string",
+              description: "Destination / counterpart ledger account sourceId",
+            },
+          ],
+          bodyMap: {
+            counterpart: "counterpartTransactionSourceId",
+            account: "counterpartAccountSourceId",
+          },
+          sendEmptyObject: true,
         }),
         endpointCommand({
           name: "ai-category",
@@ -454,11 +581,14 @@ export const bankingGroup: CommandGroup = {
             {
               name: "cleared",
               type: "boolean",
-              default: true,
-              description: "Set cleared true/false",
+              description: "Set cleared true/false (defaults to true unless set in --data)",
             },
           ],
           bodyMap: { tx: "transactionSourceIds", cleared: "cleared" },
+          bodyTransform(_ctx, body) {
+            if (body.cleared === undefined) body.cleared = true;
+            return body;
+          },
         }),
         endpointCommand({
           name: "finish",

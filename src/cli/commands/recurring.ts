@@ -18,6 +18,28 @@ export const recurringGroup: CommandGroup = {
       "currencyCode",
       "amount",
     ],
+    createOptions: [
+      { name: "client", type: "string", description: "Client sourceId" },
+      {
+        name: "frequency",
+        type: "string",
+        description: "Recurrence frequency (weekly, monthly, yearly, etc.)",
+      },
+      { name: "next-issue-date", type: "string", description: "Next issue date (YYYY-MM-DD)" },
+      { name: "currency", type: "string", description: "3-letter currency code" },
+      { name: "notes", type: "string", description: "Invoice notes" },
+      { name: "terms", type: "string", description: "Payment terms" },
+      { name: "lines", type: "json", description: "Line items as JSON array" },
+    ],
+    createOptionMap: {
+      client: "clientSourceId",
+      frequency: "frequency",
+      "next-issue-date": "nextIssueDate",
+      currency: "currencyCode",
+      notes: "notes",
+      terms: "terms",
+      lines: "lines",
+    },
     includeHistory: true,
     actions: [
       {
@@ -41,6 +63,22 @@ export const retainersGroup: CommandGroup = {
       singular: "retainer",
       plural: "retainers",
       columns: ["sourceId", "clientSourceId", "title", "status", "currencyCode", "amount"],
+      createOptions: [
+        { name: "client", type: "string", description: "Client sourceId" },
+        { name: "title", type: "string", description: "Retainer title" },
+        { name: "amount", type: "number", description: "Retainer fee per period" },
+        { name: "currency", type: "string", description: "3-letter currency code" },
+        { name: "start-date", type: "string", description: "Start date (YYYY-MM-DD)" },
+        { name: "hours", type: "number", description: "Included hours per period" },
+      ],
+      createOptionMap: {
+        client: "clientSourceId",
+        title: "title",
+        amount: "amount",
+        currency: "currencyCode",
+        "start-date": "startDate",
+        hours: "hours",
+      },
       includeHistory: true,
       actions: [
         {

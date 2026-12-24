@@ -1,10 +1,59 @@
+import { randomUUID } from "node:crypto";
 import type { CommandGroup, OptionSpec } from "../types";
 import {
   archiveLifecycleActions,
+  COMMON_PAGED_LIST_OPTIONS,
   endpointCommand,
   multipartUploadCommand,
   resourceCrudCommands,
 } from "./crud";
+
+const INVOICE_LIST_OPTIONS: readonly OptionSpec[] = [
+  ...COMMON_PAGED_LIST_OPTIONS,
+  {
+    name: "status",
+    type: "string",
+    description: "Filter by status (draft, sent, viewed, partial, paid, overdue)",
+  },
+  { name: "client", type: "string", description: "Filter by client sourceId" },
+  { name: "template", type: "string", description: "Filter by recurring template sourceId" },
+  { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
+  { name: "from", type: "string", description: "Issue date start (YYYY-MM-DD)" },
+  { name: "to", type: "string", description: "Issue date end (YYYY-MM-DD)" },
+  {
+    name: "bucket",
+    type: "string",
+    choices: ["overdue", "outstanding", "draft"],
+    description: "Filter by KPI bucket (overdue, outstanding, draft)",
+  },
+  { name: "aging", type: "string", description: "Filter by aging bucket" },
+  { name: "kpi-currency", type: "string", description: "Currency for summary KPI totals" },
+  { name: "owed", type: "boolean", description: "Only invoices with an outstanding balance" },
+  { name: "numbers", type: "string", description: "Comma-separated invoice numbers to match" },
+  { name: "any-status", type: "boolean", description: "Include any invoice status" },
+];
+
+const INVOICE_LIST_QUERY_MAP: Record<string, string> = {
+  view: "view",
+  query: "q",
+  status: "status",
+  client: "client",
+  template: "template",
+  currency: "currency",
+  from: "from",
+  to: "to",
+  bucket: "bucket",
+  aging: "aging",
+  "kpi-currency": "kpiCurrency",
+  sort: "sort",
+  dir: "dir",
+  limit: "limit",
+  offset: "offset",
+  all: "all",
+  owed: "owed",
+  numbers: "numbers",
+  "any-status": "anyStatus",
+};
 
 const INVOICE_OPTIONS: readonly OptionSpec[] = [
   { name: "client", type: "string", description: "Client sourceId" },
@@ -46,6 +95,8 @@ export const invoicesGroup: CommandGroup = {
       singular: "invoice",
       plural: "invoices",
       listPath: "/api/invoices/list",
+      listOptions: INVOICE_LIST_OPTIONS,
+      listQueryMap: INVOICE_LIST_QUERY_MAP,
       columns: [
         "sourceId",
         "invoiceNumber",
@@ -78,11 +129,6 @@ export const invoicesGroup: CommandGroup = {
           optionMap: { to: "to", subject: "subject", message: "message" },
         },
         { name: "remind", action: "send_reminder", summary: "Send a payment reminder email" },
-        {
-          name: "share-link",
-          action: "share_link",
-          summary: "Create or fetch the client share link",
-        },
         {
           name: "duplicate",
           action: "duplicate",
@@ -130,24 +176,34 @@ export const invoicesGroup: CommandGroup = {
     }),
     endpointCommand({
       name: "pdf",
-      summary: "Download an invoice as a PDF file",
+      summary: "Download an invoice as a binary PDF file",
       method: "GET",
       path: "/api/invoices/:sourceId/pdf",
       args: [{ name: "sourceId", description: "Invoice sourceId", required: true }],
+      staticQuery: { download: "1" },
       binary: true,
     }),
     endpointCommand({
       name: "print",
-      summary: "Download a combined print PDF for multiple invoices",
+      summary: "Download combined printable HTML for up to 50 invoices",
       method: "GET",
       path: "/api/invoices/print",
-      options: [{ name: "ids", type: "string", description: "Comma-separated invoice sourceIds" }],
-      queryMap: { ids: "ids" },
+      options: [
+        { name: "ids", type: "string", description: "Comma-separated invoice sourceIds" },
+        {
+          name: "auto-print",
+          type: "boolean",
+          description: "Include print dialog trigger (?print=1)",
+        },
+      ],
+      queryMap: { ids: "ids", "auto-print": "print" },
+      booleanQueryStyle: "1",
       binary: true,
     }),
     endpointCommand({
-      name: "share-link-get",
-      summary: "Get the public share link for an invoice",
+      name: "share-link",
+      aliases: ["share-link-get"],
+      summary: "Get the public client share link for an invoice (does not mark drafts as sent)",
       method: "GET",
       path: "/api/invoices/:sourceId/share-link",
       args: [{ name: "sourceId", description: "Invoice sourceId", required: true }],
@@ -228,7 +284,7 @@ export const invoicesGroup: CommandGroup = {
     },
     {
       name: "autopay",
-      summary: "Inspect and configure AutoPay on an invoice",
+      summary: "Inspect AutoPay status or retry charging a client's card on an invoice",
       commands: [
         endpointCommand({
           name: "get",
@@ -238,11 +294,12 @@ export const invoicesGroup: CommandGroup = {
           args: [{ name: "sourceId", description: "Invoice sourceId", required: true }],
         }),
         endpointCommand({
-          name: "set",
-          summary: "Enable, update or disable AutoPay on an invoice",
+          name: "retry",
+          summary: "Retry charging the client's saved card via AutoPay (charges the card)",
           method: "POST",
           path: "/api/invoices/:sourceId/autopay",
           args: [{ name: "sourceId", description: "Invoice sourceId", required: true }],
+          sendEmptyObject: true,
         }),
       ],
     },
@@ -259,10 +316,34 @@ export const invoicesGroup: CommandGroup = {
         }),
         endpointCommand({
           name: "run",
-          summary: "Initiate a card charge for an invoice",
+          summary: "Initiate a card charge PaymentIntent for an invoice",
           method: "POST",
           path: "/api/invoices/:sourceId/charge",
           args: [{ name: "sourceId", description: "Invoice sourceId", required: true }],
+          options: [
+            { name: "amount", type: "number", description: "Optional partial charge amount" },
+            {
+              name: "request-id",
+              type: "string",
+              description: "Idempotency requestId (auto-generated UUID if omitted)",
+            },
+            {
+              name: "save-card",
+              type: "boolean",
+              description: "Save the card on file for future charges",
+            },
+          ],
+          bodyMap: {
+            amount: "amount",
+            "request-id": "requestId",
+            "save-card": "saveCard",
+          },
+          bodyTransform(_ctx, body) {
+            if (!body.requestId) {
+              body.requestId = `chg_${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+            }
+            return body;
+          },
         }),
         endpointCommand({
           name: "confirm",
@@ -270,6 +351,14 @@ export const invoicesGroup: CommandGroup = {
           method: "POST",
           path: "/api/invoices/:sourceId/charge/confirm",
           args: [{ name: "sourceId", description: "Invoice sourceId", required: true }],
+          options: [
+            {
+              name: "payment-intent",
+              type: "string",
+              description: "Stripe PaymentIntent ID (pi_...)",
+            },
+          ],
+          bodyMap: { "payment-intent": "paymentIntentId" },
         }),
         endpointCommand({
           name: "pending",

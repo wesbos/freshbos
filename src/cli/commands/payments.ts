@@ -1,10 +1,87 @@
-import type { CommandGroup } from "../types";
+import { randomUUID } from "node:crypto";
+import type { CommandGroup, OptionSpec } from "../types";
 import {
   archiveLifecycleActions,
+  COMMON_PAGED_LIST_OPTIONS,
   endpointCommand,
-  PAGE_LIST_OPTIONS,
   resourceCrudCommands,
 } from "./crud";
+
+const PAYMENT_LIST_OPTIONS: readonly OptionSpec[] = [
+  ...COMMON_PAGED_LIST_OPTIONS,
+  { name: "client", type: "string", description: "Filter by client name/ID (clientOrInvoice)" },
+  { name: "invoice", type: "string", description: "Filter by invoice number/ID (clientOrInvoice)" },
+  {
+    name: "client-or-invoice",
+    type: "string",
+    description: "Filter by client or invoice query (clientOrInvoice)",
+  },
+  { name: "method", type: "string", description: "Filter by payment method" },
+  { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
+  { name: "from", type: "string", description: "Start payment date (YYYY-MM-DD, dateFrom)" },
+  { name: "to", type: "string", description: "End payment date (YYYY-MM-DD, dateTo)" },
+  { name: "checkout", type: "boolean", description: "Only checkout link payments" },
+];
+
+const PAYMENT_LIST_QUERY_MAP: Record<string, string> = {
+  view: "view",
+  query: "q",
+  "client-or-invoice": "clientOrInvoice",
+  client: "clientOrInvoice",
+  invoice: "clientOrInvoice",
+  method: "method",
+  currency: "currency",
+  from: "dateFrom",
+  to: "dateTo",
+  checkout: "checkout",
+  sort: "sort",
+  dir: "dir",
+  limit: "limit",
+  offset: "offset",
+  all: "all",
+};
+
+const ONLINE_PAYMENT_LIST_OPTIONS: readonly OptionSpec[] = [
+  { name: "query", alias: "Q", type: "string", description: "Free-text search query (q)" },
+  { name: "status", type: "string", description: "Filter by online payment status" },
+  { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
+  { name: "from", type: "string", description: "Start date (YYYY-MM-DD, dateFrom)" },
+  { name: "to", type: "string", description: "End date (YYYY-MM-DD, dateTo)" },
+  { name: "dir", type: "string", choices: ["asc", "desc"], description: "Sort direction" },
+  { name: "page", type: "number", description: "1-indexed page number" },
+  { name: "page-size", type: "number", description: "Rows per page" },
+  { name: "limit", type: "number", description: "Maximum number of rows" },
+  { name: "offset", type: "number", description: "Row offset" },
+  { name: "all", type: "boolean", description: "Return all matching rows" },
+];
+
+const ONLINE_PAYMENT_QUERY_MAP: Record<string, string> = {
+  query: "q",
+  status: "status",
+  currency: "currency",
+  from: "dateFrom",
+  to: "dateTo",
+  dir: "dir",
+  limit: "limit",
+  offset: "offset",
+  all: "all",
+};
+
+const INCOME_TAB_LIST_OPTIONS: readonly OptionSpec[] = [
+  ...COMMON_PAGED_LIST_OPTIONS,
+  { name: "ids", type: "string", description: "Comma-separated sourceIds to filter" },
+];
+
+const INCOME_TAB_QUERY_MAP: Record<string, string> = {
+  view: "view",
+  query: "q",
+  sort: "sort",
+  dir: "dir",
+  limit: "limit",
+  offset: "offset",
+  all: "all",
+  ids: "ids",
+};
 
 export const paymentsGroup: CommandGroup = {
   name: "payments",
@@ -16,6 +93,8 @@ export const paymentsGroup: CommandGroup = {
       singular: "payment",
       plural: "payments",
       listPath: "/api/payments/list",
+      listOptions: PAYMENT_LIST_OPTIONS,
+      listQueryMap: PAYMENT_LIST_QUERY_MAP,
       columns: [
         "sourceId",
         "invoiceSourceId",
@@ -38,10 +117,16 @@ export const paymentsGroup: CommandGroup = {
         { name: "currency", type: "string", description: "3-letter currency code" },
         { name: "note", type: "string", description: "Payment note" },
         {
+          name: "expected-outstanding",
+          type: "number",
+          description:
+            "Optimistic balance guard: fail with 409 if the invoice outstanding balance has changed (prevents duplicate payment races)",
+        },
+        {
           name: "send-notification",
           type: "boolean",
-          default: false,
-          description: "Email client payment receipt notification",
+          description:
+            "Email client payment receipt notification (--no-send-notification to suppress)",
         },
       ],
       createOptionMap: {
@@ -52,6 +137,7 @@ export const paymentsGroup: CommandGroup = {
         type: "type",
         currency: "currencyCode",
         note: "note",
+        "expected-outstanding": "expectedOutstanding",
         "send-notification": "sendClientNotification",
       },
       includeHistory: true,
@@ -66,16 +152,36 @@ export const paymentsGroup: CommandGroup = {
     }),
     endpointCommand({
       name: "refund",
-      summary: "Issue a full or partial refund for a payment",
+      summary: "Issue a full or partial refund for an online (Stripe) payment",
       method: "POST",
       path: "/api/payments/:sourceId/refund",
       args: [{ name: "sourceId", description: "Payment sourceId", required: true }],
       options: [
-        { name: "amount", type: "number", description: "Refund amount" },
-        { name: "date", type: "string", description: "Refund date (YYYY-MM-DD)" },
-        { name: "note", type: "string", description: "Refund reason / note" },
+        {
+          name: "amount",
+          type: "number",
+          description: "Optional partial refund amount (omit for full refund)",
+        },
+        {
+          name: "reason",
+          type: "string",
+          choices: ["duplicate", "fraudulent", "requested_by_customer"],
+          description: "Stripe refund reason",
+        },
+        {
+          name: "request-id",
+          type: "string",
+          description:
+            "Idempotency requestId (auto-generated if omitted so retries cannot double-refund)",
+        },
       ],
-      bodyMap: { amount: "amount", date: "date", note: "note" },
+      bodyMap: { amount: "amount", reason: "reason", "request-id": "requestId" },
+      bodyTransform(_ctx, body) {
+        if (!body.requestId) {
+          body.requestId = `ref_${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+        }
+        return body;
+      },
     }),
     endpointCommand({
       name: "thank-you-preview",
@@ -103,17 +209,9 @@ export const paymentsGroup: CommandGroup = {
       summary: "List online payments (Stripe / PayPal)",
       method: "GET",
       path: "/api/online-payments/list",
-      options: PAGE_LIST_OPTIONS,
-      queryMap: {
-        query: "q",
-        status: "status",
-        client: "clientSourceId",
-        currency: "currency",
-        from: "from",
-        to: "to",
-        page: "page",
-        "page-size": "pageSize",
-      },
+      options: ONLINE_PAYMENT_LIST_OPTIONS,
+      queryMap: ONLINE_PAYMENT_QUERY_MAP,
+      booleanQueryStyle: "1",
     }),
   ],
 };
@@ -127,6 +225,8 @@ export const creditNotesGroup: CommandGroup = {
     singular: "credit note",
     plural: "credit notes",
     listPath: "/api/credit-notes/list",
+    listOptions: INCOME_TAB_LIST_OPTIONS,
+    listQueryMap: INCOME_TAB_QUERY_MAP,
     columns: [
       "sourceId",
       "creditNumber",
@@ -169,6 +269,8 @@ export const otherIncomeGroup: CommandGroup = {
     singular: "other income entry",
     plural: "other income entries",
     listPath: "/api/other-income/list",
+    listOptions: INCOME_TAB_LIST_OPTIONS,
+    listQueryMap: INCOME_TAB_QUERY_MAP,
     columns: ["sourceId", "date", "source", "categoryName", "currencyCode", "amount"],
     createOptions: [
       { name: "source", type: "string", description: "Income source / payer" },

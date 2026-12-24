@@ -1,5 +1,49 @@
 import type { CommandGroup, OptionSpec } from "../types";
-import { archiveLifecycleActions, endpointCommand, resourceCrudCommands } from "./crud";
+import {
+  archiveLifecycleActions,
+  COMMON_PAGED_LIST_OPTIONS,
+  endpointCommand,
+  resourceCrudCommands,
+} from "./crud";
+
+const CLIENT_LIST_OPTIONS: readonly OptionSpec[] = [
+  ...COMMON_PAGED_LIST_OPTIONS,
+  {
+    name: "tab",
+    type: "string",
+    choices: ["clients", "emails"],
+    description: "Clients page tab (clients or emails)",
+  },
+  { name: "company", type: "string", description: "Filter by company / organization name" },
+  { name: "contact", type: "string", description: "Filter by contact name" },
+  { name: "email", type: "string", description: "Filter by email address" },
+  { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
+  {
+    name: "balance-status",
+    type: "string",
+    description: "Filter by balance status (overdue, outstanding, credit, zero)",
+  },
+  { name: "kpi-currency", type: "string", description: "Currency for summary KPI totals" },
+  { name: "full", type: "boolean", description: "Include full client payload fields" },
+];
+
+const CLIENT_LIST_QUERY_MAP: Record<string, string> = {
+  tab: "tab",
+  view: "view",
+  query: "q",
+  company: "company",
+  contact: "contact",
+  email: "email",
+  currency: "currency",
+  "balance-status": "balanceStatus",
+  "kpi-currency": "kpiCurrency",
+  sort: "sort",
+  dir: "dir",
+  limit: "limit",
+  offset: "offset",
+  all: "all",
+  full: "full",
+};
 
 const CLIENT_FIELDS: readonly OptionSpec[] = [
   { name: "organization", type: "string", description: "Client organization / company name" },
@@ -45,6 +89,8 @@ export const clientsGroup: CommandGroup = {
       singular: "client",
       plural: "clients",
       listPath: "/api/clients/list",
+      listOptions: CLIENT_LIST_OPTIONS,
+      listQueryMap: CLIENT_LIST_QUERY_MAP,
       columns: ["sourceId", "organization", "firstName", "lastName", "email", "currencyCode"],
       createOptions: CLIENT_FIELDS,
       createOptionMap: CLIENT_MAP,
@@ -65,7 +111,8 @@ export const clientsGroup: CommandGroup = {
     }),
     endpointCommand({
       name: "statement",
-      summary: "Get a client account statement",
+      summary:
+        "Get a client account statement as JSON (default), PDF (--pdf), or printable HTML (--html)",
       method: "GET",
       path: "/api/clients/:sourceId/statement",
       args: [{ name: "sourceId", description: "Client sourceId", required: true }],
@@ -73,8 +120,20 @@ export const clientsGroup: CommandGroup = {
         { name: "start", type: "string", description: "Statement start date (YYYY-MM-DD)" },
         { name: "end", type: "string", description: "Statement end date (YYYY-MM-DD)" },
         { name: "currency", type: "string", description: "Currency code" },
+        { name: "pdf", type: "boolean", description: "Download statement as a binary PDF file" },
+        { name: "html", type: "boolean", description: "Download statement as printable HTML" },
       ],
       queryMap: { start: "start", end: "end", currency: "currency" },
+      queryTransform(ctx, query) {
+        if (ctx.options.pdf) {
+          return { ...query, format: "pdf", download: "1" };
+        }
+        if (ctx.options.html) {
+          return query;
+        }
+        return { ...query, format: "json" };
+      },
+      isBinary: (ctx) => Boolean(ctx.options.pdf || ctx.options.html),
     }),
     endpointCommand({
       name: "merge",
@@ -99,12 +158,10 @@ export const clientsGroup: CommandGroup = {
     }),
     endpointCommand({
       name: "portal-invite",
-      summary: "Send a client portal invitation email",
+      summary: "Send a client portal invitation email to the client's primary email",
       method: "POST",
       path: "/api/clients/:sourceId/portal-invite",
       args: [{ name: "sourceId", description: "Client sourceId", required: true }],
-      options: [{ name: "email", type: "string", description: "Contact email to invite" }],
-      bodyMap: { email: "email" },
       sendEmptyObject: true,
     }),
     endpointCommand({
@@ -171,12 +228,21 @@ export const clientsGroup: CommandGroup = {
   subgroups: [
     {
       name: "contacts",
-      summary: "Manage secondary contacts on clients",
+      summary: "Manage primary and secondary contacts on clients",
       commands: resourceCrudCommands({
         resource: "clientContacts",
         singular: "client contact",
         plural: "client contacts",
         columns: ["sourceId", "clientSourceId", "firstName", "lastName", "email", "phone"],
+        // Pass --client on get/update/delete so `primary` contacts resolve cleanly (F-24).
+        itemQueryOptions: [
+          {
+            name: "client",
+            type: "string",
+            description: "Client sourceId (required when looking up a client's `primary` contact)",
+          },
+        ],
+        itemQueryMap: { client: "clientSourceId" },
         createOptions: [
           { name: "client", type: "string", description: "Client sourceId" },
           { name: "first-name", type: "string", description: "First name" },

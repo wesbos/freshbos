@@ -1,5 +1,29 @@
-import type { CommandGroup } from "../types";
+import type { CommandGroup, OptionSpec } from "../types";
 import { archiveLifecycleActions, endpointCommand, resourceCrudCommands } from "./crud";
+
+const TAX_PAYMENT_OPTIONS: readonly OptionSpec[] = [
+  { name: "tax", type: "string", description: "Tax name" },
+  { name: "amount", type: "number", description: "Amount paid (negative for refund)" },
+  { name: "date", type: "string", description: "Payment date (YYYY-MM-DD)" },
+  { name: "currency", type: "string", description: "3-letter currency code" },
+  { name: "period-start", type: "string", description: "Tax period start date (YYYY-MM-DD)" },
+  { name: "period-end", type: "string", description: "Tax period end date (YYYY-MM-DD)" },
+  { name: "due-date", type: "string", description: "Tax due date (YYYY-MM-DD)" },
+  { name: "reference", type: "string", description: "Filing / remittance reference" },
+  { name: "note", type: "string", description: "Notes (mapped to notes)" },
+];
+
+const TAX_PAYMENT_MAP: Record<string, string> = {
+  tax: "taxName",
+  amount: "amount",
+  date: "date",
+  currency: "currencyCode",
+  "period-start": "periodStart",
+  "period-end": "periodEnd",
+  "due-date": "dueDate",
+  reference: "reference",
+  note: "notes",
+};
 
 export const itemsGroup: CommandGroup = {
   name: "items",
@@ -60,17 +84,10 @@ export const taxesGroup: CommandGroup = {
       commands: [
         endpointCommand({
           name: "list",
-          summary: "List tax payments",
+          summary: "List all recorded sales tax payments and refunds",
           method: "GET",
           path: "/api/tax-payments",
-          options: [
-            { name: "tax", type: "string", description: "Filter by tax name" },
-            { name: "start", type: "string", description: "Start date (YYYY-MM-DD)" },
-            { name: "end", type: "string", description: "End date (YYYY-MM-DD)" },
-            { name: "currency", type: "string", description: "Currency code" },
-          ],
-          queryMap: { tax: "tax", start: "start", end: "end", currency: "currency" },
-          columns: ["sourceId", "taxName", "date", "currencyCode", "amount", "note"],
+          columns: ["sourceId", "taxName", "date", "currencyCode", "amount", "reference", "notes"],
         }),
         endpointCommand({
           name: "get",
@@ -84,20 +101,8 @@ export const taxesGroup: CommandGroup = {
           summary: "Record a sales tax payment",
           method: "POST",
           path: "/api/tax-payments",
-          options: [
-            { name: "tax", type: "string", description: "Tax name" },
-            { name: "amount", type: "number", description: "Amount paid" },
-            { name: "date", type: "string", description: "Payment date (YYYY-MM-DD)" },
-            { name: "currency", type: "string", description: "Currency code" },
-            { name: "note", type: "string", description: "Reference / note" },
-          ],
-          bodyMap: {
-            tax: "taxName",
-            amount: "amount",
-            date: "date",
-            currency: "currencyCode",
-            note: "note",
-          },
+          options: TAX_PAYMENT_OPTIONS,
+          bodyMap: TAX_PAYMENT_MAP,
         }),
         endpointCommand({
           name: "update",
@@ -105,6 +110,8 @@ export const taxesGroup: CommandGroup = {
           method: "PATCH",
           path: "/api/tax-payments/:sourceId",
           args: [{ name: "sourceId", description: "Tax payment sourceId", required: true }],
+          options: TAX_PAYMENT_OPTIONS,
+          bodyMap: TAX_PAYMENT_MAP,
         }),
         endpointCommand({
           name: "delete",

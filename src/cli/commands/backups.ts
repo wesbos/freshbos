@@ -1,11 +1,14 @@
+import { LONG_OPERATION_TIMEOUT_MS } from "../client";
+import { encodePathKey } from "../security";
 import type { CommandGroup } from "../types";
+import { CliError, ExitCode } from "../types";
 import { endpointCommand, requireArg } from "./crud";
 
 export const backupsGroup: CommandGroup = {
   name: "backups",
   aliases: ["backup"],
   summary:
-    "Download encrypted backups, manage restore points and configure off-site Google Drive backups",
+    "Download encrypted backups, manage restore points and configure off-site Google Drive/S3 backups",
   commands: [
     endpointCommand({
       name: "list",
@@ -19,9 +22,23 @@ export const backupsGroup: CommandGroup = {
       method: "POST",
       path: "/api/backups/authorize",
       options: [
-        { name: "password", type: "string", description: "Owner password for re-authentication" },
+        {
+          name: "password",
+          type: "string",
+          description: "Owner password for re-authentication (prefer --password-stdin)",
+        },
+        { name: "password-stdin", type: "boolean", description: "Read owner password from stdin" },
       ],
       bodyMap: { password: "password" },
+      async bodyTransform(ctx, body) {
+        if (body.password === undefined && ctx.options["password-stdin"] === true) {
+          const pw = (await ctx.io.stdinText()).replace(/\r?\n$/, "");
+          if (!pw)
+            throw new CliError("Expected password on stdin (--password-stdin)", ExitCode.USAGE);
+          body.password = pw;
+        }
+        return body;
+      },
     }),
     endpointCommand({
       name: "download",
@@ -37,24 +54,28 @@ export const backupsGroup: CommandGroup = {
       ],
       queryMap: { grant: "grant" },
       binary: true,
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     }),
     endpointCommand({
       name: "restore",
       summary: "Execute a backup restore step (start, rows, commit or abort)",
       method: "POST",
       path: "/api/backups/restore",
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     }),
     endpointCommand({
       name: "restore-moment",
       summary: "Restore the database to a recent point-in-time moment",
       method: "POST",
       path: "/api/backups/restore-moment",
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     }),
     endpointCommand({
       name: "restore-point",
       summary: "Restore from a saved pre-restore restore point",
       method: "POST",
       path: "/api/backups/restore-points/restore",
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     }),
   ],
   subgroups: [
@@ -92,19 +113,49 @@ export const backupsGroup: CommandGroup = {
           method: "POST",
           path: "/api/backups/offsite/run",
           sendEmptyObject: true,
+          timeoutMs: LONG_OPERATION_TIMEOUT_MS,
         }),
         endpointCommand({
           name: "test",
-          summary: "Test off-site backup destination credentials",
+          summary: "Test off-site backup destination credentials (s3 or google_drive)",
           method: "POST",
           path: "/api/backups/offsite/test",
-          sendEmptyObject: true,
+          options: [
+            {
+              name: "provider",
+              type: "string",
+              choices: ["s3", "google_drive"],
+              description: "Off-site provider (s3 or google_drive)",
+            },
+            { name: "endpoint", type: "string", description: "S3-compatible endpoint URL" },
+            { name: "region", type: "string", description: "S3 region (e.g. auto, us-east-1)" },
+            { name: "bucket", type: "string", description: "S3 bucket name" },
+            { name: "path-prefix", type: "string", description: "Optional folder prefix" },
+            { name: "access-key-id", type: "string", description: "S3 access key ID" },
+            {
+              name: "secret-access-key",
+              type: "string",
+              description:
+                "S3 secret access key (omit or pass empty string to keep saved secret; prefer --data @-)",
+            },
+          ],
+          bodyMap: {
+            provider: "provider",
+            endpoint: "endpoint",
+            region: "region",
+            bucket: "bucket",
+            "path-prefix": "pathPrefix",
+            "access-key-id": "accessKeyId",
+            "secret-access-key": "secretAccessKey",
+          },
+          timeoutMs: LONG_OPERATION_TIMEOUT_MS,
         }),
         endpointCommand({
           name: "restore",
           summary: "Restore from a remote off-site backup snapshot",
           method: "POST",
           path: "/api/backups/offsite/restore",
+          timeoutMs: LONG_OPERATION_TIMEOUT_MS,
         }),
         endpointCommand({
           name: "google-connect",
@@ -158,6 +209,7 @@ export const importGroup: CommandGroup = {
           method: "POST",
           path: "/api/import/freshbooks/start",
           sendEmptyObject: true,
+          timeoutMs: LONG_OPERATION_TIMEOUT_MS,
         }),
         endpointCommand({
           name: "retry",
@@ -165,6 +217,7 @@ export const importGroup: CommandGroup = {
           method: "POST",
           path: "/api/import/freshbooks/retry",
           sendEmptyObject: true,
+          timeoutMs: LONG_OPERATION_TIMEOUT_MS,
         }),
         endpointCommand({
           name: "cancel",
@@ -236,6 +289,7 @@ export const adminGroup: CommandGroup = {
       summary: "Export full database snapshot (GET /api/admin/export)",
       method: "GET",
       path: "/api/admin/export",
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     }),
     endpointCommand({
       name: "export-post",
@@ -243,6 +297,7 @@ export const adminGroup: CommandGroup = {
       method: "POST",
       path: "/api/admin/export",
       sendEmptyObject: true,
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     }),
     endpointCommand({
       name: "export-file",
@@ -252,18 +307,21 @@ export const adminGroup: CommandGroup = {
       options: [{ name: "key", type: "string", description: "Storage object key", required: true }],
       queryMap: { key: "key" },
       binary: true,
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     }),
     endpointCommand({
       name: "restore",
       summary: "Run an admin database restore step",
       method: "POST",
       path: "/api/admin/restore",
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     }),
     endpointCommand({
       name: "seed-sql",
       summary: "Apply SQL seed statements to the Durable Object",
       method: "POST",
       path: "/api/admin/seed-sql",
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     }),
     {
       name: "seed-r2",
@@ -280,10 +338,7 @@ export const adminGroup: CommandGroup = {
       async run(ctx) {
         const key = requireArg(ctx, "key");
         const filePath = requireArg(ctx, "file");
-        const encoded = key
-          .split("/")
-          .map((seg) => encodeURIComponent(seg))
-          .join("/");
+        const encoded = encodePathKey(key);
         const data = await ctx.client.uploadRaw("PUT", `/api/admin/seed-r2/${encoded}`, filePath, {
           contentType: ctx.options["content-type"] as string | undefined,
         });
@@ -296,10 +351,29 @@ export const adminGroup: CommandGroup = {
       method: "POST",
       path: "/api/admin/set-password",
       options: [
-        { name: "email", type: "string", description: "User email address" },
-        { name: "password", type: "string", description: "New password" },
+        { name: "identifier", type: "string", description: "User email or username" },
+        {
+          name: "email",
+          type: "string",
+          description: "Alias for --identifier (user email address)",
+        },
+        {
+          name: "password",
+          type: "string",
+          description: "New password (prefer --password-stdin or --data @-)",
+        },
+        { name: "password-stdin", type: "boolean", description: "Read new password from stdin" },
       ],
-      bodyMap: { email: "email", password: "password" },
+      bodyMap: { identifier: "identifier", email: "identifier", password: "password" },
+      async bodyTransform(ctx, body) {
+        if (body.password === undefined && ctx.options["password-stdin"] === true) {
+          const pw = (await ctx.io.stdinText()).replace(/\r?\n$/, "");
+          if (!pw)
+            throw new CliError("Expected password on stdin (--password-stdin)", ExitCode.USAGE);
+          body.password = pw;
+        }
+        return body;
+      },
     }),
   ],
 };

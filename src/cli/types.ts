@@ -66,6 +66,7 @@ export type EndpointRef = {
 export type GlobalOptions = {
   url?: string;
   token?: string;
+  tokenStdin: boolean;
   cookie?: string;
   business?: string;
   profile?: string;
@@ -78,21 +79,27 @@ export type GlobalOptions = {
   data?: string;
   dataFile?: string;
   set: string[];
+  timeout?: number;
+  retry: boolean;
+  allowInsecureHttp: boolean;
   help: boolean;
   version: boolean;
   verbose: boolean;
   noColor: boolean;
 };
 
+export type BinaryPayload = {
+  bytes?: Uint8Array;
+  stream?: ReadableStream<Uint8Array>;
+  contentType?: string;
+  filename?: string;
+};
+
 export type CommandResult = {
   data?: unknown;
   columns?: string[];
   message?: string;
-  binary?: {
-    bytes: Uint8Array;
-    contentType?: string;
-    filename?: string;
-  };
+  binary?: BinaryPayload;
   idField?: string;
 };
 
@@ -100,16 +107,22 @@ export type IoStreams = {
   stdout: (chunk: string | Uint8Array) => void;
   stderr: (chunk: string) => void;
   stdinText: () => Promise<string>;
+  promptSecret?: (prompt: string) => Promise<string>;
   isStdoutTty: boolean;
+  isStdinTty?: boolean;
 };
 
 export type CommandContext = {
   args: Record<string, string | string[] | undefined>;
   positionals: string[];
+  /** Options explicitly passed on the CLI (plus non-body command defaults where appropriate). */
   options: Record<string, unknown>;
+  /** Exact set of option names explicitly supplied on the command line. */
+  explicitOptions: ReadonlySet<string>;
   global: GlobalOptions;
   client: import("./client").BosBooksClient;
   configPath: string;
+  env: NodeJS.ProcessEnv;
   io: IoStreams;
   registry: CommandGroup[];
   commandPath: string[];

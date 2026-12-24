@@ -101,10 +101,21 @@ export const notificationsGroup: CommandGroup = {
       method: "GET",
       path: "/api/notifications",
       options: [
-        { name: "unread", type: "boolean", description: "Only unread notifications" },
+        {
+          name: "unread",
+          type: "boolean",
+          description: "Only unread notifications (filter=unread)",
+        },
         { name: "limit", type: "number", description: "Maximum rows" },
+        { name: "offset", type: "number", description: "Row offset" },
       ],
-      queryMap: { unread: "unread", limit: "limit" },
+      queryMap: { limit: "limit", offset: "offset" },
+      queryTransform(ctx, query) {
+        if (ctx.options.unread === true) {
+          return { ...query, filter: "unread" };
+        }
+        return query;
+      },
       columns: ["id", "type", "title", "readAt", "createdAt"],
     }),
     endpointCommand({

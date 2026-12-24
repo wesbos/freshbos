@@ -12,9 +12,10 @@
   },
   "type": "module",
   "scripts": {
-    "cli": "vpx src/cli/index.ts",
+    "cli": "node bin/bosbooks.mjs",
+    "build:cli": "node scripts/build-cli.mjs",
     "dev": "cf dev",
-    "build": "cf build",
+    "build": "cf build && node scripts/build-cli.mjs",
     "preview": "vp preview",
     "deploy": "cf deploy --durable-objects-code-update-mode immediate",
     "deploy:demo": "node scripts/deploy-demo.mjs",

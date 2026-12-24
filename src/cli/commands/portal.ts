@@ -1,11 +1,13 @@
+import { encodePathSegment } from "../security";
 import type { CommandDef, CommandGroup, HttpMethod } from "../types";
 import { CliError, ExitCode } from "../types";
-import { endpointCommand, PAGE_LIST_OPTIONS, requireArg, resourceListQuery } from "./crud";
+import { endpointCommand, requireArg, RESOURCE_LIST_OPTIONS, resourceListQuery } from "./crud";
 
 type RouteOpts = {
   skipAuth?: boolean;
   binary?: boolean;
   sendEmptyObject?: boolean;
+  staticQuery?: Record<string, string | number | boolean>;
   options?: Parameters<typeof endpointCommand>[0]["options"];
   queryMap?: Record<string, string>;
   bodyMap?: Record<string, string>;
@@ -76,12 +78,29 @@ export const portalGroup: CommandGroup = {
     }),
     route("comments", "GET", "/api/portal/comments", "List portal document comments", {
       options: [
-        { name: "kind", type: "string", description: "Document kind (invoice, estimate)" },
-        { name: "id", type: "string", description: "Document sourceId" },
+        {
+          name: "kind",
+          type: "string",
+          choices: ["invoice", "estimate"],
+          description: "Document kind (invoice or estimate)",
+        },
+        { name: "token", type: "string", description: "Document portal share token" },
       ],
-      queryMap: { kind: "kind", id: "sourceId" },
+      queryMap: { kind: "kind", token: "token" },
     }),
-    route("comment-add", "POST", "/api/portal/comments", "Post a comment in the client portal"),
+    route("comment-add", "POST", "/api/portal/comments", "Post a comment in the client portal", {
+      options: [
+        {
+          name: "kind",
+          type: "string",
+          choices: ["invoice", "estimate"],
+          description: "Document kind",
+        },
+        { name: "token", type: "string", description: "Document portal share token" },
+        { name: "body", type: "string", description: "Comment text" },
+      ],
+      bodyMap: { kind: "kind", token: "token", body: "body" },
+    }),
     route(
       "checkout",
       "POST",
@@ -151,6 +170,7 @@ export const portalGroup: CommandGroup = {
           "/api/portal/agreements/:sourceId/pdf",
           "Download a portal agreement PDF",
           {
+            staticQuery: { download: "1" },
             binary: true,
           },
         ),
@@ -219,11 +239,14 @@ export const portalGroup: CommandGroup = {
           endpoints: [{ method: "POST", path: "/api/portal/projects/:projectSourceId/files" }],
           mutating: true,
           async run(ctx) {
-            const projectSourceId = requireArg(ctx, "projectSourceId");
+            const projectSourceId = encodePathSegment(
+              requireArg(ctx, "projectSourceId"),
+              "projectSourceId",
+            );
             const filePath = requireArg(ctx, "file");
             const data = await ctx.client.uploadRaw(
               "POST",
-              `/api/portal/projects/${encodeURIComponent(projectSourceId)}/files`,
+              `/api/portal/projects/${projectSourceId}/files`,
               filePath,
               { filenameHeader: "X-Filename" },
             );
@@ -262,6 +285,7 @@ export const publicGroup: CommandGroup = {
       commands: [
         pub("get", "GET", "/api/public/invoices/:token", "View a public invoice by token"),
         pub("pdf", "GET", "/api/public/invoices/:token/pdf", "Download a public invoice PDF", {
+          staticQuery: { download: "1" },
           binary: true,
         }),
         pub(
@@ -319,6 +343,7 @@ export const publicGroup: CommandGroup = {
       commands: [
         pub("get", "GET", "/api/public/estimates/:token", "View a public estimate by token"),
         pub("pdf", "GET", "/api/public/estimates/:token/pdf", "Download a public estimate PDF", {
+          staticQuery: { download: "1" },
           binary: true,
         }),
         pub(
@@ -378,6 +403,7 @@ export const publicGroup: CommandGroup = {
           "View a public agreement by signer token",
         ),
         pub("pdf", "GET", "/api/public/agreements/:token/pdf", "Download a public agreement PDF", {
+          staticQuery: { download: "1" },
           binary: true,
         }),
         pub(
@@ -441,17 +467,13 @@ export const resourcesGroup: CommandGroup = {
           required: true,
         },
       ],
-      options: PAGE_LIST_OPTIONS,
+      options: RESOURCE_LIST_OPTIONS,
       endpoints: [{ method: "GET", path: "/api/resources/:resource" }],
       async run(ctx) {
-        const resource = requireArg(ctx, "resource");
-        const data = await ctx.client.requestJson(
-          "GET",
-          `/api/resources/${encodeURIComponent(resource)}`,
-          {
-            query: resourceListQuery(ctx.options),
-          },
-        );
+        const resource = encodePathSegment(requireArg(ctx, "resource"), "resource");
+        const data = await ctx.client.requestJson("GET", `/api/resources/${resource}`, {
+          query: resourceListQuery(ctx.options),
+        });
         return { data };
       },
     },

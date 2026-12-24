@@ -1,5 +1,6 @@
 import { Command, CommanderError, Option } from "commander";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildRequestBody } from "./body";
 import type { FetchLike } from "./client";
@@ -7,6 +8,7 @@ import { BosBooksClient } from "./client";
 import { COMMAND_REGISTRY } from "./commands";
 import { defaultConfigPath, resolveConnection } from "./config";
 import { renderResult, resolveOutputFormat } from "./output";
+import { sanitizeTerminalText, validateServerUrl } from "./security";
 import type {
   CommandDef,
   CommandGroup,
@@ -19,13 +21,21 @@ import type {
 import { CliError, ExitCode } from "./types";
 
 function readCliVersion(): string {
-  try {
-    const pkgPath = fileURLToPath(new URL("../../package.json", import.meta.url));
-    const parsed = JSON.parse(readFileSync(pkgPath, "utf-8")) as { version?: string };
-    return parsed.version ?? "0.0.0";
-  } catch {
-    return "0.0.0";
+  const candidates = ["../package.json", "../../package.json"];
+  for (const rel of candidates) {
+    try {
+      const pkgPath = fileURLToPath(new URL(rel, import.meta.url));
+      if (!existsSync(pkgPath)) continue;
+      const parsed = JSON.parse(readFileSync(pkgPath, "utf-8")) as {
+        name?: string;
+        version?: string;
+      };
+      if (parsed.version && parsed.name === "bosbooks") return parsed.version;
+    } catch {
+      // Try next candidate.
+    }
   }
+  return "0.0.0";
 }
 
 export const CLI_VERSION = readCliVersion();
@@ -106,6 +116,14 @@ function parseNumberOption(raw: string, flagName: string): number {
   return n;
 }
 
+function parsePositiveIntOption(raw: string, flagName: string): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new CliError(`Invalid positive number "${raw}" for --${flagName}`, ExitCode.USAGE);
+  }
+  return Math.round(n);
+}
+
 function parseJsonOption(raw: string, flagName: string): unknown {
   try {
     return JSON.parse(raw);
@@ -119,6 +137,7 @@ function extractGlobalOptions(raw: Record<string, unknown>): GlobalOptions {
   return {
     url: raw.url as string | undefined,
     token: raw.token as string | undefined,
+    tokenStdin: Boolean(raw.tokenStdin),
     cookie: raw.cookie as string | undefined,
     business: raw.business as string | undefined,
     profile: raw.profile as string | undefined,
@@ -136,6 +155,9 @@ function extractGlobalOptions(raw: Record<string, unknown>): GlobalOptions {
     data: raw.data as string | undefined,
     dataFile: raw.dataFile as string | undefined,
     set: Array.isArray(raw.set) ? (raw.set as string[]) : [],
+    timeout: typeof raw.timeout === "number" ? raw.timeout : undefined,
+    retry: raw.retry !== false,
+    allowInsecureHttp: Boolean(raw.allowInsecureHttp),
     help: false,
     version: false,
     verbose: Boolean(raw.verbose),
@@ -183,6 +205,53 @@ export type RunCliDeps = {
   registry?: readonly CommandGroup[];
 };
 
+async function promptSecretTty(prompt: string): Promise<string> {
+  if (!process.stdin.isTTY) return "";
+  process.stderr.write(prompt);
+  return new Promise<string>((resolve, reject) => {
+    const stdin = process.stdin;
+    const wasRaw = Boolean(stdin.isRaw);
+    const chars: string[] = [];
+    const cleanup = () => {
+      stdin.off("data", onData);
+      stdin.off("error", onError);
+      if (typeof stdin.setRawMode === "function") stdin.setRawMode(wasRaw);
+      stdin.pause();
+    };
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    const onData = (buf: Buffer) => {
+      const s = buf.toString("utf-8");
+      for (const ch of s) {
+        if (ch === "\r" || ch === "\n") {
+          process.stderr.write("\n");
+          cleanup();
+          resolve(chars.join(""));
+          return;
+        }
+        if (ch === "\u0003") {
+          // Ctrl-C
+          process.stderr.write("\n");
+          cleanup();
+          reject(new CliError("Aborted", ExitCode.ERROR));
+          return;
+        }
+        if (ch === "\u007f" || ch === "\b") {
+          chars.pop();
+          continue;
+        }
+        chars.push(ch);
+      }
+    };
+    if (typeof stdin.setRawMode === "function") stdin.setRawMode(true);
+    stdin.resume();
+    stdin.on("data", onData);
+    stdin.on("error", onError);
+  });
+}
+
 function defaultIo(): IoStreams {
   return {
     stdout: (chunk) => {
@@ -198,8 +267,120 @@ function defaultIo(): IoStreams {
       }
       return Buffer.concat(chunks).toString("utf-8");
     },
+    promptSecret: promptSecretTty,
     isStdoutTty: Boolean(process.stdout.isTTY),
+    isStdinTty: Boolean(process.stdin.isTTY),
   };
+}
+
+function isJsonErrorMode(argv: readonly string[], isStdoutTty: boolean): boolean {
+  if (!isStdoutTty) return true;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--format" || a === "-f") {
+      const next = argv[i + 1];
+      if (next === "json" || next === "jsonl") return true;
+    }
+    if (a === "--format=json" || a === "--format=jsonl" || a === "-f=json" || a === "-f=jsonl") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildCompletionScript(
+  shell: "bash" | "zsh" | "fish",
+  groups: readonly CommandGroup[],
+): string {
+  const topNames = [...groups.map((g) => g.name), "commands", "doctor", "completion"].sort();
+
+  const subByGroup: Record<string, string[]> = {};
+  for (const g of groups) {
+    const subs = [
+      ...g.commands.map((c) => c.name),
+      ...(g.subgroups ?? []).map((s) => s.name),
+    ].sort();
+    subByGroup[g.name] = subs;
+    for (const alias of g.aliases ?? []) subByGroup[alias] = subs;
+  }
+
+  if (shell === "bash") {
+    const cases = Object.entries(subByGroup)
+      .map(
+        ([k, subs]) =>
+          `    ${k}) COMPREPLY=( $(compgen -W "${subs.join(" ")}" -- "$cur") ); return 0 ;;`,
+      )
+      .join("\n");
+    return `# bash completion for bosbooks / freshbos
+_bosbooks_completions() {
+  local cur prev cmd
+  COMPREPLY=()
+  cur="\${COMP_WORDS[COMP_CWORD]}"
+  prev="\${COMP_WORDS[COMP_CWORD-1]}"
+  if [[ \${COMP_CWORD} -eq 1 ]]; then
+    COMPREPLY=( $(compgen -W "${topNames.join(" ")}" -- "$cur") )
+    return 0
+  fi
+  cmd="\${COMP_WORDS[1]}"
+  case "$cmd" in
+${cases}
+    commands) COMPREPLY=( $(compgen -W "${groups.map((g) => g.name).join(" ")}" -- "$cur") ); return 0 ;;
+    completion) COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ); return 0 ;;
+  esac
+}
+complete -F _bosbooks_completions bosbooks freshbos
+`;
+  }
+
+  if (shell === "zsh") {
+    const groupDescriptions = [
+      ...groups.map((g) => `    '${g.name}:${g.summary.replaceAll("'", String.raw`'\''`)}'`),
+      `    'commands:Print machine-readable CLI command catalog'`,
+      `    'doctor:Check CLI config, server health, and authentication'`,
+      `    'completion:Generate shell completion script'`,
+    ].join("\n");
+    const subCases = Object.entries(subByGroup)
+      .map(([k, subs]) => `      ${k}) compadd -- ${subs.join(" ")} ;;`)
+      .join("\n");
+    return `#compdef bosbooks freshbos
+_bosbooks() {
+  local -a top_cmds
+  top_cmds=(
+${groupDescriptions}
+  )
+  if (( CURRENT == 2 )); then
+    _describe -t commands 'bosbooks commands' top_cmds
+    return
+  fi
+  case "$words[2]" in
+${subCases}
+    commands) compadd -- ${groups.map((g) => g.name).join(" ")} ;;
+    completion) compadd -- bash zsh fish ;;
+  esac
+}
+compdef _bosbooks bosbooks freshbos
+`;
+  }
+
+  // fish
+  const lines = [
+    "# fish completion for bosbooks / freshbos",
+    `complete -c bosbooks -f`,
+    `complete -c freshbos -f`,
+    ...groups.map(
+      (g) =>
+        `complete -c bosbooks -n "__fish_use_subcommand" -a "${g.name}" -d "${g.summary.replaceAll('"', String.raw`\"`)}"`,
+    ),
+    `complete -c bosbooks -n "__fish_use_subcommand" -a "commands" -d "Print machine-readable command catalog"`,
+    `complete -c bosbooks -n "__fish_use_subcommand" -a "doctor" -d "Check CLI config, server health, and authentication"`,
+    `complete -c bosbooks -n "__fish_use_subcommand" -a "completion" -d "Generate shell completion script"`,
+    ...Object.entries(subByGroup).map(
+      ([k, subs]) =>
+        `complete -c bosbooks -n "__fish_seen_subcommand_from ${k}" -a "${subs.join(" ")}"`,
+    ),
+    `complete -c bosbooks -n "__fish_seen_subcommand_from completion" -a "bash zsh fish"`,
+  ];
+  return `${lines.join("\n")}\n`;
 }
 
 function registerLeafCommand(
@@ -246,9 +427,21 @@ function registerLeafCommand(
     const rawOpts = commandInstance.optsWithGlobals<Record<string, unknown>>();
     const global = extractGlobalOptions(rawOpts);
 
+    if (global.tokenStdin && !global.token) {
+      const tok = (await runtime.io.stdinText()).trim();
+      if (!tok) {
+        throw new CliError("Expected Bearer token on stdin (--token-stdin)", ExitCode.USAGE);
+      }
+      global.token = tok;
+    }
+
     const options: Record<string, unknown> = {};
+    const explicitOptions = new Set<string>();
     for (const { spec, attr } of attrMap) {
       const val = rawOpts[attr];
+      const source = commandInstance.getOptionValueSource(attr);
+      const isExplicit = source === "cli" || source === "env";
+      if (isExplicit) explicitOptions.add(spec.name);
       if (spec.type === "array") {
         if (Array.isArray(val) && val.length > 0) options[spec.name] = val;
       } else if (val !== undefined) {
@@ -267,7 +460,9 @@ function registerLeafCommand(
       else if (typeof val === "string") positionals.push(val);
     }
 
-    const conn = resolveConnection(runtime.configPath, global, runtime.env);
+    const conn = resolveConnection(runtime.configPath, global, runtime.env, {
+      onWarn: (msg) => runtime.io.stderr(`${msg}\n`),
+    });
     const format = resolveOutputFormat(global, conn.format, runtime.io.isStdoutTty);
 
     const client = new BosBooksClient({
@@ -277,6 +472,9 @@ function registerLeafCommand(
       business: conn.business,
       dryRun: global.dryRun,
       verbose: global.verbose,
+      allowInsecureHttp: conn.allowInsecureHttp,
+      timeoutMs: conn.timeoutMs,
+      retry: global.retry,
       fetchImpl: runtime.fetchImpl,
       onLog: (line) => runtime.io.stderr(`${line}\n`),
     });
@@ -285,9 +483,11 @@ function registerLeafCommand(
       args,
       positionals,
       options,
+      explicitOptions,
       global,
       client,
       configPath: runtime.configPath,
+      env: runtime.env,
       io: runtime.io,
       registry: [...runtime.registry],
       commandPath: fullPath,
@@ -295,7 +495,7 @@ function registerLeafCommand(
     });
 
     if (result) {
-      renderResult(result, format, global, runtime.io);
+      await renderResult(result, format, global, runtime.io);
     }
   });
 }
@@ -323,7 +523,10 @@ function registerGroup(
   }
 }
 
-export function buildProgram(deps: RunCliDeps = {}): Command {
+export function buildProgram(
+  deps: RunCliDeps = {},
+  opts?: { showHelpAfterError?: boolean },
+): Command {
   const env = deps.env ?? process.env;
   const io = deps.io ?? defaultIo();
   const registry = deps.registry ?? COMMAND_REGISTRY;
@@ -336,8 +539,8 @@ export function buildProgram(deps: RunCliDeps = {}): Command {
     )
     .version(CLI_VERSION, "-V, --version", "Show BosBooks CLI version")
     .enablePositionalOptions(false)
-    .showHelpAfterError()
-    .showSuggestionAfterError(true)
+    .showHelpAfterError(opts?.showHelpAfterError ?? false)
+    .showSuggestionAfterError(opts?.showHelpAfterError ?? false)
     .exitOverride()
     .configureOutput({
       writeOut: (str) => io.stdout(str),
@@ -350,11 +553,17 @@ export function buildProgram(deps: RunCliDeps = {}): Command {
     .addOption(
       new Option(
         "--token <token>",
-        "Bearer personal access token or admin token (env: BOSBOOKS_TOKEN)",
+        "Bearer personal access token or admin token (prefer BOSBOOKS_TOKEN or --token-stdin)",
       ),
     )
     .addOption(
-      new Option("--cookie <cookie>", "Session cookie header value (env: BOSBOOKS_COOKIE)"),
+      new Option(
+        "--token-stdin",
+        "Read Bearer token from stdin (keeps secrets out of argv and shell history)",
+      ),
+    )
+    .addOption(
+      new Option("--cookie <cookie>", "Session cookie header value (prefer BOSBOOKS_COOKIE)"),
     )
     .addOption(
       new Option(
@@ -403,10 +612,25 @@ export function buildProgram(deps: RunCliDeps = {}): Command {
     .addOption(
       new Option(
         "-s, --set <key=value>",
-        "Set a request body field via key=value (supports dotted paths and JSON literals; repeatable)",
+        "Set a request body field via key=value (supports dotted paths, array indices, JSON literals; repeatable)",
       )
         .argParser(collectArray)
         .default([]),
+    )
+    .addOption(
+      new Option(
+        "--timeout <ms>",
+        "HTTP request timeout in milliseconds (env: BOSBOOKS_TIMEOUT; default 30000)",
+      ).argParser((v) => parsePositiveIntOption(v, "timeout")),
+    )
+    .addOption(
+      new Option("--no-retry", "Disable automatic retries on transient 429/502/503/504 GET errors"),
+    )
+    .addOption(
+      new Option(
+        "--allow-insecure-http",
+        "Allow cleartext http:// for non-loopback hosts (env: BOSBOOKS_ALLOW_INSECURE_HTTP=1)",
+      ),
     )
     .addOption(new Option("--verbose", "Log HTTP method, URL and status to stderr"))
     .addOption(new Option("--no-color", "Disable ANSI color in output"))
@@ -418,17 +642,156 @@ export function buildProgram(deps: RunCliDeps = {}): Command {
 
   program
     .command("commands")
-    .description("Print machine-readable catalog of every CLI command, flag and API endpoint")
-    .action((_opts: Record<string, unknown>, cmd: Command) => {
+    .argument("[group]", "Optional command group name or alias to filter (e.g. invoices, banking)")
+    .description("Print machine-readable catalog of CLI commands, flags and API endpoints")
+    .action(
+      async (groupFilter: string | undefined, _opts: Record<string, unknown>, cmd: Command) => {
+        const global = extractGlobalOptions(cmd.optsWithGlobals<Record<string, unknown>>());
+        const conn = resolveConnection(configPath, global, env);
+        const format = resolveOutputFormat(global, conn.format, io.isStdoutTty);
+
+        let selectedGroups: readonly CommandGroup[] = registry;
+        if (groupFilter) {
+          const needle = groupFilter.trim().toLowerCase();
+          const match = registry.find(
+            (g) =>
+              g.name.toLowerCase() === needle ||
+              (g.aliases ?? []).some((a) => a.toLowerCase() === needle),
+          );
+          if (!match) {
+            throw new CliError(
+              `Unknown command group "${groupFilter}". Available groups: ${registry.map((g) => g.name).join(", ")}`,
+              ExitCode.USAGE,
+            );
+          }
+          selectedGroups = [match];
+        }
+
+        await renderResult(
+          {
+            data: collectCommandCatalog(selectedGroups),
+            columns: ["command", "mutating", "summary"],
+          },
+          format,
+          global,
+          io,
+        );
+      },
+    );
+
+  program
+    .command("doctor")
+    .description("Diagnose CLI configuration, permissions, server health, and authentication")
+    .action(async (_opts: Record<string, unknown>, cmd: Command) => {
       const global = extractGlobalOptions(cmd.optsWithGlobals<Record<string, unknown>>());
-      const conn = resolveConnection(configPath, global, env);
+      const warnings: string[] = [];
+      const conn = resolveConnection(configPath, global, env, {
+        onWarn: (msg) => warnings.push(msg),
+      });
       const format = resolveOutputFormat(global, conn.format, io.isStdoutTty);
-      renderResult(
-        { data: collectCommandCatalog(registry), columns: ["command", "mutating", "summary"] },
+
+      let configExists = false;
+      let configMode: string | null = null;
+      if (existsSync(configPath)) {
+        configExists = true;
+        if (process.platform !== "win32") {
+          try {
+            configMode = `0${(statSync(configPath).mode & 0o777).toString(8)}`;
+          } catch {
+            configMode = null;
+          }
+        }
+      }
+
+      let urlValid = false;
+      let urlError: string | null = null;
+      if (conn.url) {
+        try {
+          validateServerUrl(conn.url, { allowInsecureHttp: conn.allowInsecureHttp });
+          urlValid = true;
+        } catch (err) {
+          urlError = (err as Error).message;
+        }
+      }
+
+      let health: Record<string, unknown> | null = null;
+      let healthError: string | null = null;
+      let session: Record<string, unknown> | null = null;
+      let sessionError: string | null = null;
+
+      if (urlValid) {
+        const client = new BosBooksClient({
+          baseUrl: conn.url,
+          token: conn.token,
+          cookie: conn.cookie,
+          business: conn.business,
+          allowInsecureHttp: conn.allowInsecureHttp,
+          timeoutMs: conn.timeoutMs,
+          retry: global.retry,
+          fetchImpl: deps.fetchImpl,
+        });
+        try {
+          health = await client.requestJson<Record<string, unknown>>("GET", "/api/health", {
+            skipAuth: true,
+          });
+        } catch (err) {
+          healthError = (err as Error).message;
+        }
+        if (conn.token || conn.cookie) {
+          try {
+            session = await client.requestJson<Record<string, unknown>>("GET", "/api/auth/session");
+          } catch (err) {
+            sessionError = (err as Error).message;
+          }
+        }
+      }
+
+      const authMethod = conn.token ? "bearer" : conn.cookie ? "cookie" : "none";
+      const ok = Boolean(
+        urlValid && health && !healthError && (!sessionError || authMethod === "none"),
+      );
+
+      await renderResult(
+        {
+          data: {
+            ok,
+            cliVersion: CLI_VERSION,
+            nodeVersion: process.version,
+            profile: conn.profileName,
+            configPath,
+            configExists,
+            configMode,
+            url: conn.url || null,
+            urlValid,
+            urlError,
+            authMethod,
+            business: conn.business ?? null,
+            health,
+            healthError,
+            authenticated: Boolean(session && !sessionError),
+            sessionError,
+            warnings,
+          },
+        },
         format,
         global,
         io,
       );
+    });
+
+  program
+    .command("completion")
+    .argument("<shell>", "Target shell: bash, zsh, or fish")
+    .description("Print a shell tab-completion script for bash, zsh, or fish")
+    .action((shell: string) => {
+      const lower = shell.trim().toLowerCase();
+      if (lower !== "bash" && lower !== "zsh" && lower !== "fish") {
+        throw new CliError(
+          `Unsupported shell "${shell}". Expected: bash, zsh, or fish`,
+          ExitCode.USAGE,
+        );
+      }
+      io.stdout(buildCompletionScript(lower, registry));
     });
 
   return program;
@@ -441,7 +804,7 @@ function writeError(
   exitCode: ExitCodeValue,
   opts?: { status?: number; details?: unknown },
 ): void {
-  const wantJson = argv.includes("json") || argv.includes("jsonl") || !io.isStdoutTty;
+  const wantJson = isJsonErrorMode(argv, io.isStdoutTty);
   if (wantJson) {
     io.stderr(
       `${JSON.stringify({
@@ -453,8 +816,9 @@ function writeError(
       })}\n`,
     );
   } else {
+    const safeMsg = sanitizeTerminalText(message);
     const prefix = opts?.status ? `Error (HTTP ${opts.status}): ` : "Error: ";
-    io.stderr(`${prefix}${message}\n`);
+    io.stderr(`${prefix}${safeMsg}\n`);
   }
 }
 
@@ -463,7 +827,8 @@ export async function runCli(
   deps: RunCliDeps = {},
 ): Promise<ExitCodeValue> {
   const io = deps.io ?? defaultIo();
-  const program = buildProgram({ ...deps, io });
+  const wantJsonErrors = isJsonErrorMode(argv, io.isStdoutTty);
+  const program = buildProgram({ ...deps, io }, { showHelpAfterError: !wantJsonErrors });
 
   if (argv.length === 0) {
     program.outputHelp();
@@ -499,10 +864,28 @@ export async function runCli(
   }
 }
 
+function installPipeHandlers(): void {
+  const handleStreamError = (err: NodeJS.ErrnoException) => {
+    if (err?.code === "EPIPE") {
+      process.exit(0);
+    }
+  };
+  process.stdout.on("error", handleStreamError);
+  process.stderr.on("error", handleStreamError);
+}
+
+/** Direct entrypoint invoked by `bin/bosbooks.mjs` (both prebuilt `dist/cli.mjs` and dev runner). */
+export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
+  installPipeHandlers();
+  const code = await runCli(argv);
+  process.exitCode = code;
+}
+
 const isMain =
-  typeof process !== "undefined" && process.argv[1] && import.meta.filename === process.argv[1];
+  typeof process !== "undefined" &&
+  Boolean(process.argv[1]) &&
+  path.resolve(import.meta.filename) === path.resolve(process.argv[1]!);
 
 if (isMain) {
-  const code = await runCli(process.argv.slice(2));
-  process.exitCode = code;
+  await main(process.argv.slice(2));
 }

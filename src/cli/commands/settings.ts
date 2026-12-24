@@ -1,4 +1,4 @@
-import { SETTINGS_SECTIONS } from "../../server/settings-store";
+import { SETTINGS_SECTIONS } from "../../shared/settings-sections";
 import type { CommandGroup } from "../types";
 import { endpointCommand } from "./crud";
 
@@ -92,24 +92,35 @@ export const webhooksGroup: CommandGroup = {
       summary: "List configured outbound webhooks",
       method: "GET",
       path: "/api/integrations/webhooks",
-      columns: ["id", "url", "events", "enabled", "createdAt"],
+      columns: ["id", "url", "events", "active", "createdAt"],
     }),
     endpointCommand({
       name: "create",
-      summary: "Create a new outbound webhook endpoint",
+      summary: "Create a new outbound webhook endpoint (use --target-url, not global --url)",
       method: "POST",
       path: "/api/integrations/webhooks",
       options: [
         { name: "target-url", type: "string", description: "Webhook receiver HTTPS URL" },
+        { name: "description", type: "string", description: "Optional webhook description" },
         { name: "events", type: "array", description: "Event name to subscribe to (repeatable)" },
+        {
+          name: "active",
+          type: "boolean",
+          description: "Whether the webhook is active (--no-active to create paused)",
+        },
         {
           name: "enabled",
           type: "boolean",
-          default: true,
-          description: "Enable webhook immediately",
+          description: "Alias for --active (--no-enabled to create paused)",
         },
       ],
-      bodyMap: { "target-url": "url", events: "events", enabled: "enabled" },
+      bodyMap: {
+        "target-url": "url",
+        description: "description",
+        events: "events",
+        active: "active",
+        enabled: "active",
+      },
     }),
     endpointCommand({
       name: "update",
@@ -117,6 +128,18 @@ export const webhooksGroup: CommandGroup = {
       method: "PUT",
       path: "/api/integrations/webhooks/:id",
       args: [{ name: "id", description: "Webhook ID", required: true }],
+      options: [
+        { name: "target-url", type: "string", description: "Webhook receiver HTTPS URL" },
+        { name: "description", type: "string", description: "Optional webhook description" },
+        { name: "events", type: "array", description: "Event name to subscribe to (repeatable)" },
+        { name: "active", type: "boolean", description: "Enable or pause webhook (--no-active)" },
+      ],
+      bodyMap: {
+        "target-url": "url",
+        description: "description",
+        events: "events",
+        active: "active",
+      },
     }),
     endpointCommand({
       name: "delete",

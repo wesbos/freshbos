@@ -1,5 +1,44 @@
-import type { CommandGroup } from "../types";
+import { encodePathSegment } from "../security";
+import type { CommandGroup, OptionSpec } from "../types";
 import { archiveLifecycleActions, endpointCommand, requireArg, resourceCrudCommands } from "./crud";
+
+const TIME_LIST_OPTIONS: readonly OptionSpec[] = [
+  { name: "member", type: "string", description: "Filter by team member sourceId" },
+  { name: "query", alias: "Q", type: "string", description: "Free-text search filter (q)" },
+  {
+    name: "status",
+    type: "string",
+    description: "Filter by billing status (unbilled, billed, non-billable, etc.)",
+  },
+  { name: "project", type: "string", description: "Filter by project sourceId" },
+  { name: "from", type: "string", description: "Start date (YYYY-MM-DD)" },
+  { name: "to", type: "string", description: "End date (YYYY-MM-DD)" },
+  { name: "window", type: "boolean", description: "Fetch calendar day window" },
+  { name: "latest-before", type: "string", description: "Cursor date before YYYY-MM-DD" },
+  { name: "sort", type: "string", description: "Sort column (date, clientProject, etc.)" },
+  { name: "dir", type: "string", choices: ["asc", "desc"], description: "Sort direction" },
+  { name: "page", type: "number", description: "1-indexed page number" },
+  { name: "page-size", type: "number", description: "Rows per page" },
+  { name: "limit", type: "number", description: "Maximum number of rows" },
+  { name: "offset", type: "number", description: "Row offset" },
+  { name: "all", type: "boolean", description: "Return all matching rows" },
+];
+
+const TIME_LIST_QUERY_MAP: Record<string, string> = {
+  member: "member",
+  query: "q",
+  status: "status",
+  project: "project",
+  from: "from",
+  to: "to",
+  window: "window",
+  "latest-before": "latestBefore",
+  sort: "sort",
+  dir: "dir",
+  limit: "limit",
+  offset: "offset",
+  all: "all",
+};
 
 export const projectsGroup: CommandGroup = {
   name: "projects",
@@ -10,13 +49,22 @@ export const projectsGroup: CommandGroup = {
       resource: "projects",
       singular: "project",
       plural: "projects",
-      columns: ["sourceId", "title", "clientSourceId", "projectType", "status", "fixedPrice"],
+      columns: ["sourceId", "title", "clientSourceId", "projectType", "status", "fixedPriceAmount"],
       createOptions: [
         { name: "title", type: "string", description: "Project title" },
         { name: "client", type: "string", description: "Client sourceId" },
         { name: "type", type: "string", description: "Project type (hourly_rate, fixed_price)" },
         { name: "description", type: "string", description: "Project description" },
-        { name: "rate", type: "number", description: "Hourly rate or fixed price" },
+        {
+          name: "rate",
+          type: "number",
+          description: "Hourly billing rate (for hourly_rate projects)",
+        },
+        {
+          name: "fixed-price",
+          type: "number",
+          description: "Flat-rate total price (fixedPriceAmount, for fixed_price projects)",
+        },
       ],
       createOptionMap: {
         title: "title",
@@ -24,6 +72,7 @@ export const projectsGroup: CommandGroup = {
         type: "projectType",
         description: "description",
         rate: "rate",
+        "fixed-price": "fixedPriceAmount",
       },
       includeHistory: true,
       actions: [
@@ -86,11 +135,11 @@ export const projectsGroup: CommandGroup = {
           endpoints: [{ method: "POST", path: "/api/projects/:sourceId/files" }],
           mutating: true,
           async run(ctx) {
-            const sourceId = requireArg(ctx, "sourceId");
+            const sourceId = encodePathSegment(requireArg(ctx, "sourceId"), "sourceId");
             const filePath = requireArg(ctx, "file");
             const data = await ctx.client.uploadRaw(
               "POST",
-              `/api/projects/${encodeURIComponent(sourceId)}/files`,
+              `/api/projects/${sourceId}/files`,
               filePath,
               { filenameHeader: "X-Filename" },
             );
@@ -178,6 +227,8 @@ export const timeGroup: CommandGroup = {
       singular: "time entry",
       plural: "time entries",
       listPath: "/api/time-entries/list",
+      listOptions: TIME_LIST_OPTIONS,
+      listQueryMap: TIME_LIST_QUERY_MAP,
       columns: [
         "sourceId",
         "startedAt",
