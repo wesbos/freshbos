@@ -125,7 +125,7 @@ function parseRetryAfterMs(headerVal: string | null): number | undefined {
   if (!headerVal) return undefined;
   const trimmed = headerVal.trim();
   if (/^\d+(\.\d+)?$/.test(trimmed)) {
-    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, Math.round(Number(trimmed) * 1000)));
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, Math.ceil(Number(trimmed) * 1000)));
   }
   const ts = Date.parse(trimmed);
   if (Number.isFinite(ts)) {
