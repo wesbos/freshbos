@@ -156,8 +156,8 @@ export function optStrings(
   return out;
 }
 
-/** Auto-paginate `/api/resources/:resource` when `--all` is requested. */
-async function fetchAllResourcePages(
+/** Auto-paginate `/api/resources/:resource` when `--all` is requested (N-17). */
+export async function fetchAllResourcePages(
   ctx: CommandContext,
   endpoint: string,
   baseQuery: Record<string, string | number | boolean | undefined>,
@@ -167,7 +167,8 @@ async function fetchAllResourcePages(
   let offset = typeof baseQuery.offset === "number" && baseQuery.offset >= 0 ? baseQuery.offset : 0;
   const allRows: unknown[] = [];
   let lastEnvelope: Record<string, unknown> | null = null;
-  const maxPages = 100;
+  let stillHasMore = false;
+  const maxPages = 10_000;
 
   for (let page = 0; page < maxPages; page++) {
     const res = await ctx.client.requestJson<Record<string, unknown>>("GET", endpoint, {
@@ -177,15 +178,19 @@ async function fetchAllResourcePages(
     if (!rows) return res;
     allRows.push(...rows);
     lastEnvelope = res;
-    const hasMore = res.hasMore === true || rows.length >= pageSize;
-    if (!hasMore || rows.length === 0) break;
+    const hasMore = res.hasMore === true || (res.hasMore !== false && rows.length >= pageSize);
+    if (!hasMore || rows.length === 0) {
+      stillHasMore = false;
+      break;
+    }
+    stillHasMore = true;
     offset += rows.length;
   }
 
   if (lastEnvelope && Array.isArray(lastEnvelope.data)) {
-    return { ...lastEnvelope, data: allRows, total: allRows.length, hasMore: false };
+    return { ...lastEnvelope, data: allRows, total: allRows.length, hasMore: stillHasMore };
   }
-  return { data: allRows, total: allRows.length, hasMore: false };
+  return { data: allRows, total: allRows.length, hasMore: stillHasMore };
 }
 
 export function resourceCrudCommands(cfg: {

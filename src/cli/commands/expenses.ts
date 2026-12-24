@@ -106,11 +106,11 @@ export const expensesGroup: CommandGroup = {
       },
       booleanQueryStyle: "1",
       columns: [
-        "sourceId",
+        "source_id",
         "date",
         "vendor",
         "category_name",
-        "currencyCode",
+        "currency_code",
         "amount",
         "billable",
         "status",
@@ -284,12 +284,6 @@ export const expensesGroup: CommandGroup = {
       plural: "expenses",
       includeHistory: true,
       actions: [
-        { name: "link-bill", action: "link_bill", summary: "Link an expense to a vendor bill" },
-        {
-          name: "keep-supplier-credit",
-          action: "keep_supplier_credit",
-          summary: "Keep a negative expense as supplier credit",
-        },
         {
           name: "resolve-duplicate",
           action: "resolve_duplicate",
@@ -307,13 +301,13 @@ export const expensesGroup: CommandGroup = {
         resource: "expenseCategories",
         singular: "expense category",
         plural: "expense categories",
-        columns: ["sourceId", "category", "parentId", "isCogs"],
+        columns: ["sourceId", "category", "parentSourceId", "isCogs"],
         createOptions: [
           { name: "name", type: "string", description: "Category name" },
           { name: "parent-id", type: "string", description: "Parent category sourceId" },
           { name: "cogs", type: "boolean", description: "Cost of Goods Sold category" },
         ],
-        createOptionMap: { name: "category", "parent-id": "parentId", cogs: "isCogs" },
+        createOptionMap: { name: "category", "parent-id": "parentSourceId", cogs: "isCogs" },
       }),
     },
     {
@@ -462,7 +456,7 @@ export const expensesGroup: CommandGroup = {
           summary: "List mileage trips",
           method: "GET",
           path: "/api/expenses/mileage",
-          columns: ["sourceId", "date", "purpose", "distance", "unit", "amount", "currencyCode"],
+          columns: ["source_id", "date", "purpose", "distance", "unit", "amount", "currency_code"],
         }),
         endpointCommand({
           name: "get",

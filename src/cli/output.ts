@@ -5,19 +5,28 @@ import {
   constants,
   createWriteStream,
   fsyncSync,
+  linkSync,
+  lstatSync,
   openSync,
+  realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
 } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { csvCell } from "../shared/csv";
-import { sanitizeDownloadFilename, sanitizeTerminalText } from "./security";
+import {
+  escapeControlCharsForTtyJson,
+  sanitizeDownloadFilename,
+  sanitizeTerminalText,
+} from "./security";
 import type { BinaryPayload, CommandResult, GlobalOptions, IoStreams, OutputFormat } from "./types";
 import { CliError, ExitCode } from "./types";
 
-const RAW_KEYS = new Set(["rawJson", "raw_json"]);
+/** Duplicated raw payloads stripped by default unless `--include-raw` is passed (N-21). */
+const RAW_KEYS = new Set(["rawJson", "raw_json", "raw"]);
 
 const ROW_CONTAINER_KEYS = [
   "rows",
@@ -73,7 +82,7 @@ const SINGLE_WRAPPER_KEYS = [
   "business",
 ] as const;
 
-/** Recursively strip duplicated `rawJson` / `raw_json` payloads so agent/script outputs stay compact. */
+/** Recursively strip duplicated `rawJson` / `raw_json` / `raw` payloads so agent/script outputs stay compact. */
 export function stripRawJson(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripRawJson);
   if (value && typeof value === "object") {
@@ -103,6 +112,24 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return Boolean(v && typeof v === "object" && !Array.isArray(v));
 }
 
+function isSingleRecord(obj: Record<string, unknown>): boolean {
+  return (
+    typeof obj.sourceId === "string" ||
+    typeof obj.source_id === "string" ||
+    typeof obj.id === "string" ||
+    typeof obj.id === "number"
+  );
+}
+
+function hasSingleWrapper(obj: Record<string, unknown>): boolean {
+  for (const key of SINGLE_WRAPPER_KEYS) {
+    if (key === "data") continue;
+    const inner = obj[key];
+    if (isPlainRecord(inner) && isSingleRecord(inner)) return true;
+  }
+  return false;
+}
+
 export function projectFields(value: unknown, fields: readonly string[]): unknown {
   if (fields.length === 0) return value;
   const projectOne = (item: unknown): unknown => {
@@ -120,7 +147,7 @@ export function projectFields(value: unknown, fields: readonly string[]): unknow
     }
     if (isPlainRecord(value.data)) {
       const inner = value.data;
-      if (!isSingleRecord(inner)) {
+      if (!isSingleRecord(inner) && !hasSingleWrapper(inner)) {
         for (const key of ROW_CONTAINER_KEYS) {
           if (Array.isArray(inner[key])) {
             return {
@@ -130,8 +157,14 @@ export function projectFields(value: unknown, fields: readonly string[]): unknow
           }
         }
       }
-      // Single-record `{ data: { ... } }` envelope (F-02): project inside `data`.
       return { ...value, data: projectOne(inner) };
+    }
+    // Project wrapped single records such as `{ reconciliation: { ... } }` (N-21).
+    for (const key of SINGLE_WRAPPER_KEYS) {
+      if (key === "data") continue;
+      if (isPlainRecord(value[key]) && isSingleRecord(value[key] as Record<string, unknown>)) {
+        return { ...value, [key]: projectOne(value[key]) };
+      }
     }
     if (!isSingleRecord(value)) {
       for (const key of ROW_CONTAINER_KEYS) {
@@ -143,24 +176,6 @@ export function projectFields(value: unknown, fields: readonly string[]): unknow
     return projectOne(value);
   }
   return value;
-}
-
-function isSingleRecord(obj: Record<string, unknown>): boolean {
-  return (
-    typeof obj.sourceId === "string" ||
-    typeof obj.source_id === "string" ||
-    typeof obj.id === "string" ||
-    typeof obj.id === "number"
-  );
-}
-
-function hasSingleWrapper(obj: Record<string, unknown>): boolean {
-  for (const key of SINGLE_WRAPPER_KEYS) {
-    if (key === "data") continue;
-    const inner = obj[key];
-    if (isPlainRecord(inner) && isSingleRecord(inner)) return true;
-  }
-  return false;
 }
 
 /** Extract tabular rows from common BosBooks API response shapes. */
@@ -215,12 +230,19 @@ function inferColumns(
 export function formatCsv(
   rows: readonly Record<string, unknown>[],
   columns?: readonly string[],
+  opts?: { sanitizeForTty?: boolean },
 ): string {
   const cols = inferColumns(rows, columns);
-  // Reuse src/shared/csv.ts `csvCell` to neutralize spreadsheet formula injection (SEC-09).
-  const lines = [cols.map((c) => csvCell(c)).join(",")];
+  const sanitizeVal = (v: unknown) => {
+    if (!opts?.sanitizeForTty) return v;
+    if (typeof v === "string") return sanitizeTerminalText(v);
+    if (v && typeof v === "object") return sanitizeTerminalText(JSON.stringify(v));
+    return v;
+  };
+  const headerCols = opts?.sanitizeForTty ? cols.map(sanitizeTerminalText) : cols;
+  const lines = [headerCols.map((c) => csvCell(c)).join(",")];
   for (const row of rows) {
-    lines.push(cols.map((c) => csvCell(getNestedField(row, c))).join(","));
+    lines.push(cols.map((c) => csvCell(sanitizeVal(getNestedField(row, c)))).join(","));
   }
   return `${lines.join("\n")}\n`;
 }
@@ -239,7 +261,6 @@ export function formatTable(
   };
   const matrix = rows.map((row) => cols.map((c) => trunc(cellText(getNestedField(row, c)))));
 
-  // Use explicit loops instead of Math.max(...array) to avoid stack overflow on 200k+ rows (P-11).
   const widths = safeCols.map((c) => c.length);
   for (const r of matrix) {
     for (let idx = 0; idx < cols.length; idx++) {
@@ -301,8 +322,54 @@ function unwrapSingleObject(value: unknown): Record<string, unknown> | null {
   return value;
 }
 
+function isNetworkStreamError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as NodeJS.ErrnoException).code;
+  if (code === "EPIPE") return false;
+  if (
+    err.name === "TimeoutError" ||
+    err.name === "AbortError" ||
+    err.name === "TypeError" ||
+    err.message === "terminated" ||
+    code === "UND_ERR_SOCKET" ||
+    code === "UND_ERR_BODY_TIMEOUT" ||
+    code === "ECONNRESET" ||
+    code === "ERR_STREAM_PREMATURE_CLOSE"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function wrapDownloadError(err: unknown, sourceUrl?: string): Error {
+  if (err instanceof CliError) return err;
+  if (isNetworkStreamError(err)) {
+    const label = sourceUrl ? ` from ${sourceUrl}` : "";
+    const msg =
+      err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")
+        ? `Download timed out${label}`
+        : `Network error during download${label}: ${err instanceof Error ? err.message : String(err)}`;
+    return new CliError(msg, ExitCode.NETWORK);
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
+
 async function writeBinaryToStdout(binary: BinaryPayload, io: IoStreams): Promise<void> {
   if (binary.stream) {
+    // Use real backpressure-aware Node pipeline when streaming to process.stdout (R2-02).
+    if (io.stdoutStream) {
+      const nodeReadable = Readable.fromWeb(
+        binary.stream as unknown as import("node:stream/web").ReadableStream,
+      );
+      try {
+        await pipeline(nodeReadable, io.stdoutStream, { end: false });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "EPIPE") return;
+        throw wrapDownloadError(err, binary.sourceUrl);
+      }
+      return;
+    }
+
     const reader = binary.stream.getReader();
     try {
       while (true) {
@@ -310,96 +377,155 @@ async function writeBinaryToStdout(binary: BinaryPayload, io: IoStreams): Promis
         if (done) break;
         if (value && value.byteLength > 0) io.stdout(value);
       }
+    } catch (err) {
+      throw wrapDownloadError(err, binary.sourceUrl);
     } finally {
       reader.releaseLock();
     }
     return;
   }
   if (binary.bytes) {
-    io.stdout(binary.bytes);
+    if (io.stdoutStream) {
+      try {
+        await pipeline(Readable.from([binary.bytes]), io.stdoutStream, { end: false });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "EPIPE") return;
+        throw err;
+      }
+    } else {
+      io.stdout(binary.bytes);
+    }
   }
 }
 
-async function streamBinaryToFd(binary: BinaryPayload, fd: number): Promise<number> {
+async function streamBinaryToFd(
+  binary: BinaryPayload,
+  fd: number,
+  targetPath: string,
+  syncFd: boolean,
+): Promise<number> {
   let totalBytes = 0;
-  const ws = createWriteStream("", { fd, autoClose: false });
-  if (binary.stream) {
-    const nodeReadable = Readable.fromWeb(
-      binary.stream as unknown as import("node:stream/web").ReadableStream,
-    );
-    nodeReadable.on("data", (chunk: Buffer) => {
-      totalBytes += chunk.byteLength;
-    });
-    await pipeline(nodeReadable, ws);
-  } else if (binary.bytes) {
-    totalBytes = binary.bytes.byteLength;
-    await pipeline(Readable.from([binary.bytes]), ws);
+  const ws = createWriteStream(targetPath, { fd, autoClose: false });
+  try {
+    if (binary.stream) {
+      const nodeReadable = Readable.fromWeb(
+        binary.stream as unknown as import("node:stream/web").ReadableStream,
+      );
+      nodeReadable.on("data", (chunk: Buffer) => {
+        totalBytes += chunk.byteLength;
+      });
+      await pipeline(nodeReadable, ws);
+    } else if (binary.bytes) {
+      totalBytes = binary.bytes.byteLength;
+      await pipeline(Readable.from([binary.bytes]), ws);
+    }
+  } catch (err) {
+    throw wrapDownloadError(err, binary.sourceUrl);
   }
-  fsyncSync(fd);
+  if (syncFd) {
+    try {
+      fsyncSync(fd);
+    } catch {
+      // Some special files / filesystems do not support fsync.
+    }
+  }
   return totalBytes;
 }
 
+function isNonRegularTarget(targetPath: string): boolean {
+  try {
+    const st = statSync(targetPath);
+    return !st.isFile() && !st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 async function writeBinaryFile(
-  targetPath: string,
+  rawTargetPath: string,
   binary: BinaryPayload,
   opts: { overwrite: boolean },
 ): Promise<number> {
-  if (!opts.overwrite) {
-    // Exclusive creation with 0600 mode prevents path overwrite & TOCTOU races (SEC-01, SEC-12).
-    let fd: number | undefined;
+  // Support non-regular targets like /dev/null or named pipes directly without temp+rename (R2-11, R2-14).
+  if (opts.overwrite && isNonRegularTarget(rawTargetPath)) {
+    const fd = openSync(rawTargetPath, constants.O_WRONLY);
     try {
-      fd = openSync(targetPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code === "EEXIST") {
-        await binary.stream?.cancel().catch(() => undefined);
-        throw new CliError(
-          `Refusing to overwrite existing file "${targetPath}". Pass --output "${targetPath}" to overwrite.`,
-          ExitCode.CONFLICT,
-        );
-      }
-      throw new CliError(
-        `Failed to create "${targetPath}": ${(err as Error).message}`,
-        ExitCode.ERROR,
-      );
-    }
-    try {
-      const totalBytes = await streamBinaryToFd(binary, fd);
-      closeSync(fd);
-      fd = undefined;
+      return await streamBinaryToFd(binary, fd, rawTargetPath, false);
+    } finally {
       try {
-        chmodSync(targetPath, 0o600);
-      } catch {
-        // Non-POSIX filesystems ignore chmod.
-      }
-      return totalBytes;
-    } catch (err) {
-      if (fd !== undefined) {
-        try {
-          closeSync(fd);
-        } catch {
-          // Ignore.
-        }
-      }
-      try {
-        unlinkSync(targetPath);
+        closeSync(fd);
       } catch {
         // Ignore.
       }
-      throw err;
     }
   }
 
-  // Explicit --output: stream to a 0600 temp file in the same dir and atomically rename (P-09, SEC-12).
+  // Follow symlinks when overwriting an explicit --output symlink (R2-14).
+  let targetPath = rawTargetPath;
+  if (opts.overwrite) {
+    try {
+      if (lstatSync(rawTargetPath).isSymbolicLink()) {
+        targetPath = realpathSync(rawTargetPath);
+      }
+    } catch {
+      // Target does not exist yet.
+    }
+  } else {
+    // Fast-fail if default download target already exists before streaming bytes.
+    try {
+      lstatSync(targetPath);
+      await binary.stream?.cancel().catch(() => undefined);
+      throw new CliError(
+        `Refusing to overwrite existing file "${targetPath}". Pass --output "${targetPath}" to overwrite.`,
+        ExitCode.CONFLICT,
+      );
+    } catch (err) {
+      if (err instanceof CliError) throw err;
+    }
+  }
+
+  // Always stream into a 0600 temp file in the target dir and clean up on SIGINT/SIGTERM/SIGHUP (R2-06, SEC-12).
   const dir = path.dirname(path.resolve(targetPath));
   const tmpPath = path.join(
     dir,
     `.${path.basename(targetPath)}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`,
   );
   let fd: number | undefined;
+  let committed = false;
+
+  const cleanupTmp = () => {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore.
+      }
+      fd = undefined;
+    }
+    if (!committed) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // Ignore.
+      }
+    }
+  };
+
+  const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+  const handlers = new Map<NodeJS.Signals, () => void>();
+  for (const sig of signals) {
+    const h = () => {
+      cleanupTmp();
+      process.removeAllListeners(sig);
+      process.kill(process.pid, sig);
+    };
+    handlers.set(sig, h);
+    process.on(sig, h);
+  }
+
   try {
     fd = openSync(tmpPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-    const totalBytes = await streamBinaryToFd(binary, fd);
+    const totalBytes = await streamBinaryToFd(binary, fd, tmpPath, true);
     closeSync(fd);
     fd = undefined;
     try {
@@ -407,22 +533,39 @@ async function writeBinaryFile(
     } catch {
       // Non-POSIX filesystems ignore chmod.
     }
-    renameSync(tmpPath, targetPath);
-    return totalBytes;
-  } catch (err) {
-    if (fd !== undefined) {
+
+    if (opts.overwrite) {
+      renameSync(tmpPath, targetPath);
+      committed = true;
+    } else {
+      // Atomic no-overwrite commit via hard link (fails with EEXIST if another process created targetPath, R2-06).
       try {
-        closeSync(fd);
-      } catch {
-        // Ignore.
+        linkSync(tmpPath, targetPath);
+        committed = true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
+          throw new CliError(
+            `Refusing to overwrite existing file "${targetPath}". Pass --output "${targetPath}" to overwrite.`,
+            ExitCode.CONFLICT,
+          );
+        }
+        throw err;
+      } finally {
+        try {
+          unlinkSync(tmpPath);
+        } catch {
+          // Ignore.
+        }
       }
     }
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // Ignore.
-    }
+    return totalBytes;
+  } catch (err) {
+    cleanupTmp();
     throw err;
+  } finally {
+    for (const [sig, h] of handlers) {
+      process.off(sig, h);
+    }
   }
 }
 
@@ -459,13 +602,13 @@ export async function renderResult(
         filename: result.binary.filename ?? null,
       };
       if (format === "json" || format === "jsonl" || format === "raw") {
-        io.stdout(`${JSON.stringify(meta)}\n`);
+        const json = JSON.stringify(meta);
+        io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(json) : json}\n`);
       } else {
         io.stdout(`Saved ${meta.bytes} bytes to ${sanitizeTerminalText(outPath)}\n`);
       }
       return;
     }
-    // No --output given for binary payload: stream raw bytes when piped, else save sanitized name exclusively.
     if (!io.isStdoutTty) {
       await writeBinaryToStdout(result.binary, io);
       return;
@@ -490,35 +633,44 @@ export async function renderResult(
   const cols = global.fields && global.fields.length > 0 ? global.fields : result.columns;
 
   switch (format) {
-    case "raw":
-      io.stdout(`${JSON.stringify(result.data, null, 2)}\n`);
+    case "raw": {
+      const json = JSON.stringify(result.data, null, 2);
+      io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(json) : json}\n`);
       return;
-    case "json":
-      io.stdout(`${JSON.stringify(projected, null, io.isStdoutTty ? 2 : undefined)}\n`);
+    }
+    case "json": {
+      const json = JSON.stringify(projected, null, io.isStdoutTty ? 2 : undefined);
+      io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(json) : json}\n`);
       return;
+    }
     case "jsonl": {
       const rows = extractRows(projected);
       if (rows) {
-        for (const r of rows) io.stdout(`${JSON.stringify(r)}\n`);
+        for (const r of rows) {
+          const line = JSON.stringify(r);
+          io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(line) : line}\n`);
+        }
       } else {
-        io.stdout(`${JSON.stringify(projected)}\n`);
+        const line = JSON.stringify(projected);
+        io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(line) : line}\n`);
       }
       return;
     }
     case "csv": {
+      const csvOpts = { sanitizeForTty: io.isStdoutTty };
       const rows = extractRows(projected);
       if (rows) {
-        io.stdout(formatCsv(rows, cols));
+        io.stdout(formatCsv(rows, cols, csvOpts));
       } else if (isPlainRecord(projected)) {
         const inner = unwrapSingleObject(projected) ?? projected;
-        io.stdout(formatCsv([inner], cols));
+        io.stdout(formatCsv([inner], cols, csvOpts));
       } else {
-        io.stdout(`${csvCell(projected)}\n`);
+        const val = io.isStdoutTty ? sanitizeTerminalText(cellText(projected)) : projected;
+        io.stdout(`${csvCell(val)}\n`);
       }
       return;
     }
     case "ids": {
-      // Extract IDs from `cleaned` BEFORE `--fields` projection so `-q` works even with `--fields` (F-16).
       const formatId = (id: string) => (io.isStdoutTty ? sanitizeTerminalText(id) : id);
       if (isPlainRecord(cleaned) && cleaned.dryRun === true) {
         io.stdout(

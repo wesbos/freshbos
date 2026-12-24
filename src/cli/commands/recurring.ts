@@ -13,7 +13,7 @@ export const recurringGroup: CommandGroup = {
       "sourceId",
       "clientSourceId",
       "frequency",
-      "nextIssueDate",
+      "nextDate",
       "status",
       "currencyCode",
       "amount",
@@ -77,7 +77,7 @@ export const retainersGroup: CommandGroup = {
         amount: "amount",
         currency: "currencyCode",
         "start-date": "startDate",
-        hours: "hours",
+        hours: "hoursBudget",
       },
       includeHistory: true,
       actions: [
@@ -102,9 +102,17 @@ export const retainersGroup: CommandGroup = {
     }),
     endpointCommand({
       name: "setup-dismiss",
-      summary: "Dismiss the retainer onboarding notice",
+      summary: "Dismiss the retainer onboarding notice for one or more clients",
       method: "POST",
       path: "/api/retainers/setup/dismiss",
+      options: [
+        {
+          name: "client-id",
+          type: "array",
+          description: "Client sourceId to dismiss (repeatable; mapped to clientSourceIds)",
+        },
+      ],
+      bodyMap: { "client-id": "clientSourceIds" },
       sendEmptyObject: true,
     }),
   ],

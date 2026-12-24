@@ -165,6 +165,9 @@ describe("CLI output formatters and security hardening", () => {
 
   it("streams binary downloads to --output with 0600 permissions and blocks traversal/overwrite on TTY (SEC-01, SEC-12, P-09)", async () => {
     expect(sanitizeDownloadFilename("../../.bashrc")).toBe("bashrc");
+    expect(sanitizeDownloadFilename(" . .zshenv")).toBe("zshenv");
+    expect(sanitizeDownloadFilename(". . . . .zshenv")).toBe("zshenv");
+    expect(sanitizeDownloadFilename("invoice\u202Efdp.sh")).toBe("invoicefdp.sh");
     expect(sanitizeDownloadFilename("/etc/passwd")).toBe("passwd");
     expect(sanitizeDownloadFilename(String.raw`..\..\evil.sh`)).toBe("evil.sh");
     expect(sanitizeDownloadFilename("..")).toBe("output.bin");

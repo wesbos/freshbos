@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { ONLINE_STATUSES } from "../../shared/online-payment-list";
 import type { CommandGroup, OptionSpec } from "../types";
+import { CliError, ExitCode } from "../types";
 import {
   archiveLifecycleActions,
+  buildMappedQuery,
   COMMON_PAGED_LIST_OPTIONS,
   endpointCommand,
   resourceCrudCommands,
@@ -43,7 +46,12 @@ const PAYMENT_LIST_QUERY_MAP: Record<string, string> = {
 
 const ONLINE_PAYMENT_LIST_OPTIONS: readonly OptionSpec[] = [
   { name: "query", alias: "Q", type: "string", description: "Free-text search query (q)" },
-  { name: "status", type: "string", description: "Filter by online payment status" },
+  {
+    name: "status",
+    type: "string",
+    choices: ONLINE_STATUSES,
+    description: "Filter by online payment status",
+  },
   { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
   { name: "from", type: "string", description: "Start date (YYYY-MM-DD, dateFrom)" },
   { name: "to", type: "string", description: "End date (YYYY-MM-DD, dateTo)" },
@@ -94,7 +102,18 @@ export const paymentsGroup: CommandGroup = {
       plural: "payments",
       listPath: "/api/payments/list",
       listOptions: PAYMENT_LIST_OPTIONS,
-      listQueryMap: PAYMENT_LIST_QUERY_MAP,
+      listQueryBuilder(options) {
+        const provided = [options.client, options.invoice, options["client-or-invoice"]].filter(
+          (v) => v !== undefined,
+        );
+        if (provided.length > 1) {
+          throw new CliError(
+            "Pass only one of --client, --invoice, or --client-or-invoice on payments list",
+            ExitCode.USAGE,
+          );
+        }
+        return buildMappedQuery(options, PAYMENT_LIST_QUERY_MAP);
+      },
       columns: [
         "sourceId",
         "invoiceSourceId",
@@ -231,7 +250,7 @@ export const creditNotesGroup: CommandGroup = {
       "sourceId",
       "creditNumber",
       "clientSourceId",
-      "createDate",
+      "date",
       "status",
       "currencyCode",
       "amount",
@@ -254,7 +273,7 @@ export const creditNotesGroup: CommandGroup = {
         action: "delete_refund",
         summary: "Delete a refund recorded against a credit note",
         options: [{ name: "refund-id", type: "string", description: "Refund payment sourceId" }],
-        optionMap: { "refund-id": "refundSourceId" },
+        optionMap: { "refund-id": "refundId" },
       },
       ...archiveLifecycleActions("credit note"),
     ],
@@ -271,7 +290,7 @@ export const otherIncomeGroup: CommandGroup = {
     listPath: "/api/other-income/list",
     listOptions: INCOME_TAB_LIST_OPTIONS,
     listQueryMap: INCOME_TAB_QUERY_MAP,
-    columns: ["sourceId", "date", "source", "categoryName", "currencyCode", "amount"],
+    columns: ["sourceId", "date", "sourceName", "categoryName", "currencyCode", "amount"],
     createOptions: [
       { name: "source", type: "string", description: "Income source / payer" },
       { name: "amount", type: "number", description: "Amount" },

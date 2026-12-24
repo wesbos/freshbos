@@ -521,5 +521,132 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
 
     const notifRes = await runAgainstServer(app, cfg, ["notifications", "list", "--unread"]);
     expect(notifRes.code, notifRes.stderr).toBe(ExitCode.OK);
+
+    // 12. Round 2 parity checks: bills vendors & payments (N-1, N-2), retainers hoursBudget (N-5),
+    // expense categories parentSourceId (N-14), team create --first-name/--last-name (N-16),
+    // invoices --numbers comma list (N-11), files list non-blank table columns (N-19)
+    const vendorRes = await runAgainstServer(app, cfg, [
+      "bills",
+      "vendors",
+      "create",
+      "--name",
+      "Acme Hosting",
+      "--email",
+      "ap@example.com",
+      "--currency",
+      "USD",
+    ]);
+    expect(vendorRes.code, vendorRes.stderr).toBe(ExitCode.OK);
+    const vendorId = JSON.parse(vendorRes.stdout).data.sourceId;
+    expect(JSON.parse(vendorRes.stdout).data.name).toBe("Acme Hosting");
+
+    const billRes = await runAgainstServer(app, cfg, [
+      "bills",
+      "create",
+      "--vendor",
+      vendorId,
+      "--bill-number",
+      "BILL-101",
+      "--issue-date",
+      "2026-04-01",
+      "--due-date",
+      "2026-04-30",
+      "--currency",
+      "USD",
+      "--amount",
+      "250",
+    ]);
+    expect(billRes.code, billRes.stderr).toBe(ExitCode.OK);
+    const billId = JSON.parse(billRes.stdout).data.sourceId;
+
+    const billPayRes = await runAgainstServer(app, cfg, [
+      "bills",
+      "payments",
+      "create",
+      "--bill",
+      billId,
+      "--amount",
+      "50",
+      "--date",
+      "2026-04-03",
+      "--type",
+      "Cash",
+    ]);
+    expect(billPayRes.code, billPayRes.stderr).toBe(ExitCode.OK);
+    expect(JSON.parse(billPayRes.stdout).data).toMatchObject({
+      date: "2026-04-03",
+      type: "Cash",
+    });
+
+    const retainerRes = await runAgainstServer(app, cfg, [
+      "retainers",
+      "create",
+      "--client",
+      client1Id,
+      "--title",
+      "Monthly Support",
+      "--amount",
+      "2000",
+      "--currency",
+      "USD",
+      "--start-date",
+      "2026-04-01",
+      "--hours",
+      "17",
+    ]);
+    expect(retainerRes.code, retainerRes.stderr).toBe(ExitCode.OK);
+    expect(Number(JSON.parse(retainerRes.stdout).data.hoursBudget)).toBe(17);
+
+    const parentCat = await runAgainstServer(app, cfg, [
+      "expenses",
+      "categories",
+      "create",
+      "--name",
+      "Infrastructure",
+    ]);
+    expect(parentCat.code, parentCat.stderr).toBe(ExitCode.OK);
+    const parentCatId = JSON.parse(parentCat.stdout).data.sourceId;
+
+    const childCat = await runAgainstServer(app, cfg, [
+      "expenses",
+      "categories",
+      "create",
+      "--name",
+      "Cloud Compute",
+      "--parent-id",
+      parentCatId,
+    ]);
+    expect(childCat.code, childCat.stderr).toBe(ExitCode.OK);
+    expect(JSON.parse(childCat.stdout).data.parentSourceId).toBe(parentCatId);
+
+    const teamCreate = await runAgainstServer(app, cfg, [
+      "team",
+      "create",
+      "--first-name",
+      "Sam",
+      "--last-name",
+      "Taylor",
+      "--email",
+      "sam@example.com",
+      "--role",
+      "employee",
+    ]);
+    expect(teamCreate.code, teamCreate.stderr).toBe(ExitCode.OK);
+
+    const invNum = JSON.parse(
+      (await runAgainstServer(app, cfg, ["invoices", "get", inv1Id])).stdout,
+    ).data.invoiceNumber;
+    const invByNums = await runAgainstServer(app, cfg, [
+      "invoices",
+      "list",
+      "--numbers",
+      `${invNum},NONEXISTENT`,
+    ]);
+    expect(invByNums.code, invByNums.stderr).toBe(ExitCode.OK);
+
+    // Table rendering for files list has real populated cells (N-19)
+    const filesTable = await runAgainstServer(app, cfg, ["files", "list", "-f", "table"]);
+    expect(filesTable.code, filesTable.stderr).toBe(ExitCode.OK);
+    expect(filesTable.stdout).toContain("image/png");
   });
 });

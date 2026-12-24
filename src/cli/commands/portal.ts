@@ -1,7 +1,13 @@
 import { encodePathSegment } from "../security";
 import type { CommandDef, CommandGroup, HttpMethod } from "../types";
 import { CliError, ExitCode } from "../types";
-import { endpointCommand, requireArg, RESOURCE_LIST_OPTIONS, resourceListQuery } from "./crud";
+import {
+  endpointCommand,
+  fetchAllResourcePages,
+  requireArg,
+  RESOURCE_LIST_OPTIONS,
+  resourceListQuery,
+} from "./crud";
 
 type RouteOpts = {
   skipAuth?: boolean;
@@ -84,9 +90,9 @@ export const portalGroup: CommandGroup = {
           choices: ["invoice", "estimate"],
           description: "Document kind (invoice or estimate)",
         },
-        { name: "token", type: "string", description: "Document portal share token" },
+        { name: "share-token", type: "string", description: "Document portal share token" },
       ],
-      queryMap: { kind: "kind", token: "token" },
+      queryMap: { kind: "kind", "share-token": "token" },
     }),
     route("comment-add", "POST", "/api/portal/comments", "Post a comment in the client portal", {
       options: [
@@ -96,10 +102,10 @@ export const portalGroup: CommandGroup = {
           choices: ["invoice", "estimate"],
           description: "Document kind",
         },
-        { name: "token", type: "string", description: "Document portal share token" },
+        { name: "share-token", type: "string", description: "Document portal share token" },
         { name: "body", type: "string", description: "Comment text" },
       ],
-      bodyMap: { kind: "kind", token: "token", body: "body" },
+      bodyMap: { kind: "kind", "share-token": "token", body: "body" },
     }),
     route(
       "checkout",
@@ -471,9 +477,12 @@ export const resourcesGroup: CommandGroup = {
       endpoints: [{ method: "GET", path: "/api/resources/:resource" }],
       async run(ctx) {
         const resource = encodePathSegment(requireArg(ctx, "resource"), "resource");
-        const data = await ctx.client.requestJson("GET", `/api/resources/${resource}`, {
-          query: resourceListQuery(ctx.options),
-        });
+        const endpoint = `/api/resources/${resource}`;
+        const query = resourceListQuery(ctx.options);
+        if (ctx.options.all === true) {
+          return { data: await fetchAllResourcePages(ctx, endpoint, query) };
+        }
+        const data = await ctx.client.requestJson("GET", endpoint, { query });
         return { data };
       },
     },

@@ -1,4 +1,4 @@
-import { getProfile, loadConfig, resolveProfileName, saveConfig } from "../config";
+import { getProfile, resolveProfileName, updateConfig } from "../config";
 import type { CliProfile } from "../config";
 import { encodePathSegment, urlOrigin } from "../security";
 import type { CommandContext, CommandGroup } from "../types";
@@ -85,53 +85,52 @@ export const authGroup: CommandGroup = {
           const tempCookie = ctx.client.lastSetCookie;
           let mintedToken: string | undefined;
 
-          // Mint PAT even when --no-save is passed (F-35), then log out the temporary session (SEC-16).
+          // Mint PAT even when --no-save is passed (F-35), and ALWAYS log out the temp session in `finally` (SEC-16, R2-10).
           if (mintName) {
-            const minted = await ctx.client.requestJson<Record<string, unknown>>(
-              "POST",
-              "/api/auth/tokens",
-              {
-                body: { name: mintName },
-                headers: { Cookie: tempCookie },
-                skipAuth: true,
-              },
-            );
-            mintedToken =
-              (minted.token as string | undefined) ??
-              ((minted.data as Record<string, unknown> | undefined)?.token as string | undefined);
-
-            // Cleanly revoke the temporary login session cookie so it does not linger (SEC-16).
-            await ctx.client
-              .requestJson("POST", "/api/auth/logout", {
-                body: {},
-                headers: { Cookie: tempCookie },
-                skipAuth: true,
-              })
-              .catch(() => undefined);
+            try {
+              const minted = await ctx.client.requestJson<Record<string, unknown>>(
+                "POST",
+                "/api/auth/tokens",
+                {
+                  body: { name: mintName },
+                  headers: { Cookie: tempCookie },
+                  skipAuth: true,
+                },
+              );
+              mintedToken =
+                (minted.token as string | undefined) ??
+                ((minted.data as Record<string, unknown> | undefined)?.token as string | undefined);
+            } finally {
+              await ctx.client
+                .requestJson("POST", "/api/auth/logout", {
+                  body: {},
+                  headers: { Cookie: tempCookie },
+                  skipAuth: true,
+                })
+                .catch(() => undefined);
+            }
           }
 
           if (shouldSave) {
-            const cfg = loadConfig(ctx.configPath);
-            const profileName = resolveProfileName(cfg, ctx.global, ctx.env);
-            const existing = getProfile(cfg, profileName);
-            const oldOrigin = urlOrigin(existing.url);
-            const newOrigin = urlOrigin(ctx.client.baseUrl);
-            const prof: CliProfile = { ...existing, url: ctx.client.baseUrl };
-            // Clear stale credentials if login targets a new origin (SEC-02).
-            if (oldOrigin && newOrigin && oldOrigin !== newOrigin) {
-              delete prof.token;
-              delete prof.cookie;
-            }
-            if (mintedToken) {
-              prof.token = mintedToken;
-              delete prof.cookie;
-            } else {
-              prof.cookie = tempCookie;
-              // Do not keep a stale token from a previous login alongside a fresh cookie.
-              delete prof.token;
-            }
-            cfg.profiles[profileName] = prof;
-            saveConfig(ctx.configPath, cfg);
+            updateConfig(ctx.configPath, (cfg) => {
+              const profileName = resolveProfileName(cfg, ctx.global, ctx.env);
+              const existing = getProfile(cfg, profileName);
+              const oldOrigin = urlOrigin(existing.url);
+              const newOrigin = urlOrigin(ctx.client.baseUrl);
+              const prof: CliProfile = { ...existing, url: ctx.client.baseUrl };
+              if (oldOrigin && newOrigin && oldOrigin !== newOrigin) {
+                delete prof.token;
+                delete prof.cookie;
+              }
+              if (mintedToken) {
+                prof.token = mintedToken;
+                delete prof.cookie;
+              } else {
+                prof.cookie = tempCookie;
+                delete prof.token;
+              }
+              cfg.profiles[profileName] = prof;
+            });
           } else if (mintedToken) {
             return { data: { ...data, token: mintedToken } };
           }
@@ -147,12 +146,12 @@ export const authGroup: CommandGroup = {
       async run(ctx) {
         const data = await ctx.client.requestJson("POST", "/api/auth/logout", { body: {} });
         if (!ctx.global.dryRun) {
-          const cfg = loadConfig(ctx.configPath);
-          const profileName = resolveProfileName(cfg, ctx.global, ctx.env);
-          if (Object.hasOwn(cfg.profiles, profileName)) {
-            delete cfg.profiles[profileName]!.cookie;
-            saveConfig(ctx.configPath, cfg);
-          }
+          updateConfig(ctx.configPath, (cfg) => {
+            const profileName = resolveProfileName(cfg, ctx.global, ctx.env);
+            if (Object.hasOwn(cfg.profiles, profileName)) {
+              delete cfg.profiles[profileName]!.cookie;
+            }
+          });
         }
         return { data };
       },
@@ -373,7 +372,15 @@ export const authGroup: CommandGroup = {
           summary: "List personal access tokens",
           method: "GET",
           path: "/api/auth/tokens",
-          columns: ["id", "name", "prefix", "readOnly", "expiresAt", "lastUsedAt", "createdAt"],
+          columns: [
+            "id",
+            "name",
+            "tokenPrefix",
+            "readOnly",
+            "expiresAt",
+            "lastUsedAt",
+            "createdAt",
+          ],
         }),
         endpointCommand({
           name: "create",

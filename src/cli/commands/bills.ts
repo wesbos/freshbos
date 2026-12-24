@@ -10,7 +10,7 @@ import {
 const BILL_LIST_OPTIONS: readonly OptionSpec[] = [
   ...COMMON_PAGED_LIST_OPTIONS,
   { name: "status", type: "string", description: "Filter by status" },
-  { name: "vendor", type: "string", description: "Filter by vendor sourceId or name" },
+  { name: "vendor", type: "string", description: "Filter by vendor sourceId" },
   { name: "aging", type: "string", description: "Filter by aging bucket" },
   { name: "from", type: "string", description: "Issue date start (YYYY-MM-DD)" },
   { name: "to", type: "string", description: "Issue date end (YYYY-MM-DD)" },
@@ -100,8 +100,6 @@ export const billsGroup: CommandGroup = {
       summary: "List vendors with accounts-payable totals (/api/bills/vendors)",
       method: "GET",
       path: "/api/bills/vendors",
-      options: [{ name: "query", alias: "Q", type: "string", description: "Search vendors" }],
-      queryMap: { query: "q" },
     }),
   ],
   subgroups: [
@@ -166,24 +164,42 @@ export const billsGroup: CommandGroup = {
         resource: "billPayments",
         singular: "bill payment",
         plural: "bill payments",
-        columns: ["sourceId", "billSourceId", "paidDate", "paymentType", "currencyCode", "amount"],
+        columns: ["sourceId", "billSourceId", "date", "type", "currencyCode", "amount"],
         createOptions: [
           { name: "bill", type: "string", description: "Bill sourceId" },
           { name: "amount", type: "number", description: "Payment amount" },
           { name: "date", type: "string", description: "Paid date (YYYY-MM-DD)" },
-          { name: "type", type: "string", description: "Payment method" },
+          {
+            name: "type",
+            type: "string",
+            description: "Payment method (e.g. Cash, Bank Transfer)",
+          },
           { name: "currency", type: "string", description: "3-letter currency code" },
           { name: "note", type: "string", description: "Notes" },
         ],
         createOptionMap: {
           bill: "billSourceId",
           amount: "amount",
-          date: "paidDate",
-          type: "paymentType",
+          date: "date",
+          type: "type",
           currency: "currencyCode",
           note: "note",
         },
         includeHistory: true,
+        actions: [
+          {
+            name: "link-bill",
+            action: "link_bill",
+            summary: "Link an unlinked bill payment to a vendor bill",
+            options: [{ name: "bill", type: "string", description: "Bill sourceId" }],
+            optionMap: { bill: "billSourceId" },
+          },
+          {
+            name: "keep-supplier-credit",
+            action: "keep_supplier_credit",
+            summary: "Keep a bill payment as supplier credit",
+          },
+        ],
       }),
     },
     {
@@ -193,7 +209,7 @@ export const billsGroup: CommandGroup = {
         resource: "billVendors",
         singular: "vendor",
         plural: "vendors",
-        columns: ["sourceId", "vendorName", "email", "phone", "currencyCode"],
+        columns: ["sourceId", "name", "email", "phone", "currencyCode"],
         createOptions: [
           { name: "name", type: "string", description: "Vendor name" },
           { name: "email", type: "string", description: "Vendor email" },
@@ -201,7 +217,7 @@ export const billsGroup: CommandGroup = {
           { name: "currency", type: "string", description: "Currency code" },
         ],
         createOptionMap: {
-          name: "vendorName",
+          name: "name",
           email: "email",
           phone: "phone",
           currency: "currencyCode",

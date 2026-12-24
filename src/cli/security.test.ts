@@ -514,6 +514,116 @@ describe("CLI security and reliability hardening", () => {
           },
         ),
       ).toBe(ExitCode.USAGE);
+
+      // R2-02: config unset url clears saved token so subsequent set url B cannot leak it to B
+      expect(
+        await runCli(["config", "set", "url", "https://a.example.com"], {
+          configPath: cfgPath,
+          io: makeIo().io,
+        }),
+      ).toBe(ExitCode.OK);
+      expect(
+        await runCli(["config", "set", "token", "-"], {
+          configPath: cfgPath,
+          io: makeIo({ stdin: "TOK_FROM_A\n" }).io,
+        }),
+      ).toBe(ExitCode.OK);
+      expect(
+        await runCli(["config", "unset", "url"], {
+          configPath: cfgPath,
+          io: makeIo().io,
+        }),
+      ).toBe(ExitCode.OK);
+      expect(
+        await runCli(["config", "set", "url", "https://b.example.com"], {
+          configPath: cfgPath,
+          io: makeIo().io,
+        }),
+      ).toBe(ExitCode.OK);
+      const savedAfterUnset = JSON.parse(readFileSync(cfgPath, "utf-8"));
+      expect(savedAfterUnset.profiles.default.token).toBeUndefined();
+
+      // R2-03: suffix-based secret redaction & doctor URL redaction + R2-07 doctor --token-stdin
+      const capDrySecrets = makeIo();
+      expect(
+        await runCli(
+          [
+            "--url",
+            "https://books.example.com",
+            "--token",
+            "tok",
+            "--dry-run",
+            "settings",
+            "set",
+            "payments",
+            "-d",
+            JSON.stringify({
+              stripeSecretKey: "sk_live_secret",
+              stripeWebhookSecret: "whsec_secret",
+              paypalClientSecret: "pp_secret",
+              smtpPassword: "mail_secret",
+              setupCode: "123456",
+              publicToken: "pub_tok",
+              stripeSecretKeySet: true,
+            }),
+          ],
+          { configPath: cfgPath, io: capDrySecrets.io },
+        ),
+      ).toBe(ExitCode.OK);
+      const dryBody = JSON.parse(capDrySecrets.getStdout()).body;
+      expect(dryBody).toEqual({
+        stripeSecretKey: "[REDACTED]",
+        stripeWebhookSecret: "[REDACTED]",
+        paypalClientSecret: "[REDACTED]",
+        smtpPassword: "[REDACTED]",
+        setupCode: "[REDACTED]",
+        publicToken: "[REDACTED]",
+        stripeSecretKeySet: true,
+      });
+
+      const capDocUserinfo = makeIo();
+      expect(
+        await runCli(["--url", "https://user:DOC_SECRET@books.example.com", "doctor"], {
+          configPath: cfgPath,
+          io: capDocUserinfo.io,
+        }),
+      ).toBe(ExitCode.OK);
+      expect(capDocUserinfo.getStdout()).not.toContain("DOC_SECRET");
+
+      let seenDocAuth = "";
+      const capDocStdin = makeIo({ stdin: "STDIN_DOC_TOKEN\n" });
+      expect(
+        await runCli(["--url", "https://books.example.com", "--token-stdin", "doctor"], {
+          configPath: cfgPath,
+          fetchImpl: async (u, init) => {
+            if (u.endsWith("/api/auth/session")) {
+              seenDocAuth = String((init?.headers as Record<string, string>)?.Authorization ?? "");
+              return jsonRes({ authenticated: true });
+            }
+            return jsonRes({ ok: true });
+          },
+          io: capDocStdin.io,
+        }),
+      ).toBe(ExitCode.OK);
+      expect(seenDocAuth).toBe("Bearer STDIN_DOC_TOKEN");
+
+      // R2-04: JSON parse errors do NOT leak quoted secret input
+      const capBadJson = makeIo({ stdin: "hunter2-secret-pw" });
+      expect(
+        await runCli(["--url", "https://books.example.com", "auth", "login", "--data", "@-"], {
+          configPath: cfgPath,
+          io: capBadJson.io,
+        }),
+      ).toBe(ExitCode.USAGE);
+      expect(capBadJson.getStderr()).not.toContain("hunter2-secret-pw");
+
+      // R2-08 (perf): out-of-range --timeout rejected cleanly with ExitCode.USAGE
+      expect(
+        await runCli(["--timeout", "3000000000", "setup", "health"], {
+          configPath: cfgPath,
+          io: makeIo().io,
+        }),
+      ).toBe(ExitCode.USAGE);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

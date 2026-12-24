@@ -11,7 +11,7 @@ export const teamGroup: CommandGroup = {
       summary: "List team members in the current business",
       method: "GET",
       path: "/api/team-members",
-      columns: ["sourceId", "name", "email", "role", "status"],
+      columns: ["sourceId", "fullName", "email", "role", "status"],
     }),
     endpointCommand({
       name: "get",
@@ -26,7 +26,8 @@ export const teamGroup: CommandGroup = {
       method: "POST",
       path: "/api/team-members",
       options: [
-        { name: "name", type: "string", description: "Full name" },
+        { name: "first-name", type: "string", description: "First name" },
+        { name: "last-name", type: "string", description: "Last name" },
         { name: "email", type: "string", description: "Email address" },
         {
           name: "role",
@@ -34,7 +35,7 @@ export const teamGroup: CommandGroup = {
           description: "Role name (owner, admin, manager, employee, contractor, accountant)",
         },
       ],
-      bodyMap: { name: "name", email: "email", role: "role" },
+      bodyMap: { "first-name": "firstName", "last-name": "lastName", email: "email", role: "role" },
     }),
     endpointCommand({
       name: "update",
@@ -85,7 +86,7 @@ export const teamGroup: CommandGroup = {
       summary: "List built-in role definitions and default permissions",
       method: "GET",
       path: "/api/team-members/roles",
-      columns: ["id", "name", "level", "description"],
+      columns: ["role", "label", "level", "description"],
     }),
   ],
 };

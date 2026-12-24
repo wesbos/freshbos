@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { formatSafeJsonParseError } from "./security";
 import type { GlobalOptions } from "./types";
 import { CliError, ExitCode } from "./types";
 
@@ -121,7 +122,7 @@ function loadJsonObject(raw: string, source: string): Record<string, unknown> {
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    throw new CliError(`Invalid JSON in ${source}: ${(err as Error).message}`, ExitCode.USAGE);
+    throw new CliError(formatSafeJsonParseError(err, source), ExitCode.USAGE);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new CliError(`Expected a JSON object in ${source}`, ExitCode.USAGE);

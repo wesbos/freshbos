@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { CommandGroup, OptionSpec } from "../types";
 import {
   archiveLifecycleActions,
+  buildMappedQuery,
   COMMON_PAGED_LIST_OPTIONS,
   endpointCommand,
   multipartUploadCommand,
@@ -96,7 +97,18 @@ export const invoicesGroup: CommandGroup = {
       plural: "invoices",
       listPath: "/api/invoices/list",
       listOptions: INVOICE_LIST_OPTIONS,
-      listQueryMap: INVOICE_LIST_QUERY_MAP,
+      listQueryBuilder(options) {
+        const q = buildMappedQuery(options, INVOICE_LIST_QUERY_MAP);
+        // Server expects `numbers` as a JSON string array; accept comma-separated input too (N-11).
+        if (typeof q.numbers === "string" && !q.numbers.trim().startsWith("[")) {
+          const list = q.numbers
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          q.numbers = JSON.stringify(list);
+        }
+        return q;
+      },
       columns: [
         "sourceId",
         "invoiceNumber",

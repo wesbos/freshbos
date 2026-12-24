@@ -175,10 +175,9 @@ export function displayFilename(name: string): string {
     base
       .normalize("NFC")
       .replaceAll(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")
-      .trim()
-      .replace(/^\.+/, "")
+      .replace(/^[.\s]+/, "")
       .slice(0, 120)
-      .trim() || "file"
+      .trimEnd() || "file"
   );
 }
 

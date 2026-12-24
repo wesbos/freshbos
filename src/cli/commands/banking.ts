@@ -40,7 +40,12 @@ export const bankingGroup: CommandGroup = {
       path: "/api/banking/import-statement",
       options: [
         { name: "connection", type: "string", description: "Bank connection sourceId" },
-        { name: "format", type: "string", description: "Statement format (csv, ofx, qfx)" },
+        {
+          name: "statement-format",
+          type: "string",
+          choices: ["csv", "ofx", "qfx"],
+          description: "Statement file format (csv, ofx, qfx)",
+        },
         {
           name: "institution",
           type: "string",
@@ -72,7 +77,7 @@ export const bankingGroup: CommandGroup = {
       ],
       extraFieldsMap: {
         connection: "bankConnectionSourceId",
-        format: "format",
+        "statement-format": "format",
         institution: "institutionName",
         "account-name": "accountName",
         currency: "defaultCurrency",
@@ -92,10 +97,6 @@ export const bankingGroup: CommandGroup = {
       summary: "List suggested inter-account transfers across bank transactions",
       method: "GET",
       path: "/api/banking/transfer-suggestions",
-      options: [
-        { name: "connection", type: "string", description: "Filter by bankConnectionSourceId" },
-      ],
-      queryMap: { connection: "bankConnectionSourceId" },
     }),
   ],
   subgroups: [
@@ -142,7 +143,7 @@ export const bankingGroup: CommandGroup = {
         }).filter((c) => !["get", "delete"].includes(c.name)),
         endpointCommand({
           name: "get",
-          summary: "Get bank connection details and removal plan",
+          summary: "Get bank connection removal plan and transaction counts",
           method: "GET",
           path: "/api/banking/connections/:sourceId",
           args: [{ name: "sourceId", description: "Bank connection sourceId", required: true }],
@@ -387,10 +388,10 @@ export const bankingGroup: CommandGroup = {
               name: "matches",
               type: "json",
               description:
-                'JSON array of match targets (e.g. \'[{"type":"payment","sourceId":"1"}]\')',
+                'JSON array of match targets (mapped to `records`, e.g. \'[{"type":"payment","sourceId":"1"}]\')',
             },
           ],
-          bodyMap: { matches: "matches" },
+          bodyMap: { matches: "records" },
         }),
         endpointCommand({
           name: "unmatch",
@@ -443,12 +444,6 @@ export const bankingGroup: CommandGroup = {
           args: [
             { name: "transactionId", description: "Bank transaction sourceId", required: true },
           ],
-          options: [
-            { name: "source", type: "string", description: "Income source / payer" },
-            { name: "category", type: "string", description: "Income category name" },
-            { name: "note", type: "string", description: "Notes" },
-          ],
-          bodyMap: { source: "source", category: "categoryName", note: "note" },
           sendEmptyObject: true,
         }),
         endpointCommand({
@@ -463,17 +458,11 @@ export const bankingGroup: CommandGroup = {
             {
               name: "counterpart",
               type: "string",
-              description: "Counterpart bank transaction sourceId",
-            },
-            {
-              name: "account",
-              type: "string",
-              description: "Destination / counterpart ledger account sourceId",
+              description: "Counterpart bank transaction sourceId (counterpartSourceId)",
             },
           ],
           bodyMap: {
-            counterpart: "counterpartTransactionSourceId",
-            account: "counterpartAccountSourceId",
+            counterpart: "counterpartSourceId",
           },
           sendEmptyObject: true,
         }),
@@ -502,10 +491,10 @@ export const bankingGroup: CommandGroup = {
             "sourceId",
             "bankConnectionSourceId",
             "statementEndDate",
-            "openingBalance",
-            "endingBalance",
             "currencyCode",
             "status",
+            "summary.openingBalance",
+            "summary.endingBalance",
           ],
         }),
         endpointCommand({

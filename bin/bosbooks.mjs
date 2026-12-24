@@ -1,22 +1,76 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
 const distEntry = path.join(rootDir, "dist", "cli.mjs");
+const srcCliDir = path.join(rootDir, "src", "cli");
 
-// Fast path: import the prebuilt single-file CLI bundle directly in this Node process (no child process, <80 ms).
-if (existsSync(distEntry)) {
+function newestMtimeMs(dir) {
+  let latest = 0;
+  try {
+    for (const entry of readdirSync(dir)) {
+      if (entry.endsWith(".test.ts")) continue;
+      const full = path.join(dir, entry);
+      const st = statSync(full);
+      if (st.isDirectory()) {
+        const sub = newestMtimeMs(full);
+        if (sub > latest) latest = sub;
+      } else if (st.mtimeMs > latest) {
+        latest = st.mtimeMs;
+      }
+    }
+  } catch {
+    return 0;
+  }
+  return latest;
+}
+
+function isDistFresh() {
+  if (!existsSync(distEntry)) return false;
+  if (!existsSync(srcCliDir)) return true;
+  try {
+    const distMtime = statSync(distEntry).mtimeMs;
+    const pkgMtime = statSync(path.join(rootDir, "package.json")).mtimeMs;
+    if (pkgMtime > distMtime) return false;
+    if (newestMtimeMs(srcCliDir) > distMtime) return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function readPackageVersion() {
+  try {
+    return JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf-8")).version;
+  } catch {
+    return null;
+  }
+}
+
+// Fast path: import the prebuilt single-file CLI bundle directly in this Node process (no child process, ~62 ms).
+if (isDistFresh()) {
   const mod = await import(pathToFileURL(distEntry).href);
+  const pkgVersion = readPackageVersion();
+  if (pkgVersion && mod.CLI_VERSION && mod.CLI_VERSION !== pkgVersion) {
+    process.stderr.write(
+      `Warning: dist/cli.mjs (${mod.CLI_VERSION}) is older than package.json (${pkgVersion}); run "pnpm run build:cli".\n`,
+    );
+  }
   await mod.main(process.argv.slice(2));
 } else {
-  // Dev fallback when dist/cli.mjs hasn't been built yet: run the pinned local vite-plus vpx script via process.execPath.
+  // Dev fallback when dist/cli.mjs is missing or stale relative to src/cli/: run pinned local vite-plus vpx via process.execPath.
   const entryTs = path.join(rootDir, "src", "cli", "index.ts");
   const vpxScript = path.join(rootDir, "node_modules", "vite-plus", "bin", "vpx");
 
   if (!existsSync(vpxScript)) {
+    if (existsSync(distEntry)) {
+      const mod = await import(pathToFileURL(distEntry).href);
+      await mod.main(process.argv.slice(2));
+      process.exit(process.exitCode ?? 0);
+    }
     console.error(
       'BosBooks CLI bundle not found at dist/cli.mjs and local vite-plus is missing. Run "pnpm install && pnpm run build:cli".',
     );
@@ -29,8 +83,8 @@ if (existsSync(distEntry)) {
     env: process.env,
   });
 
-  // Forward termination signals to the child so timeouts never leave writes orphaned (P-03).
-  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const sig of signals) {
     process.on(sig, () => {
       if (!child.killed) child.kill(sig);
     });
@@ -43,6 +97,8 @@ if (existsSync(distEntry)) {
 
   child.on("exit", (code, signal) => {
     if (signal) {
+      // Remove our own forwarding listener before re-raising so the process terminates with the real signal (R2-04).
+      process.removeAllListeners(signal);
       process.kill(process.pid, signal);
     } else {
       process.exit(code ?? 1);

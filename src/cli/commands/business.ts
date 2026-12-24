@@ -62,7 +62,7 @@ export const businessGroup: CommandGroup = {
       summary: "List all businesses you belong to or are invited to",
       method: "GET",
       path: "/api/businesses",
-      columns: ["businessId", "name", "role", "status", "current"],
+      columns: ["businessId", "name", "roleLabel", "status", "current"],
     }),
     endpointCommand({
       name: "create",

@@ -33,7 +33,7 @@ export const agreementsGroup: CommandGroup = {
         project: "projectSourceId",
       },
       booleanQueryStyle: "1",
-      columns: ["sourceId", "title", "clientSourceId", "status", "updatedAt"],
+      columns: ["sourceId", "title", "clientSourceId", "status", "createdAt"],
     }),
     endpointCommand({
       name: "get",
@@ -182,7 +182,14 @@ export const agreementsGroup: CommandGroup = {
       summary: "List known signer contacts across clients",
       method: "GET",
       path: "/api/agreements/signers",
-      options: [{ name: "client", type: "string", description: "Filter by clientSourceId" }],
+      options: [
+        {
+          name: "client",
+          type: "string",
+          required: true,
+          description: "Client sourceId to list signer contacts for",
+        },
+      ],
       queryMap: { client: "clientSourceId" },
     }),
   ],

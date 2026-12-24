@@ -93,6 +93,7 @@ export type BinaryPayload = {
   stream?: ReadableStream<Uint8Array>;
   contentType?: string;
   filename?: string;
+  sourceUrl?: string;
 };
 
 export type CommandResult = {
@@ -105,6 +106,8 @@ export type CommandResult = {
 
 export type IoStreams = {
   stdout: (chunk: string | Uint8Array) => void;
+  /** Optional Node Writable for backpressure-aware binary streaming (defaults to process.stdout in defaultIo). */
+  stdoutStream?: import("node:stream").Writable;
   stderr: (chunk: string) => void;
   stdinText: () => Promise<string>;
   promptSecret?: (prompt: string) => Promise<string>;

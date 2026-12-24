@@ -57,12 +57,8 @@ export const dashboardGroup: CommandGroup = {
       summary: "Get dashboard revenue vs expenses chart series",
       method: "GET",
       path: "/api/dashboard/revenue-expenses",
-      options: [
-        { name: "currency", type: "string", description: "Currency code" },
-        { name: "period", type: "string", description: "Time period" },
-        { name: "year", type: "number", description: "Calendar year" },
-      ],
-      queryMap: { currency: "currency", period: "period", year: "year" },
+      options: [{ name: "currency", type: "string", description: "Currency code" }],
+      queryMap: { currency: "currency" },
     }),
     endpointCommand({
       name: "unbilled-time",

@@ -1,6 +1,6 @@
-import { getProfile, loadConfig, redactProfile, resolveProfileName, saveConfig } from "../config";
+import { getProfile, loadConfig, redactProfile, resolveProfileName, updateConfig } from "../config";
 import type { CliProfile } from "../config";
-import { urlOrigin, validateProfileName, validateServerUrl } from "../security";
+import { redactUrl, urlOrigin, validateProfileName, validateServerUrl } from "../security";
 import type { CommandGroup, OutputFormat } from "../types";
 import { CliError, ExitCode } from "../types";
 import { requireArg } from "./crud";
@@ -59,7 +59,11 @@ export const configGroup: CommandGroup = {
                 ? prof.cookie
                   ? "[SET]"
                   : null
-                : ((prof as Record<string, unknown>)[key] ?? null);
+                : key === "url"
+                  ? prof.url
+                    ? redactUrl(prof.url)
+                    : null
+                  : ((prof as Record<string, unknown>)[key] ?? null);
           return { data: { profile: name, key, value: val } };
         }
         return { data: { profile: name, ...redactProfile(prof) } };
@@ -96,7 +100,6 @@ export const configGroup: CommandGroup = {
         }
 
         let value = rawArg;
-        // Support reading secrets from stdin with `config set token -` or `config set cookie -` (SEC-05).
         if ((key === "token" || key === "cookie") && value === "-") {
           value = (await ctx.io.stdinText()).trim();
           if (!value) {
@@ -104,18 +107,7 @@ export const configGroup: CommandGroup = {
           }
         }
 
-        const cfg = loadConfig(ctx.configPath);
-        const name = resolveProfileName(cfg, ctx.global, ctx.env);
-        const prof: CliProfile = { ...getProfile(cfg, name) };
-
-        // Passing "" clears the key (F-32).
-        if (value.trim() === "") {
-          delete (prof as Record<string, unknown>)[key];
-          if (key === "url") {
-            delete prof.token;
-            delete prof.cookie;
-          }
-        } else {
+        if (value.trim() !== "") {
           const trimmed = value.trim();
           if (key === "format" && !ALLOWED_FORMATS.has(trimmed as OutputFormat)) {
             throw new CliError(
@@ -125,26 +117,46 @@ export const configGroup: CommandGroup = {
           }
           if (key === "url") {
             validateServerUrl(trimmed, { allowInsecureHttp: ctx.global.allowInsecureHttp });
-            const oldOrigin = urlOrigin(prof.url);
-            const newOrigin = urlOrigin(trimmed);
-            // Clear saved credentials whenever the profile's URL origin changes (SEC-02).
-            if (oldOrigin && newOrigin && oldOrigin !== newOrigin) {
-              delete prof.token;
-              delete prof.cookie;
-            }
           }
-          const cleaned = key === "url" ? trimmed.replace(/\/+$/, "") : trimmed;
-          (prof as Record<string, string | undefined>)[key] = cleaned;
         }
 
-        cfg.profiles[name] = prof;
-        if (!ctx.global.dryRun) saveConfig(ctx.configPath, cfg);
+        const out = updateConfig(
+          ctx.configPath,
+          (cfg) => {
+            const name = resolveProfileName(cfg, ctx.global, ctx.env);
+            const prof: CliProfile = { ...getProfile(cfg, name) };
+
+            if (value.trim() === "") {
+              delete (prof as Record<string, unknown>)[key];
+              if (key === "url") {
+                delete prof.token;
+                delete prof.cookie;
+              }
+            } else {
+              const trimmed = value.trim();
+              if (key === "url") {
+                const oldOrigin = urlOrigin(prof.url);
+                const newOrigin = urlOrigin(trimmed);
+                if (oldOrigin && newOrigin && oldOrigin !== newOrigin) {
+                  delete prof.token;
+                  delete prof.cookie;
+                }
+              }
+              const cleaned = key === "url" ? trimmed.replace(/\/+$/, "") : trimmed;
+              (prof as Record<string, string | undefined>)[key] = cleaned;
+            }
+            cfg.profiles[name] = prof;
+            return { name, prof };
+          },
+          { dryRun: ctx.global.dryRun },
+        );
+
         return {
           data: {
             ok: true,
             dryRun: ctx.global.dryRun || undefined,
-            profile: name,
-            ...redactProfile(prof),
+            profile: out.name,
+            ...redactProfile(out.prof),
           },
         };
       },
@@ -159,13 +171,23 @@ export const configGroup: CommandGroup = {
         if (!ALLOWED_KEYS.has(key)) {
           throw new CliError(`Unknown config key "${key}"`, ExitCode.USAGE);
         }
-        const cfg = loadConfig(ctx.configPath);
-        const name = resolveProfileName(cfg, ctx.global, ctx.env);
-        const prof: CliProfile = { ...getProfile(cfg, name) };
-        delete (prof as Record<string, unknown>)[key];
-        cfg.profiles[name] = prof;
-        if (!ctx.global.dryRun) saveConfig(ctx.configPath, cfg);
-        return { data: { ok: true, profile: name, ...redactProfile(prof) } };
+        const out = updateConfig(
+          ctx.configPath,
+          (cfg) => {
+            const name = resolveProfileName(cfg, ctx.global, ctx.env);
+            const prof: CliProfile = { ...getProfile(cfg, name) };
+            delete (prof as Record<string, unknown>)[key];
+            // Unsetting url also clears saved credentials so a subsequent `set url B` never leaks them to B (R2-02).
+            if (key === "url") {
+              delete prof.token;
+              delete prof.cookie;
+            }
+            cfg.profiles[name] = prof;
+            return { name, prof };
+          },
+          { dryRun: ctx.global.dryRun },
+        );
+        return { data: { ok: true, profile: out.name, ...redactProfile(out.prof) } };
       },
     },
     {
@@ -175,10 +197,14 @@ export const configGroup: CommandGroup = {
       mutating: true,
       async run(ctx) {
         const name = validateProfileName(requireArg(ctx, "name"));
-        const cfg = loadConfig(ctx.configPath);
-        cfg.activeProfile = name;
-        if (!Object.hasOwn(cfg.profiles, name)) cfg.profiles[name] = {};
-        if (!ctx.global.dryRun) saveConfig(ctx.configPath, cfg);
+        updateConfig(
+          ctx.configPath,
+          (cfg) => {
+            cfg.activeProfile = name;
+            if (!Object.hasOwn(cfg.profiles, name)) cfg.profiles[name] = {};
+          },
+          { dryRun: ctx.global.dryRun },
+        );
         return { data: { ok: true, activeProfile: name } };
       },
     },
@@ -189,11 +215,16 @@ export const configGroup: CommandGroup = {
       mutating: true,
       async run(ctx) {
         const name = validateProfileName(requireArg(ctx, "name"));
-        const cfg = loadConfig(ctx.configPath);
-        delete cfg.profiles[name];
-        if (cfg.activeProfile === name) cfg.activeProfile = "default";
-        if (!ctx.global.dryRun) saveConfig(ctx.configPath, cfg);
-        return { data: { ok: true, deleted: name, activeProfile: cfg.activeProfile } };
+        const activeProfile = updateConfig(
+          ctx.configPath,
+          (cfg) => {
+            delete cfg.profiles[name];
+            if (cfg.activeProfile === name) cfg.activeProfile = "default";
+            return cfg.activeProfile;
+          },
+          { dryRun: ctx.global.dryRun },
+        );
+        return { data: { ok: true, deleted: name, activeProfile } };
       },
     },
   ],

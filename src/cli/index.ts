@@ -1,5 +1,5 @@
 import { Command, CommanderError, Option } from "commander";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildRequestBody } from "./body";
@@ -8,7 +8,13 @@ import { BosBooksClient } from "./client";
 import { COMMAND_REGISTRY } from "./commands";
 import { defaultConfigPath, resolveConnection } from "./config";
 import { renderResult, resolveOutputFormat } from "./output";
-import { sanitizeTerminalText, validateServerUrl } from "./security";
+import {
+  formatSafeJsonParseError,
+  parseTimeoutMs,
+  redactUrl,
+  sanitizeTerminalText,
+  validateServerUrl,
+} from "./security";
 import type {
   CommandDef,
   CommandGroup,
@@ -20,7 +26,12 @@ import type {
 } from "./types";
 import { CliError, ExitCode } from "./types";
 
+declare const __BOSBOOKS_CLI_VERSION__: string | undefined;
+
 function readCliVersion(): string {
+  if (typeof __BOSBOOKS_CLI_VERSION__ === "string" && __BOSBOOKS_CLI_VERSION__) {
+    return __BOSBOOKS_CLI_VERSION__;
+  }
   const candidates = ["../package.json", "../../package.json"];
   for (const rel of candidates) {
     try {
@@ -116,19 +127,11 @@ function parseNumberOption(raw: string, flagName: string): number {
   return n;
 }
 
-function parsePositiveIntOption(raw: string, flagName: string): number {
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) {
-    throw new CliError(`Invalid positive number "${raw}" for --${flagName}`, ExitCode.USAGE);
-  }
-  return Math.round(n);
-}
-
 function parseJsonOption(raw: string, flagName: string): unknown {
   try {
     return JSON.parse(raw);
   } catch (err) {
-    throw new CliError(`Invalid JSON for --${flagName}: ${(err as Error).message}`, ExitCode.USAGE);
+    throw new CliError(formatSafeJsonParseError(err, `--${flagName}`), ExitCode.USAGE);
   }
 }
 
@@ -165,6 +168,17 @@ function extractGlobalOptions(raw: Record<string, unknown>): GlobalOptions {
   };
 }
 
+/** Shared helper so both leaf commands and `doctor` honor `--token-stdin` (R2-07). */
+async function applyTokenStdin(global: GlobalOptions, io: IoStreams): Promise<void> {
+  if (global.tokenStdin && !global.token) {
+    const tok = (await io.stdinText()).trim();
+    if (!tok) {
+      throw new CliError("Expected Bearer token on stdin (--token-stdin)", ExitCode.USAGE);
+    }
+    global.token = tok;
+  }
+}
+
 function addSpecOption(cmd: Command, spec: OptionSpec): string {
   const prefix = spec.alias ? `-${spec.alias}, ` : "";
   const valTag = spec.valueName ?? (spec.choices ? spec.choices.join("|") : spec.type);
@@ -173,7 +187,6 @@ function addSpecOption(cmd: Command, spec: OptionSpec): string {
     const pos = new Option(`${prefix}--${spec.name}`, spec.description);
     if (spec.default !== undefined) pos.default(spec.default);
     cmd.addOption(pos);
-    // Register matching --no-<name> negation option for every boolean flag.
     cmd.addOption(new Option(`--no-${spec.name}`).hideHelp());
     return pos.attributeName();
   }
@@ -232,7 +245,6 @@ async function promptSecretTty(prompt: string): Promise<string> {
           return;
         }
         if (ch === "\u0003") {
-          // Ctrl-C
           process.stderr.write("\n");
           cleanup();
           reject(new CliError("Aborted", ExitCode.ERROR));
@@ -257,6 +269,7 @@ function defaultIo(): IoStreams {
     stdout: (chunk) => {
       process.stdout.write(chunk);
     },
+    stdoutStream: process.stdout,
     stderr: (chunk) => {
       process.stderr.write(chunk);
     },
@@ -362,7 +375,6 @@ compdef _bosbooks bosbooks freshbos
 `;
   }
 
-  // fish
   const lines = [
     "# fish completion for bosbooks / freshbos",
     `complete -c bosbooks -f`,
@@ -426,14 +438,7 @@ function registerLeafCommand(
     const commandInstance = actionArgs[actionArgs.length - 1] as Command;
     const rawOpts = commandInstance.optsWithGlobals<Record<string, unknown>>();
     const global = extractGlobalOptions(rawOpts);
-
-    if (global.tokenStdin && !global.token) {
-      const tok = (await runtime.io.stdinText()).trim();
-      if (!tok) {
-        throw new CliError("Expected Bearer token on stdin (--token-stdin)", ExitCode.USAGE);
-      }
-      global.token = tok;
-    }
+    await applyTokenStdin(global, runtime.io);
 
     const options: Record<string, unknown> = {};
     const explicitOptions = new Set<string>();
@@ -592,7 +597,7 @@ export function buildProgram(
     .addOption(
       new Option(
         "--include-raw",
-        "Keep rawJson blobs in JSON/table output (stripped by default to stay compact)",
+        "Keep rawJson/raw blobs in JSON/table output (stripped by default to stay compact)",
       ),
     )
     .addOption(
@@ -621,7 +626,7 @@ export function buildProgram(
       new Option(
         "--timeout <ms>",
         "HTTP request timeout in milliseconds (env: BOSBOOKS_TIMEOUT; default 30000)",
-      ).argParser((v) => parsePositiveIntOption(v, "timeout")),
+      ).argParser((v) => parseTimeoutMs(v, "--timeout")),
     )
     .addOption(
       new Option("--no-retry", "Disable automatic retries on transient 429/502/503/504 GET errors"),
@@ -684,6 +689,7 @@ export function buildProgram(
     .description("Diagnose CLI configuration, permissions, server health, and authentication")
     .action(async (_opts: Record<string, unknown>, cmd: Command) => {
       const global = extractGlobalOptions(cmd.optsWithGlobals<Record<string, unknown>>());
+      await applyTokenStdin(global, io);
       const warnings: string[] = [];
       const conn = resolveConnection(configPath, global, env, {
         onWarn: (msg) => warnings.push(msg),
@@ -761,7 +767,7 @@ export function buildProgram(
             configPath,
             configExists,
             configMode,
-            url: conn.url || null,
+            url: conn.url ? redactUrl(conn.url) : null,
             urlValid,
             urlError,
             authMethod,
@@ -881,10 +887,18 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   process.exitCode = code;
 }
 
+function resolveReal(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
 const isMain =
   typeof process !== "undefined" &&
   Boolean(process.argv[1]) &&
-  path.resolve(import.meta.filename) === path.resolve(process.argv[1]!);
+  resolveReal(import.meta.filename) === resolveReal(process.argv[1]!);
 
 if (isMain) {
   await main(process.argv.slice(2));

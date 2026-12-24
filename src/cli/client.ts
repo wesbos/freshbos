@@ -6,6 +6,7 @@ import {
   redactHeaders,
   redactUrl,
   sanitizeDownloadFilename,
+  sanitizeTerminalText,
   validateHeaderValue,
   validateServerUrl,
 } from "./security";
@@ -22,6 +23,7 @@ export type ClientOptions = {
   dryRun?: boolean;
   verbose?: boolean;
   allowInsecureHttp?: boolean;
+  /** Explicit user-specified timeout (overrides per-command defaults when set). */
   timeoutMs?: number;
   retry?: boolean;
   maxRetries?: number;
@@ -36,13 +38,14 @@ export type RequestOpts = {
   headers?: Record<string, string>;
   /** Override base auth (for example, raw token or unauthenticated public endpoints). */
   skipAuth?: boolean;
-  /** Override timeout in milliseconds for long-running requests (backups, uploads, imports). */
+  /** Default timeout for long-running requests (honored only when the user did not set --timeout). */
   timeoutMs?: number;
 };
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const LONG_OPERATION_TIMEOUT_MS = 300_000;
 const MAX_RETRY_AFTER_MS = 10_000;
+const MAX_ERROR_READ_BYTES = 65_536;
 const MAX_ERROR_DETAILS_CHARS = 2_048;
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 
@@ -74,7 +77,7 @@ function parseFilename(disposition: string | null): string | undefined {
 
 /**
  * Extract active `name=value` pairs from Set-Cookie headers, ignoring cleared/expired cookies
- * (empty value or Max-Age<=0, SEC-15).
+ * (empty value, Max-Age<=0, or past Expires date; SEC-15 / R2-11).
  */
 export function extractCookies(headers: Headers): string | undefined {
   const getSetCookie = (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
@@ -84,6 +87,7 @@ export function extractCookies(headers: Headers): string | undefined {
       : headers.get("set-cookie")
         ? [headers.get("set-cookie")!]
         : [];
+  const now = Date.now();
   const pairs: string[] = [];
   for (const line of rawList) {
     const segments = line.split(";").map((s) => s.trim());
@@ -102,7 +106,7 @@ export function extractCookies(headers: Headers): string | undefined {
       const exp = /^expires\s*=\s*(.+)$/i.exec(attr);
       if (exp) {
         const ts = Date.parse(exp[1]!);
-        if (Number.isFinite(ts) && ts <= 0) {
+        if (Number.isFinite(ts) && ts <= now) {
           deleted = true;
           break;
         }
@@ -154,8 +158,23 @@ function assertUploadFile(filePath: string): number {
   }
 }
 
+function isRedirectFetchError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  const causeMsg =
+    err.cause instanceof Error
+      ? err.cause.message.toLowerCase()
+      : typeof (err.cause as { message?: unknown })?.message === "string"
+        ? String((err.cause as { message: string }).message).toLowerCase()
+        : "";
+  return msg.includes("redirect") || causeMsg.includes("redirect");
+}
+
 function formatNetworkError(err: unknown, url: string): string {
   const safeUrl = redactUrl(url);
+  if (isRedirectFetchError(err)) {
+    return `Refusing to follow HTTP redirect from ${safeUrl}. Update --url to point directly to the canonical BosBooks server URL.`;
+  }
   if (err instanceof Error) {
     if (err.name === "TimeoutError" || err.name === "AbortError") {
       return `Request timed out reaching ${safeUrl}`;
@@ -168,6 +187,65 @@ function formatNetworkError(err: unknown, url: string): string {
   return `Network error reaching ${safeUrl}: ${String(err)}`;
 }
 
+/** Read at most `maxBytes` from a Response error body so giant HTML error pages never spike RAM (R2-09). */
+async function readLimitedText(
+  res: Response,
+  maxBytes: number,
+): Promise<{ text: string; truncated: boolean }> {
+  if (!res.body) {
+    const full = await res.text().catch(() => "");
+    return full.length > maxBytes
+      ? { text: full.slice(0, maxBytes), truncated: true }
+      : { text: full, truncated: false };
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        const remaining = maxBytes - total;
+        if (remaining > 0) chunks.push(value.subarray(0, remaining));
+        truncated = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch {
+    // Best-effort read of error body.
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(chunks.reduce((acc, c) => acc + c.byteLength, 0));
+  let offset = 0;
+  for (const c of chunks) {
+    combined.set(c, offset);
+    offset += c.byteLength;
+  }
+  return { text: new TextDecoder("utf-8", { fatal: false }).decode(combined), truncated };
+}
+
+function capDetails(details: unknown): unknown {
+  if (typeof details === "string") {
+    return details.length > MAX_ERROR_DETAILS_CHARS
+      ? `${details.slice(0, MAX_ERROR_DETAILS_CHARS)}… [truncated]`
+      : details;
+  }
+  try {
+    const serialized = JSON.stringify(details);
+    if (serialized.length <= MAX_ERROR_DETAILS_CHARS) return details;
+    return `${serialized.slice(0, MAX_ERROR_DETAILS_CHARS)}… [truncated]`;
+  } catch {
+    return undefined;
+  }
+}
+
 export class BosBooksClient {
   readonly baseUrl: string;
   private readonly token?: string;
@@ -176,7 +254,8 @@ export class BosBooksClient {
   readonly dryRun: boolean;
   private readonly verbose: boolean;
   readonly allowInsecureHttp: boolean;
-  readonly timeoutMs: number;
+  /** User's explicit --timeout / BOSBOOKS_TIMEOUT if set; undefined means use per-operation defaults (R2-03). */
+  readonly userTimeoutMs?: number;
   private readonly retry: boolean;
   private readonly maxRetries: number;
   private readonly retryDelayMs: (attempt: number, retryAfterMs?: number) => number;
@@ -192,12 +271,23 @@ export class BosBooksClient {
     this.dryRun = Boolean(opts.dryRun);
     this.verbose = Boolean(opts.verbose);
     this.allowInsecureHttp = Boolean(opts.allowInsecureHttp);
-    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.userTimeoutMs = opts.timeoutMs;
     this.retry = opts.retry !== false;
     this.maxRetries = opts.maxRetries ?? 2;
     this.retryDelayMs = opts.retryDelayMs ?? defaultRetryDelay;
     this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
     this.onLog = opts.onLog;
+  }
+
+  private resolveTimeoutMs(commandDefaultMs: number): number {
+    // Explicit user --timeout / BOSBOOKS_TIMEOUT ALWAYS wins (both shorter and longer, R2-03).
+    return this.userTimeoutMs ?? commandDefaultMs;
+  }
+
+  private logLine(line: string): void {
+    if (this.verbose && this.onLog) {
+      this.onLog(sanitizeTerminalText(line));
+    }
   }
 
   private requireValidatedBaseUrl(): URL {
@@ -213,7 +303,6 @@ export class BosBooksClient {
   buildUrl(endpointPath: string, query?: RequestOpts["query"]): string {
     const base = this.requireValidatedBaseUrl();
     const cleanPath = endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`;
-    // Preserve any base path prefix (e.g. https://host/subpath) and any query already in endpointPath (F-34).
     const baseHref = `${base.origin}${base.pathname.replace(/\/+$/, "")}`;
     const full = new URL(`${baseHref}${cleanPath}`);
     if (query) {
@@ -261,32 +350,35 @@ export class BosBooksClient {
     return headers;
   }
 
-  private async execute(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  private async execute(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+    opts?: { streamingBody?: boolean },
+  ): Promise<Response> {
     const method = (init.method ?? "GET").toUpperCase();
     const canRetry = this.retry && method === "GET" && this.maxRetries > 0;
     const totalAttempts = canRetry ? this.maxRetries + 1 : 1;
+    // Use `redirect: "error"` on streamed/multipart uploads so Node undici does NOT buffer the entire upload in RAM (R2-01).
+    const redirectMode: RequestRedirect = opts?.streamingBody ? "error" : "manual";
 
     for (let attempt = 0; attempt < totalAttempts; attempt++) {
       const safeUrl = redactUrl(url);
-      if (this.verbose && this.onLog) {
-        this.onLog(`> ${method} ${safeUrl}${attempt > 0 ? ` (retry ${attempt})` : ""}`);
-      }
+      this.logLine(`> ${method} ${safeUrl}${attempt > 0 ? ` (retry ${attempt})` : ""}`);
 
       const signal = AbortSignal.timeout(timeoutMs);
       let res: Response;
       try {
         res = await this.fetchImpl(url, {
           ...init,
-          redirect: "manual",
+          redirect: redirectMode,
           signal,
         });
       } catch (err) {
         throw new CliError(formatNetworkError(err, url), ExitCode.NETWORK);
       }
 
-      if (this.verbose && this.onLog) {
-        this.onLog(`< ${res.status} ${res.statusText}`);
-      }
+      this.logLine(`< ${res.status} ${res.statusText}`);
 
       // Refuse to follow redirects automatically (prevents leaking credentials/passwords cross-origin, SEC-04).
       if (res.status >= 300 && res.status < 400) {
@@ -319,24 +411,22 @@ export class BosBooksClient {
           continue;
         }
 
-        const text = await res.text().catch(() => "");
+        const { text, truncated } = await readLimitedText(res, MAX_ERROR_READ_BYTES);
         let details: unknown;
         let message = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
-        try {
-          const parsed = JSON.parse(text) as Record<string, unknown>;
-          details = parsed;
-          const errMsg = parsed.error ?? parsed.message;
-          if (typeof errMsg === "string" && errMsg.trim()) {
-            message = errMsg.trim();
+        if (!truncated) {
+          try {
+            const parsed = JSON.parse(text) as Record<string, unknown>;
+            details = capDetails(parsed);
+            const errMsg = parsed.error ?? parsed.message;
+            if (typeof errMsg === "string" && errMsg.trim()) {
+              message = errMsg.trim();
+            }
+          } catch {
+            if (text) details = capDetails(text);
           }
-        } catch {
-          // Non-JSON error (e.g. HTML 503 page): keep short status message and cap details (P-07).
-          if (text) {
-            details =
-              text.length > MAX_ERROR_DETAILS_CHARS
-                ? `${text.slice(0, MAX_ERROR_DETAILS_CHARS)}… [truncated ${text.length - MAX_ERROR_DETAILS_CHARS} bytes]`
-                : text;
-          }
+        } else if (text) {
+          details = capDetails(text);
         }
         throw new CliError(message, statusToExitCode(res.status), { status: res.status, details });
       }
@@ -344,6 +434,21 @@ export class BosBooksClient {
     }
 
     throw new CliError(`Request failed reaching ${redactUrl(url)}`, ExitCode.NETWORK);
+  }
+
+  private async readJsonResponse<T>(res: Response, url: string): Promise<T> {
+    let text: string;
+    try {
+      text = await res.text();
+    } catch (err) {
+      throw new CliError(formatNetworkError(err, url), ExitCode.NETWORK);
+    }
+    if (!text) return {} as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      return { text } as T;
+    }
   }
 
   async requestJson<T = unknown>(
@@ -372,20 +477,9 @@ export class BosBooksClient {
         headers,
         body: hasBody ? JSON.stringify(opts.body) : undefined,
       },
-      opts?.timeoutMs ?? this.timeoutMs,
+      this.resolveTimeoutMs(opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS),
     );
-    let text: string;
-    try {
-      text = await res.text();
-    } catch (err) {
-      throw new CliError(formatNetworkError(err, url), ExitCode.NETWORK);
-    }
-    if (!text) return {} as T;
-    try {
-      return JSON.parse(text) as T;
-    } catch {
-      return { text } as T;
-    }
+    return this.readJsonResponse<T>(res, url);
   }
 
   async requestBinary(
@@ -415,7 +509,6 @@ export class BosBooksClient {
       };
     }
 
-    const effectiveTimeout = opts?.timeoutMs ?? Math.max(this.timeoutMs, LONG_OPERATION_TIMEOUT_MS);
     const res = await this.execute(
       url,
       {
@@ -423,18 +516,18 @@ export class BosBooksClient {
         headers,
         body: hasBody ? JSON.stringify(opts.body) : undefined,
       },
-      effectiveTimeout,
+      this.resolveTimeoutMs(opts?.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS),
     );
 
     const contentType = res.headers.get("content-type") ?? undefined;
     const filename = parseFilename(res.headers.get("content-disposition"));
 
-    // Stream response body directly to disk/stdout when available (O(1) RAM for large backups, P-09).
     if (res.body) {
       return {
         stream: res.body,
         contentType,
         filename,
+        sourceUrl: redactUrl(url),
       };
     }
 
@@ -448,6 +541,7 @@ export class BosBooksClient {
       bytes: buf,
       contentType,
       filename,
+      sourceUrl: redactUrl(url),
     };
   }
 
@@ -499,15 +593,10 @@ export class BosBooksClient {
         headers,
         body: form,
       },
-      opts?.timeoutMs ?? Math.max(this.timeoutMs, LONG_OPERATION_TIMEOUT_MS),
+      this.resolveTimeoutMs(opts?.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS),
+      { streamingBody: true },
     );
-    const text = await res.text();
-    if (!text) return {} as T;
-    try {
-      return JSON.parse(text) as T;
-    } catch {
-      return { text } as T;
-    }
+    return this.readJsonResponse<T>(res, url);
   }
 
   async uploadRaw<T = unknown>(
@@ -524,7 +613,6 @@ export class BosBooksClient {
     const url = this.buildUrl(endpointPath, opts?.query);
     const filename = path.basename(filePath);
     const extraHeaders: Record<string, string> = {};
-    // URI-encode non-ASCII filenames so Headers never fails with a ByteString error (F-27).
     if (opts?.filenameHeader) extraHeaders[opts.filenameHeader] = encodeURIComponent(filename);
     const headers = this.buildHeaders(
       method,
@@ -555,14 +643,9 @@ export class BosBooksClient {
     const res = await this.execute(
       url,
       init,
-      opts?.timeoutMs ?? Math.max(this.timeoutMs, LONG_OPERATION_TIMEOUT_MS),
+      this.resolveTimeoutMs(opts?.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS),
+      { streamingBody: true },
     );
-    const text = await res.text();
-    if (!text) return {} as T;
-    try {
-      return JSON.parse(text) as T;
-    } catch {
-      return { text } as T;
-    }
+    return this.readJsonResponse<T>(res, url);
   }
 }

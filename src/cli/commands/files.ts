@@ -12,12 +12,11 @@ export const filesGroup: CommandGroup = {
       method: "GET",
       path: "/api/files",
       options: [
-        { name: "query", alias: "Q", type: "string", description: "Search filenames" },
         { name: "limit", type: "number", description: "Maximum rows" },
         { name: "offset", type: "number", description: "Row offset" },
       ],
-      queryMap: { query: "q", limit: "limit", offset: "offset" },
-      columns: ["sourceId", "filename", "contentType", "byteLength", "createdAt"],
+      queryMap: { limit: "limit", offset: "offset" },
+      columns: ["source_id", "original_filename", "media_type", "byte_length", "downloaded_at"],
     }),
     endpointCommand({
       name: "get",

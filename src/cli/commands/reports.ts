@@ -185,6 +185,10 @@ export const reportsGroup: CommandGroup = {
         currency: "currency",
         method: "method",
       },
+      bodyTransform(_ctx, body) {
+        if (body.format === undefined) body.format = "pdf";
+        return body;
+      },
     }),
   ],
 };

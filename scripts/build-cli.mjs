@@ -1,4 +1,4 @@
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { build } from "vite-plus";
 
@@ -6,10 +6,16 @@ const rootDir = path.resolve(import.meta.dirname, "..");
 const outDir = path.join(rootDir, "dist");
 mkdirSync(outDir, { recursive: true });
 
+const pkg = JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf-8"));
+
 await build({
   root: rootDir,
   configFile: false,
+  publicDir: false,
   logLevel: "warn",
+  define: {
+    __BOSBOOKS_CLI_VERSION__: JSON.stringify(pkg.version),
+  },
   build: {
     ssr: path.join(rootDir, "src", "cli", "index.ts"),
     outDir,

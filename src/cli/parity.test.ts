@@ -110,6 +110,26 @@ describe("CLI ↔ API / GUI parity and architecture invariants", () => {
     // Building the full Commander program asserts zero flag/option conflicts across all commands.
     const program = buildProgram();
     expect(program.commands.length).toBeGreaterThan(35);
+
+    // Assert ZERO local option name or short-alias collisions with global program options (N-8, N-9, N-20).
+    const globalLongs = new Set(
+      program.options.map((o) => o.long).filter((x): x is string => Boolean(x)),
+    );
+    const globalShorts = new Set(
+      program.options.map((o) => o.short).filter((x): x is string => Boolean(x)),
+    );
+    const collisions: string[] = [];
+    for (const entry of catalog) {
+      for (const opt of entry.options) {
+        if (globalLongs.has(`--${opt.name}`)) {
+          collisions.push(`${entry.command}: --${opt.name} collides with global option`);
+        }
+        if (opt.alias && globalShorts.has(`-${opt.alias}`)) {
+          collisions.push(`${entry.command}: -${opt.alias} collides with global alias`);
+        }
+      }
+    }
+    expect(collisions).toEqual([]);
   });
 
   it("never imports from src/server/ in any CLI runtime file (P-01 startup & bundle guard)", () => {

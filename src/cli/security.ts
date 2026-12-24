@@ -19,6 +19,9 @@ const SENSITIVE_QUERY_KEYS = new Set([
   "secret",
   "password",
   "key",
+  "sig",
+  "signature",
+  "session_token",
   "access_token",
   "refresh_token",
   "reset_token",
@@ -28,29 +31,9 @@ const SENSITIVE_QUERY_KEYS = new Set([
   "apikey",
 ]);
 
-const SENSITIVE_BODY_KEYS = new Set([
-  "password",
-  "currentpassword",
-  "newpassword",
-  "token",
-  "accesstoken",
-  "refreshtoken",
-  "resettoken",
-  "magictoken",
-  "verifytoken",
-  "accessurl",
-  "setuptoken",
-  "secret",
-  "secretaccesskey",
-  "apikey",
-  "smtppass",
-  "passphrase",
-  "privatekey",
-  "clientsecret",
-  "cookie",
-  "authorization",
-  "webhooksecret",
-]);
+/** Matches secret body keys by suffix (mirroring server `isSecretKey`), excluding `*Set` booleans. */
+const SECRET_KEY_SUFFIX_RE =
+  /(pass|password|passphrase|secret|secretkey|apikey|token|accessurl|privatekey|webhooksecret|setupcode|cookie|authorization)$/i;
 
 /** Reject prototype-polluting or empty profile names. */
 export function validateProfileName(name: string): string {
@@ -66,7 +49,6 @@ export function isLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   if (LOOPBACK_HOSTS.has(lower)) return true;
   if (lower.endsWith(".localhost")) return true;
-  // IPv4 loopback range 127.0.0.0/8
   if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(lower)) return true;
   return false;
 }
@@ -176,17 +158,17 @@ export function encodePathKey(key: string): string {
 
 /**
  * Sanitize a server-supplied download filename (from `Content-Disposition`) so it can never
- * escape the current directory, start with a dot, or contain terminal/path control characters.
+ * escape the current directory, create a dotfile (even via interleaved spaces/dots like
+ * `" . .zshenv"`), spoof extensions via bidi overrides, or contain control characters.
  */
 export function sanitizeDownloadFilename(raw: string | undefined): string {
   if (!raw) return "output.bin";
-  // Split on both POSIX and Windows separators and take only the final basename component.
   const parts = raw.split(/[\\/]+/).filter(Boolean);
-  let base = parts[parts.length - 1] ?? "";
-  // Strip C0, DEL, C1 control characters and NUL bytes.
-  base = base.replaceAll(/[\u0000-\u001f\u007f-\u009f]/g, "");
-  // Strip leading dots so dotfiles (.bashrc, ..) can never be created.
-  base = base.replace(/^\.+/, "").trim();
+  let base = (parts[parts.length - 1] ?? "").normalize("NFC");
+  // Strip C0, DEL, C1 controls and Unicode bidirectional override/isolate characters (R2-16).
+  base = base.replaceAll(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+  // Strip all leading dots and whitespace together in one loop-free pass so `. .zshenv` cannot survive (R2-01).
+  base = base.replace(/^[.\s]+/, "").trimEnd();
   if (!base || base === "." || base === "..") return "output.bin";
   return base;
 }
@@ -209,6 +191,14 @@ export function sanitizeTerminalText(str: string): string {
   );
 }
 
+/** Escape DEL and C1 control characters inside JSON text destined for a TTY (R2-05). */
+export function escapeControlCharsForTtyJson(jsonText: string): string {
+  return jsonText.replaceAll(/[\u007f-\u009f]/g, (ch) => {
+    const hex = ch.codePointAt(0)!.toString(16).padStart(4, "0");
+    return `\\u${hex}`;
+  });
+}
+
 /** Pre-validate header values against CR/LF/NUL so errors never echo secret tokens or cookies. */
 export function validateHeaderValue(value: string, label: string): void {
   if (/[\r\n\0]/.test(value)) {
@@ -219,7 +209,18 @@ export function validateHeaderValue(value: string, label: string): void {
   }
 }
 
-/** Redact userinfo and sensitive query parameter values in a URL before printing or logging. */
+/**
+ * Format a JSON parse error without leaking quoted secret tokens/passwords from the input (R2-04).
+ */
+export function formatSafeJsonParseError(err: unknown, source: string): string {
+  const raw = err instanceof Error ? err.message : "";
+  const posMatch = /\b(?:at position|position)\s+(\d+)/i.exec(raw);
+  const lineColMatch = /\(line\s+\d+\s+column\s+\d+\)/i.exec(raw);
+  const loc = lineColMatch?.[0] ?? (posMatch ? `at position ${posMatch[1]}` : "");
+  return loc ? `Invalid JSON in ${source} (${loc})` : `Invalid JSON in ${source}`;
+}
+
+/** Redact userinfo, public share tokens in URLs, and sensitive query parameters before printing/logging. */
 export function redactUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
@@ -227,6 +228,11 @@ export function redactUrl(rawUrl: string): string {
       parsed.username = "REDACTED";
       parsed.password = "REDACTED";
     }
+    // Redact public document share tokens in /api/public/<kind>/<token> paths (R2-12).
+    parsed.pathname = parsed.pathname.replace(
+      /^(\/api\/public\/(?:invoices|estimates|agreements)\/)([^/]+)/i,
+      "$1[REDACTED]",
+    );
     for (const key of Array.from(parsed.searchParams.keys())) {
       if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
         parsed.searchParams.set(key, "[REDACTED]");
@@ -234,7 +240,9 @@ export function redactUrl(rawUrl: string): string {
     }
     return parsed.toString();
   } catch {
-    return rawUrl.replace(/\/\/[^/@\s]+@/, "//[REDACTED]@");
+    // Safe fallback for malformed URLs: strip any credentials before @ and any query string.
+    const noQuery = rawUrl.split("?", 1)[0] ?? rawUrl;
+    return noQuery.replace(/\/\/[^/\s]*@/, "//[REDACTED]@");
   }
 }
 
@@ -247,14 +255,19 @@ export function redactHeaders(headers: Record<string, string>): Record<string, s
   return out;
 }
 
-/** Recursively redact sensitive body fields (passwords, tokens, SimpleFIN URLs, secrets) in dry-run output. */
+function isSensitiveBodyKey(key: string): boolean {
+  if (/Set$/i.test(key)) return false;
+  const normalized = key.toLowerCase().replaceAll(/[_-]/g, "");
+  return SECRET_KEY_SUFFIX_RE.test(normalized);
+}
+
+/** Recursively redact sensitive body fields (passwords, tokens, API/webhook secrets, SimpleFIN URLs). */
 export function redactBody(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redactBody);
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      const normalized = k.toLowerCase().replaceAll(/[_-]/g, "");
-      if (SENSITIVE_BODY_KEYS.has(normalized)) {
+      if (isSensitiveBodyKey(k)) {
         out[k] = v === null || v === undefined ? v : "[REDACTED]";
       } else {
         out[k] = redactBody(v);
@@ -263,4 +276,25 @@ export function redactBody(value: unknown): unknown {
     return out;
   }
   return value;
+}
+
+export const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/** Validate a positive integer millisecond timeout within Node's 32-bit timer limit (R2-08). */
+export function parseTimeoutMs(raw: string, label: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new CliError(
+      `Invalid ${label} "${raw}". Expected a whole number of milliseconds between 1 and ${MAX_TIMEOUT_MS}.`,
+      ExitCode.USAGE,
+    );
+  }
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n < 1 || n > MAX_TIMEOUT_MS) {
+    throw new CliError(
+      `Invalid ${label} "${raw}". Expected a whole number of milliseconds between 1 and ${MAX_TIMEOUT_MS}.`,
+      ExitCode.USAGE,
+    );
+  }
+  return n;
 }

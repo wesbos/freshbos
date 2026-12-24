@@ -3,10 +3,13 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -14,7 +17,13 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { urlOrigin, validateProfileName } from "./security";
+import {
+  formatSafeJsonParseError,
+  parseTimeoutMs,
+  redactUrl,
+  urlOrigin,
+  validateProfileName,
+} from "./security";
 import type { GlobalOptions, OutputFormat } from "./types";
 import { CliError, ExitCode } from "./types";
 
@@ -73,8 +82,9 @@ export function loadConfig(
   try {
     parsed = JSON.parse(rawText);
   } catch (err) {
+    // Never include JSON.parse's quoted snippet (which could echo saved tokens, R2-04).
     throw new CliError(
-      `Corrupted CLI config file "${configPath}": ${(err as Error).message}. Fix or remove this file before continuing.`,
+      `${formatSafeJsonParseError(err, `CLI config file "${configPath}"`)}. Fix or remove this file before continuing.`,
       ExitCode.ERROR,
     );
   }
@@ -87,9 +97,19 @@ export function loadConfig(
   }
 
   const raw = parsed as Partial<CliConfigFile>;
+  if (
+    raw.profiles !== undefined &&
+    (!raw.profiles || typeof raw.profiles !== "object" || Array.isArray(raw.profiles))
+  ) {
+    throw new CliError(
+      `Invalid CLI config file "${configPath}": "profiles" must be a JSON object.`,
+      ExitCode.ERROR,
+    );
+  }
+
   const profiles = Object.create(null) as Record<string, CliProfile>;
   let hasSecrets = false;
-  if (raw.profiles && typeof raw.profiles === "object" && !Array.isArray(raw.profiles)) {
+  if (raw.profiles) {
     for (const [key, val] of Object.entries(raw.profiles)) {
       if (UNSAFE_KEYS.has(key) || !val || typeof val !== "object" || Array.isArray(val)) continue;
       const prof = val as CliProfile;
@@ -125,21 +145,25 @@ export function loadConfig(
   };
 }
 
-export function saveConfig(configPath: string, config: CliConfigFile): void {
-  const dir = path.dirname(configPath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") {
-    try {
-      const dirMode = statSync(dir).mode & 0o777;
-      if ((dirMode & 0o077) !== 0) {
-        chmodSync(dir, 0o700);
-      }
-    } catch {
-      // Ignore if parent dir is shared (e.g., /tmp) or not owned by current user.
+function resolveTargetConfigPath(configPath: string): string {
+  try {
+    if (lstatSync(configPath).isSymbolicLink()) {
+      return realpathSync(configPath);
     }
+  } catch {
+    // Path does not exist yet or cannot be lstat'd; use configPath directly.
+  }
+  return configPath;
+}
+
+export function saveConfig(configPath: string, config: CliConfigFile): void {
+  const targetPath = resolveTargetConfigPath(configPath);
+  const dir = path.dirname(targetPath);
+  // Only set mode 0700 on newly created directories; NEVER chmod an existing parent directory (R2-06).
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
-  // Serialize a clean plain object so null-prototype maps stringify identically.
   const serializable: CliConfigFile = {
     version: 1,
     activeProfile: validateProfileName(config.activeProfile || DEFAULT_PROFILE),
@@ -153,7 +177,7 @@ export function saveConfig(configPath: string, config: CliConfigFile): void {
 
   const tmpPath = path.join(
     dir,
-    `.${path.basename(configPath)}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`,
+    `.${path.basename(targetPath)}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`,
   );
   let fd: number | undefined;
   try {
@@ -167,7 +191,7 @@ export function saveConfig(configPath: string, config: CliConfigFile): void {
     } catch {
       // Non-POSIX filesystems ignore chmod.
     }
-    renameSync(tmpPath, configPath);
+    renameSync(tmpPath, targetPath);
   } catch (err) {
     if (fd !== undefined) {
       try {
@@ -182,6 +206,86 @@ export function saveConfig(configPath: string, config: CliConfigFile): void {
       // Ignore cleanup error.
     }
     throw err;
+  }
+}
+
+const LOCK_STALE_MS = 10_000;
+const LOCK_MAX_WAIT_MS = 3_000;
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Atomically read, mutate, and write the CLI config file under a short-lived lockfile so
+ * concurrent `config set` or `auth login` invocations never lose updates (R2-15).
+ */
+export function updateConfig<T>(
+  configPath: string,
+  mutator: (cfg: CliConfigFile) => T,
+  opts?: { dryRun?: boolean },
+): T {
+  const targetPath = resolveTargetConfigPath(configPath);
+  const dir = path.dirname(targetPath);
+  if (!opts?.dryRun && !existsSync(dir)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+
+  if (opts?.dryRun) {
+    const cfg = loadConfig(targetPath);
+    return mutator(cfg);
+  }
+
+  const lockPath = `${targetPath}.lock`;
+  const deadline = Date.now() + LOCK_MAX_WAIT_MS;
+  let lockFd: number | undefined;
+
+  while (lockFd === undefined) {
+    try {
+      lockFd = openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+      writeSync(lockFd, `${process.pid}\n`);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "EEXIST") throw err;
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          try {
+            unlinkSync(lockPath);
+          } catch {
+            // Another process beat us.
+          }
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new CliError(
+          `Timed out waiting for config lock "${lockPath}". Remove it if no other bosbooks command is running.`,
+          ExitCode.CONFLICT,
+        );
+      }
+      sleepSync(15);
+    }
+  }
+
+  try {
+    const cfg = loadConfig(targetPath);
+    const result = mutator(cfg);
+    saveConfig(targetPath, cfg);
+    return result;
+  } finally {
+    try {
+      closeSync(lockFd);
+    } catch {
+      // Ignore.
+    }
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // Ignore.
+    }
   }
 }
 
@@ -225,14 +329,7 @@ function validFormat(v: string | undefined): OutputFormat | undefined {
 
 function parseTimeoutEnv(raw: string | undefined): number | undefined {
   if (!raw || !raw.trim()) return undefined;
-  const n = Number(raw.trim());
-  if (!Number.isFinite(n) || n <= 0) {
-    throw new CliError(
-      `Invalid BOSBOOKS_TIMEOUT value "${raw}". Expected positive milliseconds.`,
-      ExitCode.USAGE,
-    );
-  }
-  return n;
+  return parseTimeoutMs(raw, "BOSBOOKS_TIMEOUT");
 }
 
 export function resolveConnection(
@@ -249,7 +346,6 @@ export function resolveConnection(
   const url = rawUrl.trim().replace(/\/+$/, "");
 
   // Bind saved profile credentials strictly to the profile's own origin (SEC-02).
-  // If --url or BOSBOOKS_URL points to a different origin, never leak saved profile tokens/cookies there.
   const resolvedOrigin = urlOrigin(url);
   const profileOrigin = urlOrigin(profile.url);
   const sameOriginAsProfile = Boolean(
@@ -258,9 +354,13 @@ export function resolveConnection(
 
   const explicitToken = global.token || env.BOSBOOKS_TOKEN || env.FRESHBOS_TOKEN || undefined;
   const explicitCookie = global.cookie || env.BOSBOOKS_COOKIE || env.FRESHBOS_COOKIE || undefined;
+  // When any explicit credential is supplied, do not mix in saved profile credentials (R2-13).
+  const hasExplicitAuth = Boolean(explicitToken || explicitCookie);
 
-  const token = explicitToken ?? (sameOriginAsProfile ? profile.token : undefined);
-  const cookie = explicitCookie ?? (sameOriginAsProfile ? profile.cookie : undefined);
+  const token =
+    explicitToken ?? (!hasExplicitAuth && sameOriginAsProfile ? profile.token : undefined);
+  const cookie =
+    explicitCookie ?? (!hasExplicitAuth && sameOriginAsProfile ? profile.cookie : undefined);
 
   const business =
     global.business ||
@@ -295,7 +395,7 @@ export function resolveConnection(
 
 export function redactProfile(profile: CliProfile): Record<string, unknown> {
   return {
-    url: profile.url ?? null,
+    url: profile.url ? redactUrl(profile.url) : null,
     tokenSet: Boolean(profile.token),
     cookieSet: Boolean(profile.cookie),
     business: profile.business ?? null,
