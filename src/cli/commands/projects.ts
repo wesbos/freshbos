@@ -272,14 +272,24 @@ export const timeGroup: CommandGroup = {
         {
           name: "unbilled-summary",
           action: "unbilled_summary",
-          summary: "Preview unbilled time entries by client or project",
+          summary: "Preview unbilled time entries and expenses by client",
           idOptional: true,
           defaultId: "all",
           options: [
-            { name: "client", type: "string", description: "Client sourceId" },
-            { name: "project", type: "string", description: "Project sourceId" },
+            {
+              name: "from",
+              type: "string",
+              description: "Start date filter (YYYY-MM-DD, dateFrom)",
+            },
+            { name: "to", type: "string", description: "End date filter (YYYY-MM-DD, dateTo)" },
+            {
+              name: "layout",
+              type: "string",
+              choices: ["detailed", "grouped", "simple"],
+              description: "Invoice line item grouping used for rounding (mapped to `format`)",
+            },
           ],
-          optionMap: { client: "clientSourceId", project: "projectSourceId" },
+          optionMap: { from: "dateFrom", to: "dateTo", layout: "format" },
         },
         {
           name: "generate-invoice",

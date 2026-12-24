@@ -9,6 +9,7 @@ import { COMMAND_REGISTRY } from "./commands";
 import { defaultConfigPath, resolveConnection } from "./config";
 import { renderResult, resolveOutputFormat } from "./output";
 import {
+  escapeControlCharsForTtyJson,
   formatSafeJsonParseError,
   parseTimeoutMs,
   redactUrl,
@@ -812,15 +813,17 @@ function writeError(
 ): void {
   const wantJson = isJsonErrorMode(argv, io.isStdoutTty);
   if (wantJson) {
-    io.stderr(
-      `${JSON.stringify({
+    // Always escape DEL/C1 controls in JSON stderr so piped stdout + TTY stderr stays terminal-safe (R3-03).
+    const payload = escapeControlCharsForTtyJson(
+      JSON.stringify({
         ok: false,
         error: message,
         exitCode,
         ...(opts?.status !== undefined ? { status: opts.status } : {}),
         ...(opts?.details !== undefined ? { details: opts.details } : {}),
-      })}\n`,
+      }),
     );
+    io.stderr(`${payload}\n`);
   } else {
     const safeMsg = sanitizeTerminalText(message);
     const prefix = opts?.status ? `Error (HTTP ${opts.status}): ` : "Error: ";
@@ -853,7 +856,10 @@ export async function runCli(
       ) {
         return ExitCode.OK;
       }
-      const cleanMsg = err.message.replace(/^error:\s*/i, "");
+      const cleanMsg = err.message
+        .replace(/^error:\s*/i, "")
+        // Strip inline `=value` from unknown option errors so mistyped `--tokn=SECRET` never echoes the value (R3-09).
+        .replaceAll(/(--?[A-Za-z0-9_-]+)=[^\s'"]+/g, "$1");
       writeError(io, argv, cleanMsg, ExitCode.USAGE);
       return ExitCode.USAGE;
     }

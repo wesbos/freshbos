@@ -71,7 +71,7 @@ export const emailsGroup: CommandGroup = {
         { name: "limit", type: "number", description: "Maximum rows" },
       ],
       queryMap: { client: "clientSourceId", entity: "entitySourceId", limit: "limit" },
-      columns: ["sourceId", "to", "subject", "status", "sentAt"],
+      columns: ["sourceId", "toEmail", "subject", "status", "sentAt"],
     }),
     endpointCommand({
       name: "send",

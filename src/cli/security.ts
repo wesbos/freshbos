@@ -33,7 +33,7 @@ const SENSITIVE_QUERY_KEYS = new Set([
 
 /** Matches secret body keys by suffix (mirroring server `isSecretKey`), excluding `*Set` booleans. */
 const SECRET_KEY_SUFFIX_RE =
-  /(pass|password|passphrase|secret|secretkey|apikey|token|accessurl|privatekey|webhooksecret|setupcode|cookie|authorization)$/i;
+  /(pass|password|passphrase|secret|secretkey|accesskey|apikey|token|accessurl|privatekey|webhooksecret|setupcode|cookie|authorization)$/i;
 
 /** Reject prototype-polluting or empty profile names. */
 export function validateProfileName(name: string): string {
@@ -165,8 +165,11 @@ export function sanitizeDownloadFilename(raw: string | undefined): string {
   if (!raw) return "output.bin";
   const parts = raw.split(/[\\/]+/).filter(Boolean);
   let base = (parts[parts.length - 1] ?? "").normalize("NFC");
-  // Strip C0, DEL, C1 controls and Unicode bidirectional override/isolate characters (R2-16).
-  base = base.replaceAll(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+  // Strip C0, DEL, C1 controls, zero-width chars (HFS+ safe), and Unicode bidi characters (R2-16, R3-07).
+  base = base.replaceAll(
+    /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,
+    "",
+  );
   // Strip all leading dots and whitespace together in one loop-free pass so `. .zshenv` cannot survive (R2-01).
   base = base.replace(/^[.\s]+/, "").trimEnd();
   if (!base || base === "." || base === "..") return "output.bin";
@@ -224,13 +227,16 @@ export function formatSafeJsonParseError(err: unknown, source: string): string {
 export function redactUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("non-http scheme");
+    }
     if (parsed.username || parsed.password) {
       parsed.username = "REDACTED";
       parsed.password = "REDACTED";
     }
-    // Redact public document share tokens in /api/public/<kind>/<token> paths (R2-12).
+    // Redact public document share tokens anywhere in path (works with base prefixes too, R2-12, R3-05).
     parsed.pathname = parsed.pathname.replace(
-      /^(\/api\/public\/(?:invoices|estimates|agreements)\/)([^/]+)/i,
+      /(\/api\/public\/(?:invoices|estimates|agreements)\/)([^/]+)/i,
       "$1[REDACTED]",
     );
     for (const key of Array.from(parsed.searchParams.keys())) {
@@ -240,9 +246,18 @@ export function redactUrl(rawUrl: string): string {
     }
     return parsed.toString();
   } catch {
-    // Safe fallback for malformed URLs: strip any credentials before @ and any query string.
+    // Safe fallback for malformed/non-http URLs: strip query and redact everything before the last `@` (R3-02).
     const noQuery = rawUrl.split("?", 1)[0] ?? rawUrl;
-    return noQuery.replace(/\/\/[^/\s]*@/, "//[REDACTED]@");
+    const lastAt = noQuery.lastIndexOf("@");
+    if (lastAt !== -1) {
+      const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)/.exec(noQuery);
+      const prefix = schemeMatch ? schemeMatch[1]! : "";
+      return `${prefix}[REDACTED]${noQuery.slice(lastAt)}`;
+    }
+    return noQuery.replace(
+      /(\/api\/public\/(?:invoices|estimates|agreements)\/)([^/]+)/i,
+      "$1[REDACTED]",
+    );
   }
 }
 

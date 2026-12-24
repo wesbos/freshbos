@@ -1,4 +1,7 @@
-import { createReadStream, openAsBlob, statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { createReadStream, statSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import path from "node:path";
 import { Readable } from "node:stream";
 import {
@@ -44,6 +47,7 @@ export type RequestOpts = {
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const LONG_OPERATION_TIMEOUT_MS = 300_000;
+const UNDICI_HEADERS_TIMEOUT_GUARD_MS = 290_000;
 const MAX_RETRY_AFTER_MS = 10_000;
 const MAX_ERROR_READ_BYTES = 65_536;
 const MAX_ERROR_DETAILS_CHARS = 2_048;
@@ -158,6 +162,174 @@ function assertUploadFile(filePath: string): number {
   }
 }
 
+function escapeMultipartParam(value: string): string {
+  return value
+    .replaceAll(/[\r\n]/g, "_")
+    .replaceAll("\\", String.raw`\\`)
+    .replaceAll('"', String.raw`\"`);
+}
+
+/**
+ * Build a true streaming `multipart/form-data` body with exact `Content-Length` (Perf R3-01).
+ * Avoids Node's `FormData` + `openAsBlob` + `redirect: "error"` `ERR_INVALID_STATE` crash on
+ * redirects, dropped connections, and early 413 responses, while keeping peak RAM constant.
+ */
+function buildMultipartUpload(
+  filePath: string,
+  fileSize: number,
+  fieldName: string,
+  filename: string,
+  extraFields?: Record<string, string | number | boolean | undefined>,
+): { contentType: string; contentLength: number; stream: ReadableStream<Uint8Array> } {
+  const boundary = `----BosBooksFormBoundary${randomBytes(16).toString("hex")}`;
+  const parts: Buffer[] = [];
+  if (extraFields) {
+    for (const [k, v] of Object.entries(extraFields)) {
+      if (v === undefined) continue;
+      parts.push(
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="${escapeMultipartParam(k)}"\r\n\r\n${String(v)}\r\n`,
+          "utf-8",
+        ),
+      );
+    }
+  }
+  const fileHeader = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="${escapeMultipartParam(fieldName)}"; filename="${escapeMultipartParam(filename)}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+    "utf-8",
+  );
+  const preamble = Buffer.concat([...parts, fileHeader]);
+  const epilogue = Buffer.from(`\r\n--${boundary}--\r\n`, "utf-8");
+  const contentLength = preamble.byteLength + fileSize + epilogue.byteLength;
+
+  async function* generateChunks(): AsyncGenerator<Buffer> {
+    yield preamble;
+    const fileStream = createReadStream(filePath);
+    try {
+      for await (const chunk of fileStream) {
+        yield Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      }
+    } finally {
+      fileStream.destroy();
+    }
+    yield epilogue;
+  }
+
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    contentLength,
+    stream: Readable.toWeb(Readable.from(generateChunks())) as ReadableStream<Uint8Array>,
+  };
+}
+
+/**
+ * Public Node stdlib `http`/`https` transport used for long-timeout (>290s) and streamed-upload
+ * requests so Node undici's hardcoded 300s `headersTimeout` never defeats `--timeout 900000`
+ * (Perf R3-02) and streamed uploads never buffer or crash on early responses (Perf R3-01).
+ */
+function nodeHttpFetch(inputUrl: string, init: RequestInit = {}): Promise<Response> {
+  return new Promise<Response>((resolve, reject) => {
+    const parsed = new URL(inputUrl);
+    const mod = parsed.protocol === "https:" ? https : http;
+    const reqHeaders: Record<string, string> = {};
+    if (init.headers && typeof init.headers === "object" && !Array.isArray(init.headers)) {
+      for (const [k, v] of Object.entries(init.headers as Record<string, string>)) {
+        reqHeaders[k] = v;
+      }
+    }
+
+    let settled = false;
+    const signal = init.signal ?? undefined;
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      reject(err);
+    };
+
+    const req = mod.request(
+      parsed,
+      {
+        method: init.method ?? "GET",
+        headers: reqHeaders,
+        // Disable Node's socket inactivity timeout so AbortSignal is the single timeout authority.
+        timeout: 0,
+      },
+      (res) => {
+        if (settled) {
+          res.resume();
+          return;
+        }
+        settled = true;
+        const headers = new Headers();
+        for (let i = 0; i < res.rawHeaders.length; i += 2) {
+          const k = res.rawHeaders[i];
+          const v = res.rawHeaders[i + 1];
+          if (k !== undefined && v !== undefined) {
+            try {
+              headers.append(k, v);
+            } catch {
+              // Skip invalid header lines.
+            }
+          }
+        }
+        const status = res.statusCode ?? 200;
+        const statusText = res.statusMessage ?? "";
+        const nullBodyStatus = status === 204 || status === 205 || status === 304;
+        if (nullBodyStatus) {
+          res.resume();
+          signal?.removeEventListener("abort", onAbort);
+          resolve(new Response(null, { status, statusText, headers }));
+          return;
+        }
+        res.once("end", () => signal?.removeEventListener("abort", onAbort));
+        res.once("close", () => signal?.removeEventListener("abort", onAbort));
+        const webBody = Readable.toWeb(res) as ReadableStream<Uint8Array>;
+        resolve(new Response(webBody, { status, statusText, headers }));
+      },
+    );
+
+    const onAbort = () => {
+      const reason = signal?.reason ?? new DOMException("Timed out", "TimeoutError");
+      req.destroy(reason instanceof Error ? reason : new Error(String(reason)));
+      finishReject(reason);
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    req.on("error", (err) => {
+      finishReject(err);
+    });
+
+    const body = init.body;
+    if (body === undefined || body === null) {
+      req.end();
+    } else if (typeof body === "string") {
+      req.end(body, "utf-8");
+    } else if (body instanceof Uint8Array || Buffer.isBuffer(body)) {
+      req.end(body);
+    } else if (typeof (body as ReadableStream<Uint8Array>).getReader === "function") {
+      const nodeIn = Readable.fromWeb(body as unknown as import("node:stream/web").ReadableStream);
+      nodeIn.on("error", (err) => {
+        req.destroy(err);
+        finishReject(err);
+      });
+      // Stop pumping cleanly if the server sends an early response (e.g. 413 or 302) before EOF.
+      req.on("response", () => {
+        nodeIn.unpipe(req);
+        nodeIn.destroy();
+      });
+      nodeIn.pipe(req);
+    } else {
+      req.end();
+    }
+  });
+}
+
 function isRedirectFetchError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   const msg = err.message.toLowerCase();
@@ -180,8 +352,13 @@ function formatNetworkError(err: unknown, url: string): string {
       return `Request timed out reaching ${safeUrl}`;
     }
     const cause = err.cause as { code?: string; message?: string } | undefined;
-    const code = typeof cause?.code === "string" ? cause.code : undefined;
-    const detail = code ? `${err.message} (${code})` : err.message;
+    const code =
+      typeof cause?.code === "string"
+        ? cause.code
+        : typeof (err as NodeJS.ErrnoException).code === "string"
+          ? (err as NodeJS.ErrnoException).code
+          : undefined;
+    const detail = code && !err.message.includes(code) ? `${err.message} (${code})` : err.message;
     return `Network error reaching ${safeUrl}: ${detail}`;
   }
   return `Network error reaching ${safeUrl}: ${String(err)}`;
@@ -231,12 +408,14 @@ async function readLimitedText(
   return { text: new TextDecoder("utf-8", { fatal: false }).decode(combined), truncated };
 }
 
+function capString(text: string): string {
+  return text.length > MAX_ERROR_DETAILS_CHARS
+    ? `${text.slice(0, MAX_ERROR_DETAILS_CHARS)}… [truncated]`
+    : text;
+}
+
 function capDetails(details: unknown): unknown {
-  if (typeof details === "string") {
-    return details.length > MAX_ERROR_DETAILS_CHARS
-      ? `${details.slice(0, MAX_ERROR_DETAILS_CHARS)}… [truncated]`
-      : details;
-  }
+  if (typeof details === "string") return capString(details);
   try {
     const serialized = JSON.stringify(details);
     if (serialized.length <= MAX_ERROR_DETAILS_CHARS) return details;
@@ -259,7 +438,7 @@ export class BosBooksClient {
   private readonly retry: boolean;
   private readonly maxRetries: number;
   private readonly retryDelayMs: (attempt: number, retryAfterMs?: number) => number;
-  private readonly fetchImpl: FetchLike;
+  private readonly customFetch?: FetchLike;
   private readonly onLog?: (line: string) => void;
   lastSetCookie?: string;
 
@@ -275,12 +454,11 @@ export class BosBooksClient {
     this.retry = opts.retry !== false;
     this.maxRetries = opts.maxRetries ?? 2;
     this.retryDelayMs = opts.retryDelayMs ?? defaultRetryDelay;
-    this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.customFetch = opts.fetchImpl;
     this.onLog = opts.onLog;
   }
 
   private resolveTimeoutMs(commandDefaultMs: number): number {
-    // Explicit user --timeout / BOSBOOKS_TIMEOUT ALWAYS wins (both shorter and longer, R2-03).
     return this.userTimeoutMs ?? commandDefaultMs;
   }
 
@@ -359,8 +537,16 @@ export class BosBooksClient {
     const method = (init.method ?? "GET").toUpperCase();
     const canRetry = this.retry && method === "GET" && this.maxRetries > 0;
     const totalAttempts = canRetry ? this.maxRetries + 1 : 1;
-    // Use `redirect: "error"` on streamed/multipart uploads so Node undici does NOT buffer the entire upload in RAM (R2-01).
     const redirectMode: RequestRedirect = opts?.streamingBody ? "error" : "manual";
+
+    // Use public Node stdlib http/https when no custom fetchImpl is injected AND either:
+    // - timeout exceeds undici's 300s headersTimeout (Perf R3-02), OR
+    // - body is a streamed upload (prevents undici FormData/stream buffering & crashes, Perf R3-01).
+    const transport: FetchLike = this.customFetch
+      ? this.customFetch
+      : opts?.streamingBody || timeoutMs > UNDICI_HEADERS_TIMEOUT_GUARD_MS
+        ? nodeHttpFetch
+        : (input, reqInit) => fetch(input, reqInit);
 
     for (let attempt = 0; attempt < totalAttempts; attempt++) {
       const safeUrl = redactUrl(url);
@@ -369,7 +555,7 @@ export class BosBooksClient {
       const signal = AbortSignal.timeout(timeoutMs);
       let res: Response;
       try {
-        res = await this.fetchImpl(url, {
+        res = await transport(url, {
           ...init,
           redirect: redirectMode,
           signal,
@@ -388,7 +574,9 @@ export class BosBooksClient {
         if (loc) {
           try {
             const targetUrl = new URL(loc, url);
-            targetHint = `${targetUrl.origin}${targetUrl.pathname}`;
+            // Redact public share tokens & query secrets in redirect target too (R3-05).
+            const safeTarget = new URL(redactUrl(targetUrl.toString()));
+            targetHint = `${safeTarget.origin}${safeTarget.pathname}`;
           } catch {
             targetHint = redactUrl(loc);
           }
@@ -417,10 +605,16 @@ export class BosBooksClient {
         if (!truncated) {
           try {
             const parsed = JSON.parse(text) as Record<string, unknown>;
-            details = capDetails(parsed);
             const errMsg = parsed.error ?? parsed.message;
             if (typeof errMsg === "string" && errMsg.trim()) {
-              message = errMsg.trim();
+              // Cap server error message length too (Perf R3-07).
+              message = capString(errMsg.trim());
+            }
+            const extraKeys = Object.keys(parsed).filter(
+              (k) => k !== "error" && k !== "message" && k !== "ok",
+            );
+            if (extraKeys.length > 0 || typeof errMsg !== "string") {
+              details = capDetails(parsed);
             }
           } catch {
             if (text) details = capDetails(text);
@@ -558,10 +752,10 @@ export class BosBooksClient {
   ): Promise<T> {
     const method = opts?.method ?? "POST";
     const url = this.buildUrl(endpointPath, opts?.query);
-    const headers = this.buildHeaders(method, undefined);
     const filename = path.basename(filePath);
 
     if (this.dryRun) {
+      const headers = this.buildHeaders(method, undefined);
       return {
         dryRun: true,
         method,
@@ -576,23 +770,29 @@ export class BosBooksClient {
       } as T;
     }
 
-    assertUploadFile(filePath);
-    const blob = await openAsBlob(filePath);
-    const form = new FormData();
-    form.append(opts?.fieldName ?? "file", blob, filename);
-    if (opts?.extraFields) {
-      for (const [k, v] of Object.entries(opts.extraFields)) {
-        if (v !== undefined) form.append(k, String(v));
-      }
-    }
+    const fileSize = assertUploadFile(filePath);
+    const { contentType, contentLength, stream } = buildMultipartUpload(
+      filePath,
+      fileSize,
+      opts?.fieldName ?? "file",
+      filename,
+      opts?.extraFields,
+    );
+    const headers = this.buildHeaders(
+      method,
+      { headers: { "Content-Length": String(contentLength) } },
+      contentType,
+    );
+    const init: RequestInit & { duplex: "half" } = {
+      method,
+      headers,
+      body: stream,
+      duplex: "half",
+    };
 
     const res = await this.execute(
       url,
-      {
-        method,
-        headers,
-        body: form,
-      },
+      init,
       this.resolveTimeoutMs(opts?.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS),
       { streamingBody: true },
     );

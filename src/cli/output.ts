@@ -62,6 +62,7 @@ const ROW_CONTAINER_KEYS = [
   "vendors",
   "retainers",
   "taxes",
+  "candidates",
 ] as const;
 
 const SINGLE_WRAPPER_KEYS = [
@@ -79,7 +80,6 @@ const SINGLE_WRAPPER_KEYS = [
   "project",
   "connection",
   "account",
-  "business",
 ] as const;
 
 /** Recursively strip duplicated `rawJson` / `raw_json` / `raw` payloads so agent/script outputs stay compact. */
@@ -147,6 +147,13 @@ export function projectFields(value: unknown, fields: readonly string[]): unknow
     }
     if (isPlainRecord(value.data)) {
       const inner = value.data;
+      // Handle nested single-record envelopes such as `{ data: { expense: { ... }, category, taxes } }` (R3-4).
+      for (const key of SINGLE_WRAPPER_KEYS) {
+        if (key === "data") continue;
+        if (isPlainRecord(inner[key]) && isSingleRecord(inner[key] as Record<string, unknown>)) {
+          return { ...value, data: { ...inner, [key]: projectOne(inner[key]) } };
+        }
+      }
       if (!isSingleRecord(inner) && !hasSingleWrapper(inner)) {
         for (const key of ROW_CONTAINER_KEYS) {
           if (Array.isArray(inner[key])) {
@@ -166,7 +173,7 @@ export function projectFields(value: unknown, fields: readonly string[]): unknow
         return { ...value, [key]: projectOne(value[key]) };
       }
     }
-    if (!isSingleRecord(value)) {
+    if (!isSingleRecord(value) && !fields.some((f) => getNestedField(value, f) !== undefined)) {
       for (const key of ROW_CONTAINER_KEYS) {
         if (Array.isArray(value[key])) {
           return { ...value, [key]: (value[key] as unknown[]).map(projectOne) };
@@ -314,8 +321,20 @@ function extractId(item: unknown, preferredField?: string): string | undefined {
 
 function unwrapSingleObject(value: unknown): Record<string, unknown> | null {
   if (!isPlainRecord(value)) return null;
+  if (isPlainRecord(value.data)) {
+    const inner = value.data;
+    // Unwrap nested single records inside `data` (e.g. `expenses get` -> `{ data: { expense: { ... } } }`, R3-4).
+    for (const key of SINGLE_WRAPPER_KEYS) {
+      if (key === "data") continue;
+      if (isPlainRecord(inner[key]) && isSingleRecord(inner[key] as Record<string, unknown>)) {
+        return inner[key] as Record<string, unknown>;
+      }
+    }
+    return inner;
+  }
   for (const key of SINGLE_WRAPPER_KEYS) {
-    if (isPlainRecord(value[key])) {
+    if (key === "data") continue;
+    if (isPlainRecord(value[key]) && isSingleRecord(value[key] as Record<string, unknown>)) {
       return value[key] as Record<string, unknown>;
     }
   }
@@ -538,18 +557,45 @@ async function writeBinaryFile(
       renameSync(tmpPath, targetPath);
       committed = true;
     } else {
-      // Atomic no-overwrite commit via hard link (fails with EEXIST if another process created targetPath, R2-06).
+      // Atomic no-overwrite commit via hard link; fall back to O_EXCL sentinel + rename on exFAT/non-link FS (R2-06, R3-05).
       try {
         linkSync(tmpPath, targetPath);
         committed = true;
       } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "EEXIST") {
           throw new CliError(
             `Refusing to overwrite existing file "${targetPath}". Pass --output "${targetPath}" to overwrite.`,
             ExitCode.CONFLICT,
           );
         }
-        throw err;
+        // Filesystem without hard-link support (e.g. exFAT / FAT32): claim target exclusively then rename over it.
+        let claimFd: number | undefined;
+        try {
+          claimFd = openSync(
+            targetPath,
+            constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+            0o600,
+          );
+        } catch (claimErr) {
+          if ((claimErr as NodeJS.ErrnoException)?.code === "EEXIST") {
+            throw new CliError(
+              `Refusing to overwrite existing file "${targetPath}". Pass --output "${targetPath}" to overwrite.`,
+              ExitCode.CONFLICT,
+            );
+          }
+          throw err;
+        } finally {
+          if (claimFd !== undefined) {
+            try {
+              closeSync(claimFd);
+            } catch {
+              // Ignore.
+            }
+          }
+        }
+        renameSync(tmpPath, targetPath);
+        committed = true;
       } finally {
         try {
           unlinkSync(tmpPath);
@@ -588,7 +634,7 @@ export async function renderResult(
 ): Promise<void> {
   if (result.binary) {
     const outPath = global.output;
-    if (outPath === "-") {
+    if (outPath === "-" || outPath === "/dev/stdout") {
       await writeBinaryToStdout(result.binary, io);
       return;
     }

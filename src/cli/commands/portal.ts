@@ -563,7 +563,7 @@ export const apiGroup: CommandGroup = {
         for (const item of (ctx.options.query as string[] | undefined) ?? []) {
           const eq = item.indexOf("=");
           if (eq <= 0)
-            throw new CliError(`Invalid --query "${item}". Expected key=value`, ExitCode.USAGE);
+            throw new CliError("Invalid --query format. Expected key=value", ExitCode.USAGE);
           query[item.slice(0, eq)] = item.slice(eq + 1);
         }
         const body = method === "GET" ? undefined : await ctx.resolveBody();

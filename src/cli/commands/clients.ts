@@ -21,7 +21,7 @@ const CLIENT_LIST_OPTIONS: readonly OptionSpec[] = [
   {
     name: "balance-status",
     type: "string",
-    description: "Filter by balance status (overdue, outstanding, credit, zero)",
+    description: "Filter by balance status (overdue, outstanding, credit, zero, draft)",
   },
   { name: "kpi-currency", type: "string", description: "Currency for summary KPI totals" },
   { name: "full", type: "boolean", description: "Include full client payload fields" },

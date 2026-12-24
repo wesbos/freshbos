@@ -63,7 +63,12 @@ export const bankingGroup: CommandGroup = {
           description:
             "Auto-convert outflows to expenses (pass --no-auto-expenses to import bank lines only)",
         },
-        { name: "amount-sign", type: "string", description: "Amount sign convention" },
+        {
+          name: "amount-sign",
+          type: "string",
+          choices: ["auto", "positive-in", "positive-out"],
+          description: "Amount sign convention (auto, positive-in, positive-out)",
+        },
         {
           name: "import-from",
           type: "string",
@@ -388,7 +393,7 @@ export const bankingGroup: CommandGroup = {
               name: "matches",
               type: "json",
               description:
-                'JSON array of match targets (mapped to `records`, e.g. \'[{"type":"payment","sourceId":"1"}]\')',
+                'JSON array of 2+ match targets (mapped to `records`, e.g. \'[{"type":"payment","sourceId":"1"},{"type":"payment","sourceId":"2"}]\')',
             },
           ],
           bodyMap: { matches: "records" },
@@ -463,6 +468,15 @@ export const bankingGroup: CommandGroup = {
           ],
           bodyMap: {
             counterpart: "counterpartSourceId",
+          },
+          bodyTransform(_ctx, body) {
+            if (!body.counterpartSourceId) {
+              throw new CliError(
+                'Missing counterpart transaction: pass --counterpart <sourceId> (or --data \'{"counterpartSourceId":"..."}\')',
+                ExitCode.USAGE,
+              );
+            }
+            return body;
           },
           sendEmptyObject: true,
         }),

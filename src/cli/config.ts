@@ -111,7 +111,13 @@ export function loadConfig(
   let hasSecrets = false;
   if (raw.profiles) {
     for (const [key, val] of Object.entries(raw.profiles)) {
-      if (UNSAFE_KEYS.has(key) || !val || typeof val !== "object" || Array.isArray(val)) continue;
+      if (UNSAFE_KEYS.has(key)) continue;
+      if (!val || typeof val !== "object" || Array.isArray(val)) {
+        throw new CliError(
+          `Invalid CLI config file "${configPath}": profile "${key}" must be a JSON object.`,
+          ExitCode.ERROR,
+        );
+      }
       const prof = val as CliProfile;
       profiles[key] = prof;
       if (prof.token || prof.cookie) hasSecrets = true;
@@ -247,24 +253,21 @@ export function updateConfig<T>(
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code !== "EEXIST") throw err;
-      try {
-        const st = statSync(lockPath);
-        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-          try {
-            unlinkSync(lockPath);
-          } catch {
-            // Another process beat us.
-          }
-          continue;
-        }
-      } catch {
-        continue;
-      }
+      // Always enforce the deadline BEFORE attempting stale-lock cleanup so unremovable locks never hang (R3-06).
       if (Date.now() >= deadline) {
         throw new CliError(
           `Timed out waiting for config lock "${lockPath}". Remove it if no other bosbooks command is running.`,
           ExitCode.CONFLICT,
         );
+      }
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        // Lock disappeared or could not be unlinked (e.g., directory/read-only); sleep and recheck deadline.
       }
       sleepSync(15);
     }

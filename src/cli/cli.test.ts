@@ -213,7 +213,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
       expect(h.requests[0]!.url).toContain("percentOfIncome=show");
       expect(JSON.parse(h.getStdout())).toMatchObject({ netProfit: 12000 });
 
-      // 4. File upload (multipart)
+      // 4. File upload (streaming multipart with exact Content-Length)
       h.reset();
       const receiptPath = path.join(h.dir, "receipt.pdf");
       writeFileSync(receiptPath, "%PDF-receipt");
@@ -224,7 +224,8 @@ describe("BosBooks CLI end-to-end command execution", () => {
           io: h.io,
         }),
       ).toBe(ExitCode.OK);
-      expect(h.requests[0]!.bodyText).toBe("[FormData]");
+      expect(h.requests[0]!.headers["content-type"]).toContain("multipart/form-data; boundary=");
+      expect(Number(h.requests[0]!.headers["content-length"])).toBeGreaterThan(0);
       expect(h.getStdout().trim()).toBe("file-9");
 
       // 5. Invoice PDF binary download sends ?download=1 (F-03)

@@ -131,15 +131,17 @@ export const configGroup: CommandGroup = {
               if (key === "url") {
                 delete prof.token;
                 delete prof.cookie;
+                delete prof.business;
               }
             } else {
               const trimmed = value.trim();
               if (key === "url") {
                 const oldOrigin = urlOrigin(prof.url);
                 const newOrigin = urlOrigin(trimmed);
-                if (oldOrigin && newOrigin && oldOrigin !== newOrigin) {
+                if (prof.url && oldOrigin !== newOrigin) {
                   delete prof.token;
                   delete prof.cookie;
+                  delete prof.business;
                 }
               }
               const cleaned = key === "url" ? trimmed.replace(/\/+$/, "") : trimmed;
@@ -177,10 +179,11 @@ export const configGroup: CommandGroup = {
             const name = resolveProfileName(cfg, ctx.global, ctx.env);
             const prof: CliProfile = { ...getProfile(cfg, name) };
             delete (prof as Record<string, unknown>)[key];
-            // Unsetting url also clears saved credentials so a subsequent `set url B` never leaks them to B (R2-02).
+            // Unsetting url also clears saved credentials and business so a subsequent `set url B` never leaks them to B (R2-02, R3-04).
             if (key === "url") {
               delete prof.token;
               delete prof.cookie;
+              delete prof.business;
             }
             cfg.profiles[name] = prof;
             return { name, prof };

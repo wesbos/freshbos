@@ -1,4 +1,5 @@
 import type { CommandGroup } from "../types";
+import { CliError, ExitCode } from "../types";
 import { endpointCommand } from "./crud";
 
 export const agreementsGroup: CommandGroup = {
@@ -57,6 +58,11 @@ export const agreementsGroup: CommandGroup = {
         { name: "estimate", type: "string", description: "Linked estimateSourceId" },
         { name: "effective-date", type: "string", description: "Effective date (YYYY-MM-DD)" },
         { name: "expires-on", type: "string", description: "Expiration date (YYYY-MM-DD)" },
+        {
+          name: "requires-countersign",
+          type: "boolean",
+          description: "Require business owner/admin countersignature after signers sign",
+        },
         { name: "signers", type: "json", description: "Signers JSON array" },
       ],
       bodyMap: {
@@ -69,6 +75,7 @@ export const agreementsGroup: CommandGroup = {
         estimate: "estimateSourceId",
         "effective-date": "effectiveDate",
         "expires-on": "expiresOn",
+        "requires-countersign": "requiresCountersign",
         signers: "signers",
       },
     }),
@@ -116,8 +123,40 @@ export const agreementsGroup: CommandGroup = {
       method: "POST",
       path: "/api/agreements/:sourceId/countersign",
       args: [{ name: "sourceId", description: "Agreement sourceId", required: true }],
-      options: [{ name: "signature", type: "string", description: "Typed signature name" }],
-      bodyMap: { signature: "signature" },
+      options: [
+        {
+          name: "signature",
+          type: "string",
+          description:
+            'Typed signature name (sent as {"type":"typed","text":"<name>"}; pass --data for drawn signatures)',
+        },
+        {
+          name: "consent",
+          type: "boolean",
+          description: "Explicitly confirm electronic signature consent (required by the server)",
+        },
+        {
+          name: "content-hash",
+          type: "string",
+          description: "Optional agreement contentHash for optimistic verification",
+        },
+      ],
+      bodyMap: { "content-hash": "contentHash" },
+      bodyTransform(ctx, body) {
+        if (ctx.options.signature !== undefined) {
+          body.signature = { type: "typed", text: String(ctx.options.signature) };
+        }
+        if (ctx.options.consent === true) {
+          body.consent = true;
+        }
+        if (!body.signature) {
+          throw new CliError(
+            'Missing signature: pass --signature "Your Name" (or --data \'{"signature":...}\')',
+            ExitCode.USAGE,
+          );
+        }
+        return body;
+      },
     }),
     endpointCommand({
       name: "duplicate",

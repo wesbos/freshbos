@@ -117,7 +117,7 @@ export const notificationsGroup: CommandGroup = {
         }
         return query;
       },
-      columns: ["id", "type", "title", "readAt", "createdAt"],
+      columns: ["id", "type", "title", "read", "createdAt"],
     }),
     endpointCommand({
       name: "update",

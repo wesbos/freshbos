@@ -200,7 +200,7 @@ export const billsGroup: CommandGroup = {
             summary: "Keep a bill payment as supplier credit",
           },
         ],
-      }),
+      }).filter((cmd) => cmd.name !== "update"),
     },
     {
       name: "vendors",
@@ -209,7 +209,7 @@ export const billsGroup: CommandGroup = {
         resource: "billVendors",
         singular: "vendor",
         plural: "vendors",
-        columns: ["sourceId", "name", "email", "phone", "currencyCode"],
+        columns: ["sourceId", "name", "email", "phone"],
         createOptions: [
           { name: "name", type: "string", description: "Vendor name" },
           { name: "email", type: "string", description: "Vendor email" },

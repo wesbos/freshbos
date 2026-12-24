@@ -238,4 +238,74 @@ describe("CLI output formatters and security hardening", () => {
     expect(out.startsWith("id")).toBe(true);
     expect(out.endsWith("204999\n")).toBe(true);
   });
+
+  it("projects nested wrappers inside data, keeps auth session fields intact, and unwraps candidates (R3-4, R3-11)", async () => {
+    // 1. Nested single wrapper: { data: { expense: {...} } }
+    const expCap = makeIo();
+    await renderResult(
+      {
+        data: {
+          data: {
+            expense: { source_id: "42", vendor: "CloudCo", amount: "19.99", notes: "ignore" },
+          },
+        },
+      },
+      "json",
+      makeGlobal({ fields: ["source_id", "vendor", "amount"] }),
+      expCap.io,
+    );
+    expect(JSON.parse(expCap.getOut())).toEqual({
+      data: { expense: { source_id: "42", vendor: "CloudCo", amount: "19.99" } },
+    });
+
+    const expIds = makeIo();
+    await renderResult(
+      { data: { data: { expense: { source_id: "42", vendor: "CloudCo" } } } },
+      "ids",
+      makeGlobal(),
+      expIds.io,
+    );
+    expect(expIds.getOut()).toBe("42\n");
+
+    // 2. Auth session payload with sibling business object keeps user.email & business.name
+    const sessCap = makeIo();
+    await renderResult(
+      {
+        data: {
+          authenticated: true,
+          user: { email: "owner@example.com", name: "Owner" },
+          business: { name: "Acme", currency: "USD" },
+        },
+      },
+      "json",
+      makeGlobal({ fields: ["user.email", "business.name"] }),
+      sessCap.io,
+    );
+    expect(JSON.parse(sessCap.getOut())).toEqual({
+      "user.email": "owner@example.com",
+      "business.name": "Acme",
+    });
+
+    // 3. match-candidates list container unwraps `candidates`
+    const candCap = makeIo();
+    await renderResult(
+      {
+        data: {
+          candidates: [
+            { sourceId: "pay-1", type: "payment", amount: "100.00", extra: "x" },
+            { sourceId: "pay-2", type: "payment", amount: "200.00", extra: "y" },
+          ],
+        },
+      },
+      "json",
+      makeGlobal({ fields: ["sourceId", "amount"] }),
+      candCap.io,
+    );
+    expect(JSON.parse(candCap.getOut())).toEqual({
+      candidates: [
+        { sourceId: "pay-1", amount: "100.00" },
+        { sourceId: "pay-2", amount: "200.00" },
+      ],
+    });
+  });
 });

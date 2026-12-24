@@ -170,7 +170,7 @@ export const webhooksGroup: CommandGroup = {
       method: "GET",
       path: "/api/integrations/webhooks/:id/deliveries",
       args: [{ name: "id", description: "Webhook ID", required: true }],
-      columns: ["id", "event", "statusCode", "ok", "createdAt"],
+      columns: ["id", "event", "status", "responseStatus", "attempts", "createdAt"],
     }),
     endpointCommand({
       name: "redeliver",

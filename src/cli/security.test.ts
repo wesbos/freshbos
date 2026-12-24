@@ -1,10 +1,13 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { BosBooksClient, extractCookies } from "./client";
 import type { FetchLike } from "./client";
 import { runCli } from "./index";
+import { redactUrl, sanitizeDownloadFilename } from "./security";
 import { ExitCode } from "./types";
 import type { IoStreams } from "./types";
 
@@ -624,7 +627,249 @@ describe("CLI security and reliability hardening", () => {
           io: makeIo().io,
         }),
       ).toBe(ExitCode.USAGE);
+
+      // R3-01: secretAccessKey redacted while accessKeyId stays visible
+      const capS3 = makeIo();
+      expect(
+        await runCli(
+          [
+            "--url",
+            "https://books.example.com",
+            "--token",
+            "tok",
+            "--dry-run",
+            "backups",
+            "offsite",
+            "test",
+            "--provider",
+            "s3",
+            "--access-key-id",
+            "AKIAEXAMPLE123",
+            "--secret-access-key",
+            "wJalrLEAK_SECRET",
+          ],
+          { configPath: cfgPath, io: capS3.io },
+        ),
+      ).toBe(ExitCode.OK);
+      const s3Dry = JSON.parse(capS3.getStdout()).body;
+      expect(s3Dry.accessKeyId).toBe("AKIAEXAMPLE123");
+      expect(s3Dry.secretAccessKey).toBe("[REDACTED]");
+
+      // R3-02 & R3-05: malformed/non-http URLs with userinfo and base-path public tokens are redacted
+      expect(redactUrl("admin:hunter2@books.example.com")).not.toContain("hunter2");
+      expect(redactUrl("https://admin:hun/ter2@books.example.com/api")).not.toContain("hun/ter2");
+      expect(redactUrl("https://books.example.com/base/api/public/invoices/SHTOK99")).not.toContain(
+        "SHTOK99",
+      );
+
+      // R3-03: JSON stderr always escapes C1 control sequences (even when stdout is piped)
+      const capC1 = makeIo({ isStdoutTty: false });
+      expect(
+        await runCli(["--url", "https://books.example.com", "--token", "tok", "setup", "health"], {
+          configPath: cfgPath,
+          fetchImpl: async () => jsonRes({ error: "bad \u009b31mESC" }, 400),
+          io: capC1.io,
+        }),
+      ).toBe(ExitCode.USAGE);
+      expect(capC1.getStderr()).not.toContain("\u009b");
+      expect(capC1.getStderr()).toContain(String.raw`\u009b`);
+
+      // R3-04: hand-edited scheme-less URL + origin change clears token, cookie, and business
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          activeProfile: "default",
+          profiles: {
+            default: {
+              url: "books-a.example.com",
+              token: "OLD_TOK",
+              cookie: "sess=old",
+              business: "biz-old",
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+      expect(
+        await runCli(["config", "set", "url", "https://books-b.example.com"], {
+          configPath: cfgPath,
+          io: makeIo().io,
+        }),
+      ).toBe(ExitCode.OK);
+      const afterOrigin = JSON.parse(readFileSync(cfgPath, "utf-8"));
+      expect(afterOrigin.profiles.default.token).toBeUndefined();
+      expect(afterOrigin.profiles.default.cookie).toBeUndefined();
+      expect(afterOrigin.profiles.default.business).toBeUndefined();
+
+      // R3-07: sanitizeDownloadFilename strips HFS+/zero-width/bidi/C1 chars before leading-dot strip
+      expect(sanitizeDownloadFilename("\u200c.\u061czshenv")).toBe("zshenv");
+      expect(sanitizeDownloadFilename("\ufeff . \u200b.env")).toBe("env");
+
+      // R3-08: malformed individual profile entry throws CliError and preserves config file
+      const badProfileJson = JSON.stringify({
+        activeProfile: "default",
+        profiles: { default: "not-an-object" },
+      });
+      writeFileSync(cfgPath, badProfileJson, { mode: 0o600 });
+      const capBadProf = makeIo();
+      expect(await runCli(["config", "list"], { configPath: cfgPath, io: capBadProf.io })).toBe(
+        ExitCode.ERROR,
+      );
+      expect(readFileSync(cfgPath, "utf-8")).toBe(badProfileJson);
+      // Restore valid empty config before testing option parsing below
+      writeFileSync(cfgPath, JSON.stringify({ activeProfile: "default", profiles: {} }), {
+        mode: 0o600,
+      });
+
+      // R3-09: malformed --set, --query, and unknown option=value omit secret values
+      const capSetLeak = makeIo();
+      expect(
+        await runCli(
+          [
+            "--url",
+            "https://books.example.com",
+            "--token",
+            "tok",
+            "clients",
+            "create",
+            "--set",
+            "SECRET_NO_EQUALS",
+          ],
+          { configPath: cfgPath, io: capSetLeak.io },
+        ),
+      ).toBe(ExitCode.USAGE);
+      expect(capSetLeak.getStderr()).not.toContain("SECRET_NO_EQUALS");
+
+      const capQueryLeak = makeIo();
+      expect(
+        await runCli(
+          [
+            "--url",
+            "https://books.example.com",
+            "--token",
+            "tok",
+            "api",
+            "request",
+            "GET",
+            "/api/health",
+            "--query",
+            "SECRET_QUERY_VAL",
+          ],
+          { configPath: cfgPath, io: capQueryLeak.io },
+        ),
+      ).toBe(ExitCode.USAGE);
+      expect(capQueryLeak.getStderr()).not.toContain("SECRET_QUERY_VAL");
+
+      const capOptLeak = makeIo();
+      expect(
+        await runCli(["setup", "health", "--bogus=MY_SUPER_SECRET"], {
+          configPath: cfgPath,
+          io: capOptLeak.io,
+        }),
+      ).toBe(ExitCode.USAGE);
+      expect(capOptLeak.getStderr()).not.toContain("MY_SUPER_SECRET");
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("streams multipart uploads safely across 200, 307 redirect, early 413, and dropped connections on loopback (Perf R3-01, R3-07)", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-mp-"));
+    const cfgPath = path.join(dir, "config.json");
+    const uploadPath = path.join(dir, 'sample "quoted".bin');
+    // 256 KiB payload to ensure chunked streaming over loopback
+    const payload = Buffer.alloc(256 * 1024, 0x41);
+    writeFileSync(uploadPath, payload);
+
+    let mode: "ok" | "redirect" | "413" | "drop" = "ok";
+    let receivedBody = Buffer.alloc(0);
+    let receivedContentType = "";
+    let receivedContentLength = 0;
+
+    const server = createServer((req, res) => {
+      if (mode === "redirect") {
+        res.statusCode = 307;
+        res.setHeader("Location", "https://evil.example/api/public/invoices/SHTOK_LEAK");
+        res.end();
+        return;
+      }
+      if (mode === "413") {
+        res.statusCode = 413;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ error: "E".repeat(5000) }));
+        req.resume();
+        return;
+      }
+      if (mode === "drop") {
+        req.socket.destroy();
+        return;
+      }
+      receivedContentType = String(req.headers["content-type"] ?? "");
+      receivedContentLength = Number(req.headers["content-length"] ?? 0);
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        receivedBody = Buffer.concat(chunks);
+        res.statusCode = 201;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ ok: true, data: { sourceId: "file-loopback-1" } }));
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. 200/201 OK with exact Content-Length & valid multipart boundary
+      mode = "ok";
+      const capOk = makeIo();
+      expect(
+        await runCli(["--url", baseUrl, "--token", "tok", "files", "upload", uploadPath, "-q"], {
+          configPath: cfgPath,
+          io: capOk.io,
+        }),
+      ).toBe(ExitCode.OK);
+      expect(capOk.getStdout().trim()).toBe("file-loopback-1");
+      expect(receivedContentType).toContain("multipart/form-data; boundary=");
+      expect(receivedContentLength).toBe(receivedBody.length);
+      expect(receivedBody.includes(payload)).toBe(true);
+
+      // 2. 307 redirect fails cleanly with ExitCode.NETWORK and redacts token in Location (no ERR_INVALID_STATE)
+      mode = "redirect";
+      const capRedir = makeIo();
+      expect(
+        await runCli(["--url", baseUrl, "--token", "tok", "files", "upload", uploadPath], {
+          configPath: cfgPath,
+          io: capRedir.io,
+        }),
+      ).toBe(ExitCode.NETWORK);
+      expect(capRedir.getStderr()).toContain("Refusing to follow HTTP 307 redirect");
+      expect(capRedir.getStderr()).not.toContain("SHTOK_LEAK");
+
+      // 3. Early 413 response caps huge server error string (Perf R3-07) without crashing
+      mode = "413";
+      const cap413 = makeIo();
+      expect(
+        await runCli(["--url", baseUrl, "--token", "tok", "files", "upload", uploadPath], {
+          configPath: cfgPath,
+          io: cap413.io,
+        }),
+      ).toBe(ExitCode.ERROR);
+      expect(cap413.getStderr().length).toBeLessThan(2600);
+      expect(cap413.getStderr()).toContain("truncated");
+
+      // 4. Dropped connection exits cleanly with ExitCode.NETWORK
+      mode = "drop";
+      const capDrop = makeIo();
+      expect(
+        await runCli(["--url", baseUrl, "--token", "tok", "files", "upload", uploadPath], {
+          configPath: cfgPath,
+          io: capDrop.io,
+        }),
+      ).toBe(ExitCode.NETWORK);
+    } finally {
+      server.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -162,7 +162,7 @@ export async function buildRequestBody(
   for (const pair of global.set) {
     const eq = pair.indexOf("=");
     if (eq <= 0) {
-      throw new CliError(`Invalid --set "${pair}". Expected key=value`, ExitCode.USAGE);
+      throw new CliError("Invalid --set argument. Expected key=value", ExitCode.USAGE);
     }
     setNestedValue(base, pair.slice(0, eq).trim(), parseSetValue(pair.slice(eq + 1)));
   }

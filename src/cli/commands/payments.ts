@@ -272,7 +272,13 @@ export const creditNotesGroup: CommandGroup = {
         name: "delete-refund",
         action: "delete_refund",
         summary: "Delete a refund recorded against a credit note",
-        options: [{ name: "refund-id", type: "string", description: "Refund payment sourceId" }],
+        options: [
+          {
+            name: "refund-id",
+            type: "string",
+            description: "Refund ID (from the credit note's refunds list)",
+          },
+        ],
         optionMap: { "refund-id": "refundId" },
       },
       ...archiveLifecycleActions("credit note"),

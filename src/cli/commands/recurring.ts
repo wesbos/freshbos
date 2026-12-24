@@ -1,4 +1,5 @@
 import type { CommandGroup } from "../types";
+import { CliError, ExitCode } from "../types";
 import { archiveLifecycleActions, endpointCommand, resourceCrudCommands } from "./crud";
 
 export const recurringGroup: CommandGroup = {
@@ -113,6 +114,15 @@ export const retainersGroup: CommandGroup = {
         },
       ],
       bodyMap: { "client-id": "clientSourceIds" },
+      bodyTransform(_ctx, body) {
+        if (!Array.isArray(body.clientSourceIds) || body.clientSourceIds.length === 0) {
+          throw new CliError(
+            'Missing client ID: pass --client-id <sourceId> (or --data \'{"clientSourceIds":["..."]}\')',
+            ExitCode.USAGE,
+          );
+        }
+        return body;
+      },
       sendEmptyObject: true,
     }),
   ],
