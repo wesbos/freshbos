@@ -186,9 +186,10 @@ function buildMultipartUpload(
   if (extraFields) {
     for (const [k, v] of Object.entries(extraFields)) {
       if (v === undefined) continue;
+      const safeVal = String(v).replaceAll(/[\r\n]/g, " ");
       parts.push(
         Buffer.from(
-          `--${boundary}\r\nContent-Disposition: form-data; name="${escapeMultipartParam(k)}"\r\n\r\n${String(v)}\r\n`,
+          `--${boundary}\r\nContent-Disposition: form-data; name="${escapeMultipartParam(k)}"\r\n\r\n${safeVal}\r\n`,
           "utf-8",
         ),
       );
@@ -295,15 +296,15 @@ function nodeHttpFetch(inputUrl: string, init: RequestInit = {}): Promise<Respon
       finishReject(reason);
     };
 
+    req.on("error", (err) => {
+      finishReject(err);
+    });
+
     if (signal?.aborted) {
       onAbort();
       return;
     }
     signal?.addEventListener("abort", onAbort, { once: true });
-
-    req.on("error", (err) => {
-      finishReject(err);
-    });
 
     const body = init.body;
     if (body === undefined || body === null) {
@@ -614,7 +615,11 @@ export class BosBooksClient {
               (k) => k !== "error" && k !== "message" && k !== "ok",
             );
             if (extraKeys.length > 0 || typeof errMsg !== "string") {
-              details = capDetails(parsed);
+              const detailsSource =
+                typeof errMsg === "string" && extraKeys.length > 0
+                  ? Object.fromEntries(extraKeys.map((k) => [k, parsed[k]]))
+                  : parsed;
+              details = capDetails(detailsSource);
             }
           } catch {
             if (text) details = capDetails(text);
