@@ -6,8 +6,13 @@
   "keywords": [],
   "license": "MIT",
   "author": "BosBooks contributors",
+  "bin": {
+    "bosbooks": "./bin/bosbooks.mjs",
+    "freshbos": "./bin/bosbooks.mjs"
+  },
   "type": "module",
   "scripts": {
+    "cli": "vpx src/cli/index.ts",
     "dev": "cf dev",
     "build": "cf build",
     "preview": "vp preview",

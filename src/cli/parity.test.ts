@@ -1,0 +1,109 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vite-plus/test";
+import { COMMAND_REGISTRY } from "./commands";
+import { collectCommandCatalog } from "./help";
+
+const API_ROUTES_ROOT = path.resolve(__dirname, "../routes/api");
+
+/**
+ * Endpoints that are not user-invoked CLI operations:
+ * - Catch-all/Better-Auth/MCP protocol endpoints
+ * - Inbound third-party webhook receivers (Stripe, PayPal, Plaid)
+ * - Browser OAuth redirect/callback hops
+ */
+const NON_CLI_ENDPOINT_ALLOWLIST = new Set([
+  "GET /api/$",
+  "POST /api/$",
+  "PUT /api/$",
+  "PATCH /api/$",
+  "DELETE /api/$",
+  "GET /api/auth/$",
+  "POST /api/auth/$",
+  "PUT /api/auth/$",
+  "PATCH /api/auth/$",
+  "DELETE /api/auth/$",
+  "GET /api/auth/oidc/start",
+  "GET /api/auth/oidc/callback",
+  "GET /api/backups/offsite/google/callback",
+  "GET /api/import/freshbooks/callback",
+  "POST /api/mcp",
+  "POST /api/mcp/:businessId",
+  "POST /api/webhooks/paypal",
+  "POST /api/webhooks/paypal/:businessId",
+  "POST /api/webhooks/plaid",
+  "POST /api/webhooks/plaid/:businessId",
+  "POST /api/webhooks/stripe",
+  "POST /api/webhooks/stripe/:businessId",
+]);
+
+function walkRouteFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = path.join(dir, entry);
+    if (statSync(full).isDirectory()) {
+      out.push(...walkRouteFiles(full));
+    } else if (entry.endsWith(".ts") && !entry.endsWith(".test.ts")) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function discoverApiEndpoints(): string[] {
+  const endpoints = new Set<string>();
+  for (const file of walkRouteFiles(API_ROUTES_ROOT)) {
+    const rel = path.relative(API_ROUTES_ROOT, file).replaceAll(path.sep, "/");
+    let apiPath = `/api/${rel.slice(0, -3)}`;
+    apiPath = apiPath.replaceAll(/\/\$([A-Za-z0-9_]+)/g, "/:$1");
+    apiPath = apiPath.replace(/\/index$/, "");
+
+    const src = readFileSync(file, "utf-8");
+    const methodMatches = [...src.matchAll(/\b(GET|POST|PUT|PATCH|DELETE)\s*:/g)].map((m) => m[1]!);
+    const methods =
+      methodMatches.length > 0
+        ? new Set(methodMatches)
+        : new Set(
+            [...src.matchAll(/method\s*===?\s*["'](GET|POST|PUT|PATCH|DELETE)["']/g)].map(
+              (m) => m[1]!,
+            ),
+          );
+
+    for (const m of methods) {
+      endpoints.add(`${m} ${apiPath}`);
+    }
+  }
+  return [...endpoints].sort();
+}
+
+describe("CLI ↔ API / GUI parity", () => {
+  it("covers every non-webhook, non-OAuth-callback API route and HTTP method", () => {
+    const catalog = collectCommandCatalog(COMMAND_REGISTRY);
+    const covered = new Set<string>();
+    for (const entry of catalog) {
+      for (const ep of entry.endpoints) {
+        covered.add(`${ep.method} ${ep.path}`);
+      }
+    }
+
+    const discovered = discoverApiEndpoints();
+    expect(discovered.length).toBeGreaterThan(250);
+
+    const missing = discovered.filter(
+      (ep) => !NON_CLI_ENDPOINT_ALLOWLIST.has(ep) && !covered.has(ep),
+    );
+    expect(missing).toEqual([]);
+  });
+
+  it("registers no duplicate command paths", () => {
+    const catalog = collectCommandCatalog(COMMAND_REGISTRY);
+    const seen = new Set<string>();
+    const dupes: string[] = [];
+    for (const entry of catalog) {
+      if (seen.has(entry.command)) dupes.push(entry.command);
+      seen.add(entry.command);
+    }
+    expect(dupes).toEqual([]);
+    expect(catalog.length).toBeGreaterThan(200);
+  });
+});

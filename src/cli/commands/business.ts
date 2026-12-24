@@ -1,0 +1,112 @@
+import type { CommandGroup } from "../types";
+import { endpointCommand } from "./crud";
+
+export const businessGroup: CommandGroup = {
+  name: "business",
+  aliases: ["businesses"],
+  summary: "Manage business profile and multi-business entities",
+  commands: [
+    endpointCommand({
+      name: "profile",
+      summary:
+        "Get the current business profile (name, address, currency, locale, timezone, tax number)",
+      method: "GET",
+      path: "/api/business-profile",
+    }),
+    endpointCommand({
+      name: "update-profile",
+      summary:
+        "Update the current business profile (company name, address, currency, phone, tax number)",
+      method: "PUT",
+      path: "/api/business-profile",
+      options: [
+        { name: "name", type: "string", description: "Business / company name" },
+        { name: "email", type: "string", description: "Business email address" },
+        { name: "phone", type: "string", description: "Business phone number" },
+        { name: "address1", type: "string", description: "Street address line 1" },
+        { name: "address2", type: "string", description: "Street address line 2" },
+        { name: "city", type: "string", description: "City" },
+        { name: "province", type: "string", description: "Province / state / region" },
+        { name: "postal-code", type: "string", description: "Postal / ZIP code" },
+        { name: "country", type: "string", description: "Country name or ISO code" },
+        {
+          name: "currency",
+          type: "string",
+          description: "Base 3-letter currency code (e.g. USD, GBP, ZAR)",
+        },
+        { name: "locale", type: "string", description: "BCP 47 locale (e.g. en-GB, en-US)" },
+        { name: "timezone", type: "string", description: "IANA timezone (e.g. Europe/London)" },
+        { name: "tax-number", type: "string", description: "Tax / VAT / GST registration number" },
+      ],
+      bodyMap: {
+        name: "name",
+        email: "email",
+        phone: "phone",
+        address1: "address1",
+        address2: "address2",
+        city: "city",
+        province: "province",
+        "postal-code": "postalCode",
+        country: "country",
+        currency: "currency",
+        locale: "locale",
+        timezone: "timezone",
+        "tax-number": "taxNumber",
+      },
+      examples: [
+        'bosbooks business update-profile --name "Acme Consulting" --currency ZAR --country "South Africa"',
+      ],
+    }),
+    endpointCommand({
+      name: "list",
+      summary: "List all businesses you belong to or are invited to",
+      method: "GET",
+      path: "/api/businesses",
+      columns: ["businessId", "name", "role", "status", "current"],
+    }),
+    endpointCommand({
+      name: "create",
+      summary: "Create a new business entity",
+      method: "POST",
+      path: "/api/businesses",
+      options: [
+        { name: "name", type: "string", description: "Business name" },
+        { name: "country", type: "string", description: "Country code or name" },
+        { name: "currency", type: "string", description: "Base 3-letter currency code" },
+        { name: "locale", type: "string", description: "Locale" },
+        { name: "timezone", type: "string", description: "IANA timezone" },
+      ],
+      bodyMap: {
+        name: "name",
+        country: "country",
+        currency: "currency",
+        locale: "locale",
+        timezone: "timezone",
+      },
+    }),
+    endpointCommand({
+      name: "accept",
+      summary: "Accept an invitation to join a business",
+      method: "POST",
+      path: "/api/businesses/:businessId/accept",
+      args: [{ name: "businessId", description: "Business ID", required: true }],
+      sendEmptyObject: true,
+    }),
+    endpointCommand({
+      name: "decline",
+      summary: "Decline an invitation to join a business",
+      method: "POST",
+      path: "/api/businesses/:businessId/decline",
+      args: [{ name: "businessId", description: "Business ID", required: true }],
+      sendEmptyObject: true,
+    }),
+    endpointCommand({
+      name: "leave",
+      summary: "Leave a business you belong to",
+      method: "POST",
+      path: "/api/businesses/:businessId/leave",
+      args: [{ name: "businessId", description: "Business ID", required: true }],
+      sendEmptyObject: true,
+    }),
+  ],
+};

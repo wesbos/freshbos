@@ -1,0 +1,287 @@
+import type { CommandGroup } from "../types";
+import { archiveLifecycleActions, endpointCommand, requireArg, resourceCrudCommands } from "./crud";
+
+export const projectsGroup: CommandGroup = {
+  name: "projects",
+  aliases: ["project"],
+  summary: "Manage projects, services, tasks, comments, files, team rates and time billing",
+  commands: [
+    ...resourceCrudCommands({
+      resource: "projects",
+      singular: "project",
+      plural: "projects",
+      columns: ["sourceId", "title", "clientSourceId", "projectType", "status", "fixedPrice"],
+      createOptions: [
+        { name: "title", type: "string", description: "Project title" },
+        { name: "client", type: "string", description: "Client sourceId" },
+        { name: "type", type: "string", description: "Project type (hourly_rate, fixed_price)" },
+        { name: "description", type: "string", description: "Project description" },
+        { name: "rate", type: "number", description: "Hourly rate or fixed price" },
+      ],
+      createOptionMap: {
+        title: "title",
+        client: "clientSourceId",
+        type: "projectType",
+        description: "description",
+        rate: "rate",
+      },
+      includeHistory: true,
+      actions: [
+        { name: "duplicate", action: "duplicate", summary: "Duplicate a project" },
+        {
+          name: "generate-invoice",
+          action: "generate_invoice",
+          summary: "Generate an invoice from unbilled time/expenses on a project",
+        },
+        {
+          name: "unbilled-summary",
+          action: "unbilled_summary",
+          summary: "Preview unbilled time and expenses for a project",
+        },
+        ...archiveLifecycleActions("project"),
+      ],
+    }),
+  ],
+  subgroups: [
+    {
+      name: "comments",
+      summary: "Read and post project comments",
+      commands: [
+        endpointCommand({
+          name: "list",
+          summary: "List comments on a project",
+          method: "GET",
+          path: "/api/projects/:sourceId/comments",
+          args: [{ name: "sourceId", description: "Project sourceId", required: true }],
+        }),
+        endpointCommand({
+          name: "add",
+          summary: "Add a comment to a project",
+          method: "POST",
+          path: "/api/projects/:sourceId/comments",
+          args: [{ name: "sourceId", description: "Project sourceId", required: true }],
+          options: [{ name: "body", type: "string", description: "Comment text" }],
+          bodyMap: { body: "body" },
+        }),
+      ],
+    },
+    {
+      name: "files",
+      summary: "Manage project files (up to 50 MB raw stream or multipart)",
+      commands: [
+        endpointCommand({
+          name: "list",
+          summary: "List files on a project",
+          method: "GET",
+          path: "/api/projects/:sourceId/files",
+          args: [{ name: "sourceId", description: "Project sourceId", required: true }],
+        }),
+        {
+          name: "upload",
+          summary: "Upload a file to a project",
+          args: [
+            { name: "sourceId", description: "Project sourceId", required: true },
+            { name: "file", description: "Local file path", required: true },
+          ],
+          endpoints: [{ method: "POST", path: "/api/projects/:sourceId/files" }],
+          mutating: true,
+          async run(ctx) {
+            const sourceId = requireArg(ctx, "sourceId");
+            const filePath = requireArg(ctx, "file");
+            const data = await ctx.client.uploadRaw(
+              "POST",
+              `/api/projects/${encodeURIComponent(sourceId)}/files`,
+              filePath,
+              { filenameHeader: "X-Filename" },
+            );
+            return { data };
+          },
+        },
+        endpointCommand({
+          name: "download",
+          summary: "Download a project file",
+          method: "GET",
+          path: "/api/projects/:sourceId/files/:fileSourceId",
+          args: [
+            { name: "sourceId", description: "Project sourceId", required: true },
+            { name: "fileSourceId", description: "File sourceId", required: true },
+          ],
+          binary: true,
+        }),
+        endpointCommand({
+          name: "delete",
+          summary: "Delete a project file",
+          method: "DELETE",
+          path: "/api/projects/:sourceId/files/:fileSourceId",
+          args: [
+            { name: "sourceId", description: "Project sourceId", required: true },
+            { name: "fileSourceId", description: "File sourceId", required: true },
+          ],
+        }),
+      ],
+    },
+    {
+      name: "team-rates",
+      summary: "Get or set per-member hourly rates on a project",
+      commands: [
+        endpointCommand({
+          name: "get",
+          summary: "Get team member billing rates for a project",
+          method: "GET",
+          path: "/api/projects/:sourceId/team-rates",
+          args: [{ name: "sourceId", description: "Project sourceId", required: true }],
+        }),
+        endpointCommand({
+          name: "set",
+          summary: "Update team member billing rates for a project",
+          method: "PUT",
+          path: "/api/projects/:sourceId/team-rates",
+          args: [{ name: "sourceId", description: "Project sourceId", required: true }],
+        }),
+      ],
+    },
+    {
+      name: "services",
+      summary: "Manage project services",
+      commands: resourceCrudCommands({
+        resource: "services",
+        singular: "service",
+        plural: "services",
+        columns: ["sourceId", "name", "billable", "visState"],
+        createOptions: [
+          { name: "name", type: "string", description: "Service name" },
+          { name: "billable", type: "boolean", description: "Billable by default" },
+        ],
+        createOptionMap: { name: "name", billable: "billable" },
+      }),
+    },
+    {
+      name: "tasks",
+      summary: "Manage project tasks",
+      commands: resourceCrudCommands({
+        resource: "tasks",
+        singular: "task",
+        plural: "tasks",
+        columns: ["sourceId", "name", "description", "rate", "billable"],
+      }),
+    },
+  ],
+};
+
+export const timeGroup: CommandGroup = {
+  name: "time",
+  aliases: ["time-entries"],
+  summary: "Track time entries, run the live timer and generate invoices from logged time",
+  commands: [
+    ...resourceCrudCommands({
+      resource: "timeEntries",
+      singular: "time entry",
+      plural: "time entries",
+      listPath: "/api/time-entries/list",
+      columns: [
+        "sourceId",
+        "startedAt",
+        "duration",
+        "clientSourceId",
+        "projectSourceId",
+        "billable",
+        "billed",
+        "note",
+      ],
+      createOptions: [
+        { name: "client", type: "string", description: "Client sourceId" },
+        { name: "project", type: "string", description: "Project sourceId" },
+        { name: "service", type: "string", description: "Service sourceId" },
+        { name: "duration", type: "number", description: "Duration in seconds" },
+        { name: "started-at", type: "string", description: "Start timestamp (ISO 8601)" },
+        { name: "note", type: "string", description: "Work description / note" },
+        { name: "billable", type: "boolean", description: "Whether time is billable" },
+      ],
+      createOptionMap: {
+        client: "clientSourceId",
+        project: "projectSourceId",
+        service: "serviceSourceId",
+        duration: "duration",
+        "started-at": "startedAt",
+        note: "note",
+        billable: "billable",
+      },
+      includeHistory: true,
+      actions: [
+        {
+          name: "start",
+          action: "start_timer",
+          summary: "Start a timer on a time entry",
+          idOptional: true,
+          defaultId: "new",
+        },
+        { name: "stop", action: "stop_timer", summary: "Stop a running timer on a time entry" },
+        { name: "mark-billed", action: "mark_billed", summary: "Mark a time entry as billed" },
+        {
+          name: "mark-unbilled",
+          action: "mark_unbilled",
+          summary: "Mark a time entry as unbilled",
+        },
+        {
+          name: "generate-invoice",
+          action: "generate_invoice",
+          summary: "Generate an invoice from unbilled time entries",
+          idOptional: true,
+          defaultId: "all",
+          options: [
+            { name: "client", type: "string", description: "Client sourceId" },
+            { name: "project", type: "string", description: "Project sourceId" },
+            { name: "rate", type: "number", description: "Override hourly rate" },
+            { name: "preview", type: "boolean", description: "Preview without creating invoice" },
+            {
+              name: "layout",
+              type: "string",
+              choices: ["detailed", "grouped", "simple"],
+              description: "Invoice line item grouping",
+            },
+          ],
+          optionMap: {
+            client: "clientSourceId",
+            project: "projectSourceId",
+            rate: "hourlyRate",
+            preview: "preview",
+            layout: "layout",
+          },
+        },
+        {
+          name: "copy-previous-week",
+          action: "copy_previous_week",
+          summary: "Copy time entries from the previous week",
+          idOptional: true,
+          defaultId: "all",
+        },
+      ],
+    }),
+  ],
+  subgroups: [
+    {
+      name: "timer",
+      summary: "Read, save or clear the floating live timer state (/api/timer)",
+      commands: [
+        endpointCommand({
+          name: "get",
+          summary: "Get the active live timer state",
+          method: "GET",
+          path: "/api/timer",
+        }),
+        endpointCommand({
+          name: "set",
+          summary: "Start or update the live timer state",
+          method: "PUT",
+          path: "/api/timer",
+        }),
+        endpointCommand({
+          name: "clear",
+          summary: "Clear / discard the live timer state",
+          method: "DELETE",
+          path: "/api/timer",
+        }),
+      ],
+    },
+  ],
+};

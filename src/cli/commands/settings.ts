@@ -1,0 +1,194 @@
+import { SETTINGS_SECTIONS } from "../../server/settings-store";
+import type { CommandGroup } from "../types";
+import { endpointCommand } from "./crud";
+
+export const settingsGroup: CommandGroup = {
+  name: "settings",
+  summary:
+    "Read and update every BosBooks settings section, OIDC, payment options and Stripe saved cards",
+  commands: [
+    {
+      name: "sections",
+      summary: "List all editable settings section names",
+      defaultColumns: ["section"],
+      async run() {
+        return { data: SETTINGS_SECTIONS.map((section) => ({ section })) };
+      },
+    },
+    endpointCommand({
+      name: "list",
+      summary: "Get all redacted business settings sections",
+      method: "GET",
+      path: "/api/settings",
+    }),
+    endpointCommand({
+      name: "get",
+      summary:
+        "Get a specific settings section (e.g. business, finance, brand, invoices, reminders, accounting, ai)",
+      method: "GET",
+      path: "/api/settings/:section",
+      args: [{ name: "section", description: "Settings section name", required: true }],
+    }),
+    endpointCommand({
+      name: "set",
+      summary: "Update a settings section using --data / --set flags",
+      method: "PUT",
+      path: "/api/settings/:section",
+      args: [{ name: "section", description: "Settings section name", required: true }],
+      examples: [
+        'bosbooks settings set invoices --set defaultTerms="Net 15" --set defaultNotes="Thank you"',
+        "bosbooks settings set accounting --set lockDate=2025-12-31",
+      ],
+    }),
+    endpointCommand({
+      name: "oidc-get",
+      summary: "Get OIDC single sign-on provider settings",
+      method: "GET",
+      path: "/api/settings/oidc",
+    }),
+    endpointCommand({
+      name: "oidc-set",
+      summary: "Update OIDC single sign-on provider settings",
+      method: "PUT",
+      path: "/api/settings/oidc",
+    }),
+    endpointCommand({
+      name: "oidc-test",
+      summary: "Test OIDC discovery/connectivity for configured issuer",
+      method: "POST",
+      path: "/api/settings/oidc/test",
+      sendEmptyObject: true,
+    }),
+    endpointCommand({
+      name: "fee-expenses-preview",
+      summary: "Preview automatic payment processor fee expense backfill",
+      method: "GET",
+      path: "/api/settings/payment-options/fee-expenses-preview",
+    }),
+    endpointCommand({
+      name: "stripe-saved-cards-preview",
+      summary: "Preview syncing saved Stripe payment methods to clients",
+      method: "POST",
+      path: "/api/settings/stripe-saved-cards/preview",
+      sendEmptyObject: true,
+    }),
+    endpointCommand({
+      name: "stripe-saved-cards-apply",
+      summary: "Apply saved Stripe payment methods sync",
+      method: "POST",
+      path: "/api/settings/stripe-saved-cards/apply",
+      sendEmptyObject: true,
+    }),
+  ],
+};
+
+export const webhooksGroup: CommandGroup = {
+  name: "webhooks",
+  aliases: ["webhook"],
+  summary: "Manage outbound webhooks, delivery logs, secret rotation and redeliveries",
+  commands: [
+    endpointCommand({
+      name: "list",
+      summary: "List configured outbound webhooks",
+      method: "GET",
+      path: "/api/integrations/webhooks",
+      columns: ["id", "url", "events", "enabled", "createdAt"],
+    }),
+    endpointCommand({
+      name: "create",
+      summary: "Create a new outbound webhook endpoint",
+      method: "POST",
+      path: "/api/integrations/webhooks",
+      options: [
+        { name: "target-url", type: "string", description: "Webhook receiver HTTPS URL" },
+        { name: "events", type: "array", description: "Event name to subscribe to (repeatable)" },
+        {
+          name: "enabled",
+          type: "boolean",
+          default: true,
+          description: "Enable webhook immediately",
+        },
+      ],
+      bodyMap: { "target-url": "url", events: "events", enabled: "enabled" },
+    }),
+    endpointCommand({
+      name: "update",
+      summary: "Update an existing webhook",
+      method: "PUT",
+      path: "/api/integrations/webhooks/:id",
+      args: [{ name: "id", description: "Webhook ID", required: true }],
+    }),
+    endpointCommand({
+      name: "delete",
+      summary: "Delete a webhook",
+      method: "DELETE",
+      path: "/api/integrations/webhooks/:id",
+      args: [{ name: "id", description: "Webhook ID", required: true }],
+    }),
+    endpointCommand({
+      name: "test",
+      summary: "Send a test event to a webhook",
+      method: "POST",
+      path: "/api/integrations/webhooks/:id/test",
+      args: [{ name: "id", description: "Webhook ID", required: true }],
+      sendEmptyObject: true,
+    }),
+    endpointCommand({
+      name: "roll-secret",
+      summary: "Rotate the signing secret for a webhook",
+      method: "POST",
+      path: "/api/integrations/webhooks/:id/roll-secret",
+      args: [{ name: "id", description: "Webhook ID", required: true }],
+      sendEmptyObject: true,
+    }),
+    endpointCommand({
+      name: "deliveries",
+      summary: "List recent webhook delivery attempts",
+      method: "GET",
+      path: "/api/integrations/webhooks/:id/deliveries",
+      args: [{ name: "id", description: "Webhook ID", required: true }],
+      columns: ["id", "event", "statusCode", "ok", "createdAt"],
+    }),
+    endpointCommand({
+      name: "redeliver",
+      summary: "Replay a previous webhook delivery",
+      method: "POST",
+      path: "/api/integrations/webhook-deliveries/:deliveryId/redeliver",
+      args: [{ name: "deliveryId", description: "Webhook delivery ID", required: true }],
+      sendEmptyObject: true,
+    }),
+  ],
+};
+
+export const appsGroup: CommandGroup = {
+  name: "apps",
+  summary: "Run and monitor built-in BosBooks apps (Expense Categorizer)",
+  commands: [],
+  subgroups: [
+    {
+      name: "expense-categorizer",
+      summary: "Built-in Expense Categorizer app",
+      commands: [
+        endpointCommand({
+          name: "stats",
+          summary: "Get Expense Categorizer statistics",
+          method: "GET",
+          path: "/api/apps/expense-categorizer/stats",
+        }),
+        endpointCommand({
+          name: "run",
+          summary: "Run the Expense Categorizer across expenses",
+          method: "POST",
+          path: "/api/apps/expense-categorizer/run",
+          sendEmptyObject: true,
+        }),
+        endpointCommand({
+          name: "test",
+          summary: "Test Expense Categorizer rules/AI on a sample transaction",
+          method: "POST",
+          path: "/api/apps/expense-categorizer/test",
+        }),
+      ],
+    },
+  ],
+};

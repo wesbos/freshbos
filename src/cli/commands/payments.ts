@@ -1,0 +1,216 @@
+import type { CommandGroup } from "../types";
+import {
+  archiveLifecycleActions,
+  endpointCommand,
+  PAGE_LIST_OPTIONS,
+  resourceCrudCommands,
+} from "./crud";
+
+export const paymentsGroup: CommandGroup = {
+  name: "payments",
+  aliases: ["payment"],
+  summary: "Record invoice payments, refunds, thank-you emails and list online payments",
+  commands: [
+    ...resourceCrudCommands({
+      resource: "payments",
+      singular: "payment",
+      plural: "payments",
+      listPath: "/api/payments/list",
+      columns: [
+        "sourceId",
+        "invoiceSourceId",
+        "clientSourceId",
+        "date",
+        "type",
+        "currencyCode",
+        "amount",
+      ],
+      createOptions: [
+        { name: "invoice", type: "string", description: "Invoice sourceId" },
+        { name: "client", type: "string", description: "Client sourceId" },
+        { name: "amount", type: "number", description: "Payment amount" },
+        { name: "date", type: "string", description: "Payment date (YYYY-MM-DD)" },
+        {
+          name: "type",
+          type: "string",
+          description: "Payment method (e.g. Bank Transfer, Cash, Credit Card)",
+        },
+        { name: "currency", type: "string", description: "3-letter currency code" },
+        { name: "note", type: "string", description: "Payment note" },
+        {
+          name: "send-notification",
+          type: "boolean",
+          default: false,
+          description: "Email client payment receipt notification",
+        },
+      ],
+      createOptionMap: {
+        invoice: "invoiceSourceId",
+        client: "clientSourceId",
+        amount: "amount",
+        date: "date",
+        type: "type",
+        currency: "currencyCode",
+        note: "note",
+        "send-notification": "sendClientNotification",
+      },
+      includeHistory: true,
+      actions: archiveLifecycleActions("payment"),
+    }),
+    endpointCommand({
+      name: "refund-info",
+      summary: "Check refund eligibility and remaining refundable amount for a payment",
+      method: "GET",
+      path: "/api/payments/:sourceId/refund",
+      args: [{ name: "sourceId", description: "Payment sourceId", required: true }],
+    }),
+    endpointCommand({
+      name: "refund",
+      summary: "Issue a full or partial refund for a payment",
+      method: "POST",
+      path: "/api/payments/:sourceId/refund",
+      args: [{ name: "sourceId", description: "Payment sourceId", required: true }],
+      options: [
+        { name: "amount", type: "number", description: "Refund amount" },
+        { name: "date", type: "string", description: "Refund date (YYYY-MM-DD)" },
+        { name: "note", type: "string", description: "Refund reason / note" },
+      ],
+      bodyMap: { amount: "amount", date: "date", note: "note" },
+    }),
+    endpointCommand({
+      name: "thank-you-preview",
+      summary: "Preview the payment thank-you email for a payment",
+      method: "GET",
+      path: "/api/payments/:sourceId/thank-you",
+      args: [{ name: "sourceId", description: "Payment sourceId", required: true }],
+    }),
+    endpointCommand({
+      name: "thank-you-send",
+      summary: "Send a payment thank-you email to the client",
+      method: "POST",
+      path: "/api/payments/:sourceId/thank-you",
+      args: [{ name: "sourceId", description: "Payment sourceId", required: true }],
+      options: [
+        { name: "to", type: "string", description: "Recipient email" },
+        { name: "subject", type: "string", description: "Email subject" },
+        { name: "message", type: "string", description: "Email body" },
+      ],
+      bodyMap: { to: "to", subject: "subject", message: "message" },
+      sendEmptyObject: true,
+    }),
+    endpointCommand({
+      name: "online",
+      summary: "List online payments (Stripe / PayPal)",
+      method: "GET",
+      path: "/api/online-payments/list",
+      options: PAGE_LIST_OPTIONS,
+      queryMap: {
+        query: "q",
+        status: "status",
+        client: "clientSourceId",
+        currency: "currency",
+        from: "from",
+        to: "to",
+        page: "page",
+        "page-size": "pageSize",
+      },
+    }),
+  ],
+};
+
+export const creditNotesGroup: CommandGroup = {
+  name: "credit-notes",
+  aliases: ["credits"],
+  summary: "Manage client credit notes and credit refunds",
+  commands: resourceCrudCommands({
+    resource: "creditNotes",
+    singular: "credit note",
+    plural: "credit notes",
+    listPath: "/api/credit-notes/list",
+    columns: [
+      "sourceId",
+      "creditNumber",
+      "clientSourceId",
+      "createDate",
+      "status",
+      "currencyCode",
+      "amount",
+    ],
+    includeHistory: true,
+    actions: [
+      {
+        name: "refund",
+        action: "refund_credit",
+        summary: "Refund a client credit note",
+        options: [
+          { name: "amount", type: "number", description: "Refund amount" },
+          { name: "date", type: "string", description: "Refund date (YYYY-MM-DD)" },
+          { name: "note", type: "string", description: "Note" },
+        ],
+        optionMap: { amount: "amount", date: "date", note: "note" },
+      },
+      {
+        name: "delete-refund",
+        action: "delete_refund",
+        summary: "Delete a refund recorded against a credit note",
+        options: [{ name: "refund-id", type: "string", description: "Refund payment sourceId" }],
+        optionMap: { "refund-id": "refundSourceId" },
+      },
+      ...archiveLifecycleActions("credit note"),
+    ],
+  }),
+};
+
+export const otherIncomeGroup: CommandGroup = {
+  name: "other-income",
+  summary: "Record and manage non-invoice other income",
+  commands: resourceCrudCommands({
+    resource: "otherIncomes",
+    singular: "other income entry",
+    plural: "other income entries",
+    listPath: "/api/other-income/list",
+    columns: ["sourceId", "date", "source", "categoryName", "currencyCode", "amount"],
+    createOptions: [
+      { name: "source", type: "string", description: "Income source / payer" },
+      { name: "amount", type: "number", description: "Amount" },
+      { name: "date", type: "string", description: "Date (YYYY-MM-DD)" },
+      { name: "currency", type: "string", description: "3-letter currency code" },
+      { name: "category", type: "string", description: "Income category name" },
+      { name: "payment-type", type: "string", description: "Payment method" },
+      { name: "note", type: "string", description: "Notes" },
+    ],
+    createOptionMap: {
+      source: "source",
+      amount: "amount",
+      date: "date",
+      currency: "currencyCode",
+      category: "categoryName",
+      "payment-type": "paymentType",
+      note: "note",
+    },
+    includeHistory: true,
+    actions: archiveLifecycleActions("other income entry"),
+  }),
+};
+
+export const checkoutLinksGroup: CommandGroup = {
+  name: "checkout-links",
+  summary: "Create and manage hosted payment checkout links",
+  commands: [
+    ...resourceCrudCommands({
+      resource: "checkoutLinks",
+      singular: "checkout link",
+      plural: "checkout links",
+      columns: ["sourceId", "title", "status", "currencyCode", "amount"],
+      includeHistory: true,
+      actions: archiveLifecycleActions("checkout link"),
+    }),
+    endpointCommand({
+      name: "share-link",
+      summary: "Get the public share URL for a checkout link",
+      method: "GET",
+      path: "/api/checkout-links/:sourceId/share-link",
+      args: [{ name: "sourceId", description: "Checkout link sourceId", required: true }],
+    }),
+  ],
+};
