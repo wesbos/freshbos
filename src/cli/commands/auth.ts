@@ -78,64 +78,90 @@ export const authGroup: CommandGroup = {
           { body, skipAuth: true },
         );
 
+        if (ctx.global.dryRun || !ctx.client.lastSetCookie) {
+          return { data };
+        }
+
         const mintName = ctx.options["mint-token"] as string | undefined;
         const shouldSave = ctx.options.save !== false;
+        const tempCookie = ctx.client.lastSetCookie;
+        let mintedToken: string | undefined;
 
-        if (!ctx.global.dryRun && ctx.client.lastSetCookie) {
-          const tempCookie = ctx.client.lastSetCookie;
-          let mintedToken: string | undefined;
-
-          // Mint PAT even when --no-save is passed (F-35), and ALWAYS log out the temp session in `finally` (SEC-16, R2-10).
-          if (mintName) {
-            try {
-              const minted = await ctx.client.requestJson<Record<string, unknown>>(
-                "POST",
-                "/api/auth/tokens",
-                {
-                  body: { name: mintName },
-                  headers: { Cookie: tempCookie },
-                  skipAuth: true,
-                },
-              );
-              mintedToken =
-                (minted.token as string | undefined) ??
-                ((minted.data as Record<string, unknown> | undefined)?.token as string | undefined);
-            } finally {
-              await ctx.client
-                .requestJson("POST", "/api/auth/logout", {
-                  body: {},
-                  headers: { Cookie: tempCookie },
-                  skipAuth: true,
-                })
-                .catch(() => undefined);
-            }
-          }
-
-          if (shouldSave) {
-            updateConfig(ctx.configPath, (cfg) => {
-              const profileName = resolveProfileName(cfg, ctx.global, ctx.env);
-              const existing = getProfile(cfg, profileName);
-              const oldOrigin = urlOrigin(existing.url);
-              const newOrigin = urlOrigin(ctx.client.baseUrl);
-              const prof: CliProfile = { ...existing, url: ctx.client.baseUrl };
-              if (oldOrigin && newOrigin && oldOrigin !== newOrigin) {
-                delete prof.token;
-                delete prof.cookie;
-              }
-              if (mintedToken) {
-                prof.token = mintedToken;
-                delete prof.cookie;
-              } else {
-                prof.cookie = tempCookie;
-                delete prof.token;
-              }
-              cfg.profiles[profileName] = prof;
-            });
-          } else if (mintedToken) {
-            return { data: { ...data, token: mintedToken } };
+        // Mint PAT even when --no-save is passed (F-35), and ALWAYS log out the temp session in `finally` (SEC-16, R2-10).
+        if (mintName) {
+          try {
+            const minted = await ctx.client.requestJson<Record<string, unknown>>(
+              "POST",
+              "/api/auth/tokens",
+              {
+                body: { name: mintName },
+                headers: { Cookie: tempCookie },
+                skipAuth: true,
+              },
+            );
+            mintedToken =
+              (minted.token as string | undefined) ??
+              ((minted.data as Record<string, unknown> | undefined)?.token as string | undefined);
+          } finally {
+            await ctx.client
+              .requestJson("POST", "/api/auth/logout", {
+                body: {},
+                headers: { Cookie: tempCookie },
+                skipAuth: true,
+              })
+              .catch(() => undefined);
           }
         }
-        return { data };
+
+        let profileName = ctx.global.profile || ctx.env.BOSBOOKS_PROFILE || "default";
+        if (shouldSave) {
+          profileName = updateConfig(ctx.configPath, (cfg) => {
+            const resolved = resolveProfileName(cfg, ctx.global, ctx.env);
+            const existing = getProfile(cfg, resolved);
+            const oldOrigin = urlOrigin(existing.url);
+            const newOrigin = urlOrigin(ctx.client.baseUrl);
+            const prof: CliProfile = { ...existing, url: ctx.client.baseUrl };
+            if (existing.url && oldOrigin !== newOrigin) {
+              delete prof.token;
+              delete prof.cookie;
+              delete prof.business;
+            }
+            if (mintedToken) {
+              prof.token = mintedToken;
+              delete prof.cookie;
+            } else {
+              prof.cookie = tempCookie;
+              delete prof.token;
+            }
+            cfg.profiles[resolved] = prof;
+            return resolved;
+          });
+        }
+
+        const userObj =
+          data.user && typeof data.user === "object"
+            ? (data.user as Record<string, unknown>)
+            : undefined;
+        const businessObj =
+          data.business && typeof data.business === "object"
+            ? (data.business as Record<string, unknown>)
+            : undefined;
+
+        return {
+          data: {
+            ok: data.ok ?? true,
+            profile: profileName,
+            url: ctx.client.baseUrl,
+            authMethod: mintedToken ? "bearer" : shouldSave ? "cookie" : "none",
+            saved: shouldSave,
+            ...(mintName ? { tokenName: mintName } : {}),
+            ...(mintedToken && !shouldSave ? { token: mintedToken } : {}),
+            ...(typeof userObj?.email === "string" ? { user: userObj.email } : {}),
+            ...(typeof data.role === "string" ? { role: data.role } : {}),
+            ...(typeof businessObj?.name === "string" ? { business: businessObj.name } : {}),
+            ...(typeof data.businessId === "string" ? { businessId: data.businessId } : {}),
+          },
+        };
       },
     },
     {

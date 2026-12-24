@@ -86,7 +86,25 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
       ],
       { stdin: `${TEST_OWNER.password}\n` },
     );
-    expect(loginRes.code).toBe(ExitCode.OK);
+    expect(loginRes.code, loginRes.stderr).toBe(ExitCode.OK);
+    const loginJson = JSON.parse(loginRes.stdout);
+    expect(loginJson).toMatchObject({
+      ok: true,
+      profile: "default",
+      url,
+      authMethod: "bearer",
+      saved: true,
+      tokenName: "integration-cli",
+      user: TEST_OWNER.email,
+    });
+    expect(loginJson.roles).toBeUndefined();
+
+    // `auth whoami -f table` renders session summary rather than the roles catalog
+    const whoamiTable = await runAgainstServer(app, cfg, ["auth", "whoami", "-f", "table"]);
+    expect(whoamiTable.code, whoamiTable.stderr).toBe(ExitCode.OK);
+    expect(whoamiTable.stdout).toContain("authenticated");
+    expect(whoamiTable.stdout).toContain(TEST_OWNER.email);
+    expect(whoamiTable.stdout).not.toContain("role        label");
 
     // Doctor confirms healthy server + authenticated PAT
     const doctorRes = await runAgainstServer(app, cfg, ["doctor"]);

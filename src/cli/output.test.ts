@@ -267,16 +267,17 @@ describe("CLI output formatters and security hardening", () => {
     );
     expect(expIds.getOut()).toBe("42\n");
 
-    // 2. Auth session payload with sibling business object keeps user.email & business.name
+    // 2. Auth session payload with sibling business object & roles array renders as key/value summary on TTY and preserves --fields
+    const sessData = {
+      authenticated: true,
+      user: { email: "owner@example.com", name: "Owner" },
+      business: { name: "Acme", currency: "USD" },
+      role: "owner",
+      roles: [{ role: "owner", label: "Owner" }],
+    };
     const sessCap = makeIo();
     await renderResult(
-      {
-        data: {
-          authenticated: true,
-          user: { email: "owner@example.com", name: "Owner" },
-          business: { name: "Acme", currency: "USD" },
-        },
-      },
+      { data: sessData },
       "json",
       makeGlobal({ fields: ["user.email", "business.name"] }),
       sessCap.io,
@@ -285,6 +286,12 @@ describe("CLI output formatters and security hardening", () => {
       "user.email": "owner@example.com",
       "business.name": "Acme",
     });
+
+    const sessTableCap = makeIo(true);
+    await renderResult({ data: sessData }, "table", makeGlobal(), sessTableCap.io);
+    expect(sessTableCap.getOut()).toContain("authenticated");
+    expect(sessTableCap.getOut()).toContain("owner@example.com");
+    expect(sessTableCap.getOut()).not.toContain("role  label");
 
     // 3. match-candidates list container unwraps `candidates`
     const candCap = makeIo();

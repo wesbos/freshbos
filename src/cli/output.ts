@@ -117,7 +117,8 @@ function isSingleRecord(obj: Record<string, unknown>): boolean {
     typeof obj.sourceId === "string" ||
     typeof obj.source_id === "string" ||
     typeof obj.id === "string" ||
-    typeof obj.id === "number"
+    typeof obj.id === "number" ||
+    typeof obj.authenticated === "boolean"
   );
 }
 
