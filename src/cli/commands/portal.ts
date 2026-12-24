@@ -1,236 +1,214 @@
+import type { CommandDef, CommandGroup, HttpMethod } from "../types";
 import { CliError, ExitCode } from "../types";
-import type { CommandGroup, HttpMethod } from "../types";
 import { endpointCommand, PAGE_LIST_OPTIONS, requireArg, resourceListQuery } from "./crud";
+
+type RouteOpts = {
+  skipAuth?: boolean;
+  binary?: boolean;
+  sendEmptyObject?: boolean;
+  options?: Parameters<typeof endpointCommand>[0]["options"];
+  queryMap?: Record<string, string>;
+  bodyMap?: Record<string, string>;
+};
+
+/** Compact route builder for portal & public token endpoints: infers required `:param` args from `path`. */
+function route(
+  name: string,
+  method: HttpMethod,
+  path: string,
+  summary: string,
+  opts: RouteOpts = {},
+): CommandDef {
+  const args = [...path.matchAll(/:([A-Za-z0-9_]+)/g)].map((m) => ({
+    name: m[1]!,
+    description: `${m[1]!} parameter`,
+    required: true,
+  }));
+  return endpointCommand({
+    name,
+    method,
+    path,
+    summary,
+    args: args.length > 0 ? args : undefined,
+    ...opts,
+  });
+}
+
+const pub = (
+  name: string,
+  method: HttpMethod,
+  path: string,
+  summary: string,
+  opts: RouteOpts = {},
+) => route(name, method, path, summary, { skipAuth: true, ...opts });
 
 export const portalGroup: CommandGroup = {
   name: "portal",
   summary:
     "Client portal operations (session, documents, agreements, payments, saved cards, team, project files)",
   commands: [
-    endpointCommand({
-      name: "session",
-      summary: "Check current client portal session",
-      method: "GET",
-      path: "/api/portal/session",
-    }),
-    endpointCommand({
-      name: "request-link",
-      summary: "Request a client portal magic sign-in link",
-      method: "POST",
-      path: "/api/portal/request-link",
-      options: [{ name: "email", type: "string", description: "Client contact email" }],
-      bodyMap: { email: "email" },
-      skipAuth: true,
-    }),
-    endpointCommand({
-      name: "verify",
-      summary: "Verify a client portal sign-in token",
-      method: "POST",
-      path: "/api/portal/verify",
+    route("session", "GET", "/api/portal/session", "Check current client portal session"),
+    pub(
+      "request-link",
+      "POST",
+      "/api/portal/request-link",
+      "Request a client portal magic sign-in link",
+      {
+        options: [{ name: "email", type: "string", description: "Client contact email" }],
+        bodyMap: { email: "email" },
+      },
+    ),
+    pub("verify", "POST", "/api/portal/verify", "Verify a client portal sign-in token", {
       options: [{ name: "portal-token", type: "string", description: "Portal magic token" }],
       bodyMap: { "portal-token": "token" },
-      skipAuth: true,
     }),
-    endpointCommand({
-      name: "logout",
-      summary: "Sign out of the client portal",
-      method: "POST",
-      path: "/api/portal/logout",
+    route("logout", "POST", "/api/portal/logout", "Sign out of the client portal", {
       sendEmptyObject: true,
     }),
-    endpointCommand({
-      name: "documents",
-      summary: "List invoices, estimates and documents visible in the client portal",
-      method: "GET",
-      path: "/api/portal/documents",
-    }),
-    endpointCommand({
-      name: "download",
-      summary: "Download a portal document ZIP or PDF",
-      method: "POST",
-      path: "/api/portal/download",
+    route(
+      "documents",
+      "GET",
+      "/api/portal/documents",
+      "List invoices, estimates and documents in the portal",
+    ),
+    route("download", "POST", "/api/portal/download", "Download a portal document ZIP or PDF", {
       binary: true,
     }),
-    endpointCommand({
-      name: "comments",
-      summary: "List portal document comments",
-      method: "GET",
-      path: "/api/portal/comments",
+    route("comments", "GET", "/api/portal/comments", "List portal document comments", {
       options: [
         { name: "kind", type: "string", description: "Document kind (invoice, estimate)" },
         { name: "id", type: "string", description: "Document sourceId" },
       ],
       queryMap: { kind: "kind", id: "sourceId" },
     }),
-    endpointCommand({
-      name: "comment-add",
-      summary: "Post a comment in the client portal",
-      method: "POST",
-      path: "/api/portal/comments",
-    }),
-    endpointCommand({
-      name: "checkout",
-      summary: "Start an online checkout payment from the client portal",
-      method: "POST",
-      path: "/api/portal/checkout",
-    }),
-    endpointCommand({
-      name: "pay-saved-info",
-      summary: "Get saved-card payment options in the client portal",
-      method: "GET",
-      path: "/api/portal/pay-saved",
-    }),
-    endpointCommand({
-      name: "pay-saved",
-      summary: "Pay an invoice with a saved card in the client portal",
-      method: "POST",
-      path: "/api/portal/pay-saved",
-    }),
-    endpointCommand({
-      name: "card-setup-get",
-      summary: "Get card-on-file setup status in the client portal",
-      method: "GET",
-      path: "/api/portal/card-setup",
-    }),
-    endpointCommand({
-      name: "card-setup",
-      summary: "Start saving a payment card in the client portal",
-      method: "POST",
-      path: "/api/portal/card-setup",
-      sendEmptyObject: true,
-    }),
-    endpointCommand({
-      name: "saved-card",
-      summary: "Inspect saved card in the client portal",
-      method: "GET",
-      path: "/api/portal/saved-card",
-    }),
-    endpointCommand({
-      name: "saved-card-delete",
-      summary: "Delete saved card in the client portal",
-      method: "DELETE",
-      path: "/api/portal/saved-card",
-    }),
-    endpointCommand({
-      name: "saved-card-remove",
-      summary: "Remove a specific saved card in the client portal",
-      method: "DELETE",
-      path: "/api/portal/saved-cards/:methodId",
-      args: [{ name: "methodId", description: "Payment method ID", required: true }],
-    }),
-    endpointCommand({
-      name: "saved-card-default",
-      summary: "Set default saved card in the client portal",
-      method: "POST",
-      path: "/api/portal/saved-cards/:methodId/default",
-      args: [{ name: "methodId", description: "Payment method ID", required: true }],
-      sendEmptyObject: true,
-    }),
+    route("comment-add", "POST", "/api/portal/comments", "Post a comment in the client portal"),
+    route(
+      "checkout",
+      "POST",
+      "/api/portal/checkout",
+      "Start an online checkout payment from the portal",
+    ),
+    route(
+      "pay-saved-info",
+      "GET",
+      "/api/portal/pay-saved",
+      "Get saved-card payment options in the portal",
+    ),
+    route(
+      "pay-saved",
+      "POST",
+      "/api/portal/pay-saved",
+      "Pay an invoice with a saved card in the portal",
+    ),
+    route(
+      "card-setup-get",
+      "GET",
+      "/api/portal/card-setup",
+      "Get card-on-file setup status in the portal",
+    ),
+    route(
+      "card-setup",
+      "POST",
+      "/api/portal/card-setup",
+      "Start saving a payment card in the portal",
+      {
+        sendEmptyObject: true,
+      },
+    ),
+    route("saved-card", "GET", "/api/portal/saved-card", "Inspect saved card in the client portal"),
+    route(
+      "saved-card-delete",
+      "DELETE",
+      "/api/portal/saved-card",
+      "Delete saved card in the client portal",
+    ),
+    route(
+      "saved-card-remove",
+      "DELETE",
+      "/api/portal/saved-cards/:methodId",
+      "Remove a saved card in the portal",
+    ),
+    route(
+      "saved-card-default",
+      "POST",
+      "/api/portal/saved-cards/:methodId/default",
+      "Set default saved card",
+      {
+        sendEmptyObject: true,
+      },
+    ),
   ],
   subgroups: [
     {
       name: "agreements",
       summary: "Client portal e-sign agreements",
       commands: [
-        endpointCommand({
-          name: "list",
-          summary: "List portal agreements",
-          method: "GET",
-          path: "/api/portal/agreements",
-        }),
-        endpointCommand({
-          name: "get",
-          summary: "Get a portal agreement",
-          method: "GET",
-          path: "/api/portal/agreements/:sourceId",
-          args: [{ name: "sourceId", description: "Agreement sourceId", required: true }],
-        }),
-        endpointCommand({
-          name: "pdf",
-          summary: "Download a portal agreement PDF",
-          method: "GET",
-          path: "/api/portal/agreements/:sourceId/pdf",
-          args: [{ name: "sourceId", description: "Agreement sourceId", required: true }],
-          binary: true,
-        }),
-        endpointCommand({
-          name: "image",
-          summary: "Download an inline image from a portal agreement",
-          method: "GET",
-          path: "/api/portal/agreements/:sourceId/images/:fileSourceId",
-          args: [
-            { name: "sourceId", description: "Agreement sourceId", required: true },
-            { name: "fileSourceId", description: "Image fileSourceId", required: true },
-          ],
-          binary: true,
-        }),
-        endpointCommand({
-          name: "sign",
-          summary: "Sign an agreement in the client portal",
-          method: "POST",
-          path: "/api/portal/agreements/:sourceId/sign",
-          args: [{ name: "sourceId", description: "Agreement sourceId", required: true }],
-        }),
-        endpointCommand({
-          name: "decline",
-          summary: "Decline an agreement in the client portal",
-          method: "POST",
-          path: "/api/portal/agreements/:sourceId/decline",
-          args: [{ name: "sourceId", description: "Agreement sourceId", required: true }],
-        }),
-        endpointCommand({
-          name: "viewed",
-          summary: "Record a portal agreement view",
-          method: "POST",
-          path: "/api/portal/agreements/:sourceId/viewed",
-          args: [{ name: "sourceId", description: "Agreement sourceId", required: true }],
-          sendEmptyObject: true,
-        }),
+        route("list", "GET", "/api/portal/agreements", "List portal agreements"),
+        route("get", "GET", "/api/portal/agreements/:sourceId", "Get a portal agreement"),
+        route(
+          "pdf",
+          "GET",
+          "/api/portal/agreements/:sourceId/pdf",
+          "Download a portal agreement PDF",
+          {
+            binary: true,
+          },
+        ),
+        route(
+          "image",
+          "GET",
+          "/api/portal/agreements/:sourceId/images/:fileSourceId",
+          "Download an inline image from a portal agreement",
+          { binary: true },
+        ),
+        route(
+          "sign",
+          "POST",
+          "/api/portal/agreements/:sourceId/sign",
+          "Sign an agreement in the portal",
+        ),
+        route(
+          "decline",
+          "POST",
+          "/api/portal/agreements/:sourceId/decline",
+          "Decline an agreement in the portal",
+        ),
+        route(
+          "viewed",
+          "POST",
+          "/api/portal/agreements/:sourceId/viewed",
+          "Record a portal agreement view",
+          {
+            sendEmptyObject: true,
+          },
+        ),
       ],
     },
     {
       name: "team",
       summary: "Manage client portal team contacts",
       commands: [
-        endpointCommand({
-          name: "list",
-          summary: "List portal team members",
-          method: "GET",
-          path: "/api/portal/team",
-        }),
-        endpointCommand({
-          name: "add",
-          summary: "Invite/add a portal team member",
-          method: "POST",
-          path: "/api/portal/team",
-        }),
-        endpointCommand({
-          name: "delete",
-          summary: "Remove a portal team member",
-          method: "DELETE",
-          path: "/api/portal/team/:id",
-          args: [{ name: "id", description: "Team member ID", required: true }],
-        }),
+        route("list", "GET", "/api/portal/team", "List portal team members"),
+        route("add", "POST", "/api/portal/team", "Invite/add a portal team member"),
+        route("delete", "DELETE", "/api/portal/team/:id", "Remove a portal team member"),
       ],
     },
     {
       name: "projects",
       summary: "Client portal project comments and files",
       commands: [
-        endpointCommand({
-          name: "comments",
-          summary: "List project comments in the client portal",
-          method: "GET",
-          path: "/api/portal/projects/:projectSourceId/comments",
-          args: [{ name: "projectSourceId", description: "Project sourceId", required: true }],
-        }),
-        endpointCommand({
-          name: "comment-add",
-          summary: "Add a project comment in the client portal",
-          method: "POST",
-          path: "/api/portal/projects/:projectSourceId/comments",
-          args: [{ name: "projectSourceId", description: "Project sourceId", required: true }],
-        }),
+        route(
+          "comments",
+          "GET",
+          "/api/portal/projects/:projectSourceId/comments",
+          "List portal project comments",
+        ),
+        route(
+          "comment-add",
+          "POST",
+          "/api/portal/projects/:projectSourceId/comments",
+          "Add portal project comment",
+        ),
         {
           name: "file-upload",
           summary: "Upload a file to a project from the client portal",
@@ -252,27 +230,19 @@ export const portalGroup: CommandGroup = {
             return { data };
           },
         },
-        endpointCommand({
-          name: "file-download",
-          summary: "Download a project file from the client portal",
-          method: "GET",
-          path: "/api/portal/projects/:projectSourceId/files/:fileSourceId",
-          args: [
-            { name: "projectSourceId", description: "Project sourceId", required: true },
-            { name: "fileSourceId", description: "File sourceId", required: true },
-          ],
-          binary: true,
-        }),
-        endpointCommand({
-          name: "file-delete",
-          summary: "Delete a project file from the client portal",
-          method: "DELETE",
-          path: "/api/portal/projects/:projectSourceId/files/:fileSourceId",
-          args: [
-            { name: "projectSourceId", description: "Project sourceId", required: true },
-            { name: "fileSourceId", description: "File sourceId", required: true },
-          ],
-        }),
+        route(
+          "file-download",
+          "GET",
+          "/api/portal/projects/:projectSourceId/files/:fileSourceId",
+          "Download a project file from the client portal",
+          { binary: true },
+        ),
+        route(
+          "file-delete",
+          "DELETE",
+          "/api/portal/projects/:projectSourceId/files/:fileSourceId",
+          "Delete a project file from the client portal",
+        ),
       ],
     },
   ],
@@ -283,277 +253,174 @@ export const publicGroup: CommandGroup = {
   summary:
     "Interact with public token/slug links (invoices, estimates, agreements, checkout links, logo)",
   commands: [
-    endpointCommand({
-      name: "logo",
-      summary: "Download the public business logo",
-      method: "GET",
-      path: "/api/public/logo",
-      skipAuth: true,
-      binary: true,
-    }),
+    pub("logo", "GET", "/api/public/logo", "Download the public business logo", { binary: true }),
   ],
   subgroups: [
     {
       name: "invoice",
       summary: "Public shared invoice endpoints",
       commands: [
-        endpointCommand({
-          name: "get",
-          summary: "View a public invoice by token",
-          method: "GET",
-          path: "/api/public/invoices/:token",
-          args: [{ name: "token", description: "Public invoice token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "pdf",
-          summary: "Download a public invoice PDF",
-          method: "GET",
-          path: "/api/public/invoices/:token/pdf",
-          args: [{ name: "token", description: "Public invoice token", required: true }],
-          skipAuth: true,
+        pub("get", "GET", "/api/public/invoices/:token", "View a public invoice by token"),
+        pub("pdf", "GET", "/api/public/invoices/:token/pdf", "Download a public invoice PDF", {
           binary: true,
         }),
-        endpointCommand({
-          name: "attachment",
-          summary: "Download an attachment from a public invoice",
-          method: "GET",
-          path: "/api/public/invoices/:token/attachments/:fileSourceId",
-          args: [
-            { name: "token", description: "Public invoice token", required: true },
-            { name: "fileSourceId", description: "Attachment fileSourceId", required: true },
-          ],
-          skipAuth: true,
-          binary: true,
-        }),
-        endpointCommand({
-          name: "comments",
-          summary: "List comments on a public invoice",
-          method: "GET",
-          path: "/api/public/invoices/:token/comments",
-          args: [{ name: "token", description: "Public invoice token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "comment-add",
-          summary: "Add a client comment to a public invoice",
-          method: "POST",
-          path: "/api/public/invoices/:token/comments",
-          args: [{ name: "token", description: "Public invoice token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "viewed",
-          summary: "Mark a public invoice as viewed",
-          method: "POST",
-          path: "/api/public/invoices/:token/viewed",
-          args: [{ name: "token", description: "Public invoice token", required: true }],
-          skipAuth: true,
-          sendEmptyObject: true,
-        }),
-        endpointCommand({
-          name: "checkout",
-          summary: "Start Stripe checkout on a public invoice",
-          method: "POST",
-          path: "/api/public/invoices/:token/checkout",
-          args: [{ name: "token", description: "Public invoice token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "pay",
-          summary: "Submit payment on a public invoice",
-          method: "POST",
-          path: "/api/public/invoices/:token/pay",
-          args: [{ name: "token", description: "Public invoice token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "paypal",
-          summary: "Create a PayPal order for a public invoice",
-          method: "POST",
-          path: "/api/public/invoices/:token/paypal",
-          args: [{ name: "token", description: "Public invoice token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "paypal-capture",
-          summary: "Capture a PayPal order for a public invoice",
-          method: "POST",
-          path: "/api/public/invoices/:token/paypal-capture",
-          args: [{ name: "token", description: "Public invoice token", required: true }],
-          skipAuth: true,
-        }),
+        pub(
+          "attachment",
+          "GET",
+          "/api/public/invoices/:token/attachments/:fileSourceId",
+          "Download a public invoice attachment",
+          { binary: true },
+        ),
+        pub(
+          "comments",
+          "GET",
+          "/api/public/invoices/:token/comments",
+          "List comments on a public invoice",
+        ),
+        pub(
+          "comment-add",
+          "POST",
+          "/api/public/invoices/:token/comments",
+          "Add a comment to a public invoice",
+        ),
+        pub(
+          "viewed",
+          "POST",
+          "/api/public/invoices/:token/viewed",
+          "Mark a public invoice as viewed",
+          {
+            sendEmptyObject: true,
+          },
+        ),
+        pub(
+          "checkout",
+          "POST",
+          "/api/public/invoices/:token/checkout",
+          "Start Stripe checkout on a public invoice",
+        ),
+        pub("pay", "POST", "/api/public/invoices/:token/pay", "Submit payment on a public invoice"),
+        pub(
+          "paypal",
+          "POST",
+          "/api/public/invoices/:token/paypal",
+          "Create a PayPal order for a public invoice",
+        ),
+        pub(
+          "paypal-capture",
+          "POST",
+          "/api/public/invoices/:token/paypal-capture",
+          "Capture a PayPal order for a public invoice",
+        ),
       ],
     },
     {
       name: "estimate",
       summary: "Public shared estimate endpoints",
       commands: [
-        endpointCommand({
-          name: "get",
-          summary: "View a public estimate by token",
-          method: "GET",
-          path: "/api/public/estimates/:token",
-          args: [{ name: "token", description: "Public estimate token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "pdf",
-          summary: "Download a public estimate PDF",
-          method: "GET",
-          path: "/api/public/estimates/:token/pdf",
-          args: [{ name: "token", description: "Public estimate token", required: true }],
-          skipAuth: true,
+        pub("get", "GET", "/api/public/estimates/:token", "View a public estimate by token"),
+        pub("pdf", "GET", "/api/public/estimates/:token/pdf", "Download a public estimate PDF", {
           binary: true,
         }),
-        endpointCommand({
-          name: "attachment",
-          summary: "Download an attachment from a public estimate",
-          method: "GET",
-          path: "/api/public/estimates/:token/attachments/:fileSourceId",
-          args: [
-            { name: "token", description: "Public estimate token", required: true },
-            { name: "fileSourceId", description: "Attachment fileSourceId", required: true },
-          ],
-          skipAuth: true,
-          binary: true,
-        }),
-        endpointCommand({
-          name: "image",
-          summary: "Download an inline image from a public estimate",
-          method: "GET",
-          path: "/api/public/estimates/:token/images/:fileSourceId",
-          args: [
-            { name: "token", description: "Public estimate token", required: true },
-            { name: "fileSourceId", description: "Image fileSourceId", required: true },
-          ],
-          skipAuth: true,
-          binary: true,
-        }),
-        endpointCommand({
-          name: "comments",
-          summary: "List comments on a public estimate",
-          method: "GET",
-          path: "/api/public/estimates/:token/comments",
-          args: [{ name: "token", description: "Public estimate token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "comment-add",
-          summary: "Post a comment on a public estimate",
-          method: "POST",
-          path: "/api/public/estimates/:token/comments",
-          args: [{ name: "token", description: "Public estimate token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "accept",
-          summary: "Accept a public estimate",
-          method: "POST",
-          path: "/api/public/estimates/:token/accept",
-          args: [{ name: "token", description: "Public estimate token", required: true }],
-          skipAuth: true,
+        pub(
+          "attachment",
+          "GET",
+          "/api/public/estimates/:token/attachments/:fileSourceId",
+          "Download a public estimate attachment",
+          { binary: true },
+        ),
+        pub(
+          "image",
+          "GET",
+          "/api/public/estimates/:token/images/:fileSourceId",
+          "Download an inline image from a public estimate",
+          { binary: true },
+        ),
+        pub(
+          "comments",
+          "GET",
+          "/api/public/estimates/:token/comments",
+          "List comments on a public estimate",
+        ),
+        pub(
+          "comment-add",
+          "POST",
+          "/api/public/estimates/:token/comments",
+          "Post a comment on a public estimate",
+        ),
+        pub("accept", "POST", "/api/public/estimates/:token/accept", "Accept a public estimate", {
           sendEmptyObject: true,
         }),
-        endpointCommand({
-          name: "checkout",
-          summary: "Start deposit checkout for a public estimate",
-          method: "POST",
-          path: "/api/public/estimates/:token/checkout",
-          args: [{ name: "token", description: "Public estimate token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "viewed",
-          summary: "Record a public estimate view",
-          method: "POST",
-          path: "/api/public/estimates/:token/viewed",
-          args: [{ name: "token", description: "Public estimate token", required: true }],
-          skipAuth: true,
-          sendEmptyObject: true,
-        }),
+        pub(
+          "checkout",
+          "POST",
+          "/api/public/estimates/:token/checkout",
+          "Start deposit checkout on a public estimate",
+        ),
+        pub(
+          "viewed",
+          "POST",
+          "/api/public/estimates/:token/viewed",
+          "Record a public estimate view",
+          {
+            sendEmptyObject: true,
+          },
+        ),
       ],
     },
     {
       name: "agreement",
       summary: "Public shared agreement signing endpoints",
       commands: [
-        endpointCommand({
-          name: "get",
-          summary: "View a public agreement by signer token",
-          method: "GET",
-          path: "/api/public/agreements/:token",
-          args: [{ name: "token", description: "Public agreement token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "pdf",
-          summary: "Download a public agreement PDF",
-          method: "GET",
-          path: "/api/public/agreements/:token/pdf",
-          args: [{ name: "token", description: "Public agreement token", required: true }],
-          skipAuth: true,
+        pub(
+          "get",
+          "GET",
+          "/api/public/agreements/:token",
+          "View a public agreement by signer token",
+        ),
+        pub("pdf", "GET", "/api/public/agreements/:token/pdf", "Download a public agreement PDF", {
           binary: true,
         }),
-        endpointCommand({
-          name: "image",
-          summary: "Download an inline image from a public agreement",
-          method: "GET",
-          path: "/api/public/agreements/:token/images/:fileSourceId",
-          args: [
-            { name: "token", description: "Public agreement token", required: true },
-            { name: "fileSourceId", description: "Image fileSourceId", required: true },
-          ],
-          skipAuth: true,
-          binary: true,
-        }),
-        endpointCommand({
-          name: "sign",
-          summary: "Sign a public agreement",
-          method: "POST",
-          path: "/api/public/agreements/:token/sign",
-          args: [{ name: "token", description: "Public agreement token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "decline",
-          summary: "Decline a public agreement",
-          method: "POST",
-          path: "/api/public/agreements/:token/decline",
-          args: [{ name: "token", description: "Public agreement token", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "viewed",
-          summary: "Record a public agreement view",
-          method: "POST",
-          path: "/api/public/agreements/:token/viewed",
-          args: [{ name: "token", description: "Public agreement token", required: true }],
-          skipAuth: true,
-          sendEmptyObject: true,
-        }),
+        pub(
+          "image",
+          "GET",
+          "/api/public/agreements/:token/images/:fileSourceId",
+          "Download an inline image from a public agreement",
+          { binary: true },
+        ),
+        pub("sign", "POST", "/api/public/agreements/:token/sign", "Sign a public agreement"),
+        pub(
+          "decline",
+          "POST",
+          "/api/public/agreements/:token/decline",
+          "Decline a public agreement",
+        ),
+        pub(
+          "viewed",
+          "POST",
+          "/api/public/agreements/:token/viewed",
+          "Record a public agreement view",
+          {
+            sendEmptyObject: true,
+          },
+        ),
       ],
     },
     {
       name: "checkout-link",
       summary: "Public hosted checkout link endpoints",
       commands: [
-        endpointCommand({
-          name: "get",
-          summary: "Inspect a public checkout link by slug",
-          method: "GET",
-          path: "/api/public/checkout-links/:slug",
-          args: [{ name: "slug", description: "Checkout link slug", required: true }],
-          skipAuth: true,
-        }),
-        endpointCommand({
-          name: "checkout",
-          summary: "Start checkout on a public checkout link",
-          method: "POST",
-          path: "/api/public/checkout-links/:slug/checkout",
-          args: [{ name: "slug", description: "Checkout link slug", required: true }],
-          skipAuth: true,
-        }),
+        pub(
+          "get",
+          "GET",
+          "/api/public/checkout-links/:slug",
+          "Inspect a public checkout link by slug",
+        ),
+        pub(
+          "checkout",
+          "POST",
+          "/api/public/checkout-links/:slug/checkout",
+          "Start checkout on a checkout link",
+        ),
       ],
     },
   ],
@@ -588,128 +455,43 @@ export const resourcesGroup: CommandGroup = {
         return { data };
       },
     },
-    {
-      name: "get",
-      summary: "Get a single record by resource name and sourceId",
-      args: [
-        { name: "resource", description: "Resource name", required: true },
-        { name: "id", description: "Record sourceId", required: true },
-      ],
-      endpoints: [{ method: "GET", path: "/api/resources/:resource/:sourceId" }],
-      async run(ctx) {
-        const resource = requireArg(ctx, "resource");
-        const id = requireArg(ctx, "id");
-        const data = await ctx.client.requestJson(
-          "GET",
-          `/api/resources/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`,
-        );
-        return { data };
-      },
-    },
-    {
-      name: "create",
-      summary: "Create a record in any resource collection",
-      args: [{ name: "resource", description: "Resource name", required: true }],
-      endpoints: [{ method: "POST", path: "/api/resources/:resource" }],
-      mutating: true,
-      async run(ctx) {
-        const resource = requireArg(ctx, "resource");
-        const body = await ctx.resolveBody();
-        const data = await ctx.client.requestJson(
-          "POST",
-          `/api/resources/${encodeURIComponent(resource)}`,
-          {
-            body,
-          },
-        );
-        return { data };
-      },
-    },
-    {
-      name: "update",
-      summary: "Update a record in any resource collection",
-      args: [
-        { name: "resource", description: "Resource name", required: true },
-        { name: "id", description: "Record sourceId", required: true },
-      ],
-      endpoints: [{ method: "PUT", path: "/api/resources/:resource/:sourceId" }],
-      mutating: true,
-      async run(ctx) {
-        const resource = requireArg(ctx, "resource");
-        const id = requireArg(ctx, "id");
-        const body = await ctx.resolveBody();
-        const data = await ctx.client.requestJson(
-          "PUT",
-          `/api/resources/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`,
-          { body },
-        );
-        return { data };
-      },
-    },
-    {
-      name: "delete",
-      summary: "Delete a record in any resource collection",
-      args: [
-        { name: "resource", description: "Resource name", required: true },
-        { name: "id", description: "Record sourceId", required: true },
-      ],
-      endpoints: [{ method: "DELETE", path: "/api/resources/:resource/:sourceId" }],
-      mutating: true,
-      async run(ctx) {
-        const resource = requireArg(ctx, "resource");
-        const id = requireArg(ctx, "id");
-        const data = await ctx.client.requestJson(
-          "DELETE",
-          `/api/resources/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`,
-        );
-        return { data };
-      },
-    },
-    {
-      name: "action",
-      summary: "Invoke a named action on any resource record",
-      args: [
-        { name: "resource", description: "Resource name", required: true },
-        { name: "id", description: "Record sourceId", required: true },
-        {
-          name: "action",
-          description: "Action name (e.g. mark_sent, duplicate, archive)",
-          required: true,
-        },
-      ],
-      endpoints: [{ method: "POST", path: "/api/resources/:resource/:sourceId/actions/:action" }],
-      mutating: true,
-      async run(ctx) {
-        const resource = requireArg(ctx, "resource");
-        const id = requireArg(ctx, "id");
-        const action = requireArg(ctx, "action");
-        const body = await ctx.resolveBody();
-        const data = await ctx.client.requestJson(
-          "POST",
-          `/api/resources/${encodeURIComponent(resource)}/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`,
-          { body: Object.keys(body).length > 0 ? body : {} },
-        );
-        return { data };
-      },
-    },
-    {
-      name: "history",
-      summary: "Get audit history for any resource record",
-      args: [
-        { name: "resource", description: "Resource name", required: true },
-        { name: "id", description: "Record sourceId", required: true },
-      ],
-      endpoints: [{ method: "GET", path: "/api/resources/:resource/:sourceId/history" }],
-      async run(ctx) {
-        const resource = requireArg(ctx, "resource");
-        const id = requireArg(ctx, "id");
-        const data = await ctx.client.requestJson(
-          "GET",
-          `/api/resources/${encodeURIComponent(resource)}/${encodeURIComponent(id)}/history`,
-        );
-        return { data };
-      },
-    },
+    route(
+      "get",
+      "GET",
+      "/api/resources/:resource/:sourceId",
+      "Get a record by resource name and sourceId",
+    ),
+    route(
+      "create",
+      "POST",
+      "/api/resources/:resource",
+      "Create a record in any resource collection",
+    ),
+    route(
+      "update",
+      "PUT",
+      "/api/resources/:resource/:sourceId",
+      "Update a record in any resource collection",
+    ),
+    route(
+      "delete",
+      "DELETE",
+      "/api/resources/:resource/:sourceId",
+      "Delete a record in any resource collection",
+    ),
+    route(
+      "action",
+      "POST",
+      "/api/resources/:resource/:sourceId/actions/:action",
+      "Invoke a named action on any resource record",
+      { sendEmptyObject: true },
+    ),
+    route(
+      "history",
+      "GET",
+      "/api/resources/:resource/:sourceId/history",
+      "Get audit history for any record",
+    ),
   ],
 };
 
@@ -747,28 +529,22 @@ export const apiGroup: CommandGroup = {
         }
         const endpointPath = requireArg(ctx, "path");
         const query: Record<string, string> = {};
-        const qList = (ctx.options.query as string[] | undefined) ?? [];
-        for (const item of qList) {
+        for (const item of (ctx.options.query as string[] | undefined) ?? []) {
           const eq = item.indexOf("=");
-          if (eq <= 0) {
+          if (eq <= 0)
             throw new CliError(`Invalid --query "${item}". Expected key=value`, ExitCode.USAGE);
-          }
           query[item.slice(0, eq)] = item.slice(eq + 1);
         }
         const body = method === "GET" ? undefined : await ctx.resolveBody();
         const payload = body && Object.keys(body).length > 0 ? body : undefined;
         if (ctx.options.binary) {
-          const binary = await ctx.client.requestBinary(method, endpointPath, {
-            query,
-            body: payload,
-          });
-          return { binary };
+          return {
+            binary: await ctx.client.requestBinary(method, endpointPath, { query, body: payload }),
+          };
         }
-        const data = await ctx.client.requestJson(method, endpointPath, {
-          query,
-          body: payload,
-        });
-        return { data };
+        return {
+          data: await ctx.client.requestJson(method, endpointPath, { query, body: payload }),
+        };
       },
     },
   ],

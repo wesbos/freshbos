@@ -327,4 +327,51 @@ describe("BosBooks CLI end-to-end command execution", () => {
       h.cleanup();
     }
   });
+
+  it("handles unknown options, invalid choices and --no-* boolean negation via commander", async () => {
+    const h = makeHarness(() => jsonRes({ ok: true }));
+    try {
+      expect(
+        await runCli(["clients", "list", "--unknown-flag"], {
+          configPath: h.configPath,
+          fetchImpl: h.fetchImpl,
+          io: h.io,
+        }),
+      ).toBe(ExitCode.USAGE);
+
+      h.reset();
+      expect(
+        await runCli(["clients", "list", "--format", "xml"], {
+          configPath: h.configPath,
+          fetchImpl: h.fetchImpl,
+          io: h.io,
+        }),
+      ).toBe(ExitCode.USAGE);
+
+      h.reset();
+      expect(
+        await runCli(
+          [
+            "--url",
+            "https://books.example.com",
+            "--token",
+            "tok",
+            "payments",
+            "create",
+            "--invoice",
+            "1",
+            "--amount",
+            "100",
+            "--date",
+            "2026-01-01",
+            "--no-send-notification",
+          ],
+          { configPath: h.configPath, fetchImpl: h.fetchImpl, io: h.io },
+        ),
+      ).toBe(ExitCode.OK);
+      expect(JSON.parse(h.requests[0]!.bodyText!).sendClientNotification).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
 });

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { COMMAND_REGISTRY } from "./commands";
-import { collectCommandCatalog } from "./help";
+import { collectCommandCatalog } from "./index";
 
 const API_ROUTES_ROOT = path.resolve(__dirname, "../routes/api");
 
