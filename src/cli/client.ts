@@ -52,6 +52,21 @@ const MAX_RETRY_AFTER_MS = 10_000;
 const MAX_ERROR_READ_BYTES = 65_536;
 const MAX_ERROR_DETAILS_CHARS = 2_048;
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+const RETRYABLE_NETWORK_CODES = new Set([
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EPIPE",
+]);
+
+function isRetryableNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const directCode = (err as NodeJS.ErrnoException).code;
+  const cause = (err as { cause?: { code?: string } }).cause;
+  const code = directCode ?? cause?.code;
+  return typeof code === "string" && RETRYABLE_NETWORK_CODES.has(code);
+}
 
 export function statusToExitCode(status: number): (typeof ExitCode)[keyof typeof ExitCode] {
   if (status === 400 || status === 422) return ExitCode.USAGE;
@@ -562,6 +577,15 @@ export class BosBooksClient {
           signal,
         });
       } catch (err) {
+        if (
+          canRetry &&
+          !signal.aborted &&
+          isRetryableNetworkError(err) &&
+          attempt < totalAttempts - 1
+        ) {
+          await sleep(this.retryDelayMs(attempt));
+          continue;
+        }
         throw new CliError(formatNetworkError(err, url), ExitCode.NETWORK);
       }
 

@@ -53,6 +53,15 @@ export const backupsGroup: CommandGroup = {
         },
       ],
       queryMap: { grant: "grant" },
+      queryTransform(_ctx, query) {
+        if (typeof query.grant !== "string" || !query.grant.trim()) {
+          throw new CliError(
+            'Missing backup grant: run "bosbooks backups authorize" first, then pass --grant <grant>',
+            ExitCode.USAGE,
+          );
+        }
+        return query;
+      },
       binary: true,
       timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     }),

@@ -1,8 +1,10 @@
 import type { CommandGroup, OptionSpec } from "../types";
 import {
   archiveLifecycleActions,
+  buildMappedQuery,
   COMMON_PAGED_LIST_OPTIONS,
   endpointCommand,
+  fetchAllResourcePages,
   resourceCrudCommands,
 } from "./crud";
 
@@ -61,11 +63,20 @@ export const expensesGroup: CommandGroup = {
   summary:
     "Manage business expenses, categories, receipts, AI categorization, drafts, recurring expenses and mileage",
   commands: [
-    endpointCommand({
+    {
       name: "list",
       summary: "List or filter expenses",
-      method: "GET",
-      path: "/api/expenses",
+      endpoints: [{ method: "GET", path: "/api/expenses" }],
+      defaultColumns: [
+        "source_id",
+        "date",
+        "vendor",
+        "category_name",
+        "currency_code",
+        "amount",
+        "billable",
+        "status",
+      ],
       options: [
         {
           name: "query",
@@ -92,30 +103,33 @@ export const expensesGroup: CommandGroup = {
         { name: "page-size", type: "number", description: "Rows per page" },
         { name: "limit", type: "number", description: "Maximum rows" },
         { name: "offset", type: "number", description: "Offset" },
+        { name: "all", type: "boolean", description: "Fetch all pages automatically" },
       ],
-      queryMap: {
-        query: "q",
-        vendor: "vendor",
-        category: "category",
-        receipt: "receipt",
-        client: "clientSourceId",
-        project: "projectSourceId",
-        "include-archived": "includeArchived",
-        limit: "limit",
-        offset: "offset",
+      async run(ctx) {
+        const query = buildMappedQuery(
+          ctx.options,
+          {
+            query: "q",
+            vendor: "vendor",
+            category: "category",
+            receipt: "receipt",
+            client: "clientSourceId",
+            project: "projectSourceId",
+            "include-archived": "includeArchived",
+            limit: "limit",
+            offset: "offset",
+          },
+          {
+            supportPagination: "page" in ctx.options || "page-size" in ctx.options,
+            booleanStyle: "1",
+          },
+        );
+        if (ctx.options.all === true) {
+          return { data: await fetchAllResourcePages(ctx, "/api/expenses", query) };
+        }
+        return { data: await ctx.client.requestJson("GET", "/api/expenses", { query }) };
       },
-      booleanQueryStyle: "1",
-      columns: [
-        "source_id",
-        "date",
-        "vendor",
-        "category_name",
-        "currency_code",
-        "amount",
-        "billable",
-        "status",
-      ],
-    }),
+    },
     endpointCommand({
       name: "page",
       summary: "List expenses using the paginated UI endpoint (/api/expenses/page)",

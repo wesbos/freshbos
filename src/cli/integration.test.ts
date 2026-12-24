@@ -967,7 +967,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     ]);
     expect(impRes.code, impRes.stderr).toBe(ExitCode.OK);
 
-    // resources list --all paginates across pages cleanly
+    // resources list --all and expenses list --all paginate across pages cleanly
     const allClients = await runAgainstServer(app, cfg, [
       "resources",
       "list",
@@ -979,6 +979,16 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(allClients.code, allClients.stderr).toBe(ExitCode.OK);
     const allClientsJson = JSON.parse(allClients.stdout);
     expect((allClientsJson.data ?? allClientsJson.items).length).toBeGreaterThanOrEqual(2);
+
+    const allExpenses = await runAgainstServer(app, cfg, [
+      "expenses",
+      "list",
+      "--limit",
+      "1",
+      "--all",
+    ]);
+    expect(allExpenses.code, allExpenses.stderr).toBe(ExitCode.OK);
+    expect(JSON.parse(allExpenses.stdout).data.length).toBeGreaterThanOrEqual(2);
 
     // R3-2: emails list & notifications list & webhooks deliveries return expected columns without error
     const emailsTable = await runAgainstServer(app, cfg, ["emails", "list", "-f", "table"]);

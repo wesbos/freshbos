@@ -375,6 +375,42 @@ describe("CLI security and reliability hardening", () => {
     expect(res.attempt).toBe(3);
     expect(getAttempts).toBe(3);
 
+    // 1b. Transient GET UND_ERR_CONNECT_TIMEOUT retries and recovers cleanly
+    let netAttempts = 0;
+    const netClient = new BosBooksClient({
+      baseUrl: "https://books.example.com",
+      token: "tok",
+      maxRetries: 2,
+      retryDelayMs: () => 1,
+      fetchImpl: async () => {
+        netAttempts++;
+        if (netAttempts === 1) {
+          throw new TypeError("fetch failed", {
+            cause: Object.assign(new Error("connect timeout"), { code: "UND_ERR_CONNECT_TIMEOUT" }),
+          });
+        }
+        return jsonRes({ ok: true, recovered: true });
+      },
+    });
+    expect(await netClient.requestJson<{ recovered: boolean }>("GET", "/api/health")).toEqual({
+      ok: true,
+      recovered: true,
+    });
+    expect(netAttempts).toBe(2);
+
+    // 1c. `backups download` without --grant fails with actionable ExitCode.USAGE before hitting network
+    const capGrant = makeIo();
+    expect(
+      await runCli(
+        ["--url", "https://books.example.com", "--token", "tok", "backups", "download"],
+        {
+          configPath: path.join(tmpdir(), `bosbooks-no-grant-${Date.now()}.json`),
+          io: capGrant.io,
+        },
+      ),
+    ).toBe(ExitCode.USAGE);
+    expect(capGrant.getStderr()).toContain("backups authorize");
+
     // 2. POST 503 is NEVER retried
     let postAttempts = 0;
     const postClient = new BosBooksClient({
