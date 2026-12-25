@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { formatCsv, formatTable, projectFields, renderResult, stripRawJson } from "./output";
+import { formatCsv, formatTable, renderResult, stripRawJson } from "./output";
 import { sanitizeDownloadFilename, sanitizeTerminalText } from "./security";
 import type { GlobalOptions, IoStreams } from "./types";
 import { ExitCode } from "./types";
@@ -60,11 +60,14 @@ describe("CLI output formatters and security hardening", () => {
     ],
   };
 
-  it("strips rawJson by default and projects --fields on lists AND single {data:{...}} records (F-02)", () => {
-    const cleaned = stripRawJson(sample);
-    expect(JSON.stringify(cleaned)).not.toContain("rawJson");
-    const projected = projectFields(cleaned, ["sourceId", "invoiceNumber"]);
-    expect(projected).toEqual({
+  it("strips rawJson by default and projects --fields on lists AND single {data:{...}} records (F-02)", async () => {
+    expect(JSON.stringify(stripRawJson(sample))).not.toContain("rawJson");
+    const projected = async (data: unknown, fields: string[]) => {
+      const cap = makeIo();
+      await renderResult({ data }, "json", makeGlobal({ fields }), cap.io);
+      return JSON.parse(cap.getOut()) as unknown;
+    };
+    expect(await projected(sample, ["sourceId", "invoiceNumber"])).toEqual({
       data: [
         { sourceId: "1", invoiceNumber: "INV-001" },
         { sourceId: "2", invoiceNumber: "INV-002" },
@@ -76,7 +79,7 @@ describe("CLI output formatters and security hardening", () => {
       ok: true,
       data: { sourceId: "42", invoiceNumber: "INV-042", amount: "99.00" },
     };
-    expect(projectFields(single, ["sourceId", "amount"])).toEqual({
+    expect(await projected(single, ["sourceId", "amount"])).toEqual({
       ok: true,
       data: { sourceId: "42", amount: "99.00" },
     });

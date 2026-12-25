@@ -49,6 +49,9 @@ export type OptionSpec = {
   default?: string | boolean | number;
   choices?: readonly string[];
   valueName?: string;
+  integer?: boolean;
+  min?: number;
+  rejectBlank?: boolean;
 };
 
 export type ArgSpec = {
@@ -98,7 +101,9 @@ export type BinaryPayload = {
 
 export type CommandResult = {
   data?: unknown;
-  columns?: string[];
+  columns?: readonly string[];
+  bulkKeys?: readonly string[];
+  table?: { headings: string[]; keys: string[]; rows: Record<string, unknown>[] };
   message?: string;
   binary?: BinaryPayload;
   idField?: string;
@@ -142,6 +147,7 @@ export type CommandDef = {
   examples?: readonly string[];
   endpoints?: readonly EndpointRef[];
   defaultColumns?: readonly string[];
+  bulkKeys?: readonly string[];
   mutating?: boolean;
   run: (ctx: CommandContext) => Promise<CommandResult | void>;
 };

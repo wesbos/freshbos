@@ -66,7 +66,6 @@ const ROW_CONTAINER_KEYS = [
 ] as const;
 
 const SINGLE_WRAPPER_KEYS = [
-  "data",
   "reconciliation",
   "taxPayment",
   "webhook",
@@ -80,7 +79,11 @@ const SINGLE_WRAPPER_KEYS = [
   "project",
   "connection",
   "account",
+  "file",
 ] as const;
+
+const MAX_CELL_WIDTH = 60;
+const MAX_INFERRED_COLUMNS = 10;
 
 /** Recursively strip duplicated `rawJson` / `raw_json` / `raw` payloads so agent/script outputs stay compact. */
 export function stripRawJson(value: unknown): unknown {
@@ -100,6 +103,7 @@ export function getNestedField(obj: unknown, fieldPath: string): unknown {
   if (!obj || typeof obj !== "object") return undefined;
   const parts = fieldPath.split(".");
   let cur: unknown = obj;
+  if (Object.hasOwn(obj, fieldPath)) return (obj as Record<string, unknown>)[fieldPath];
   for (const part of parts) {
     if (!cur || typeof cur !== "object") return undefined;
     const rec = cur as Record<string, unknown>;
@@ -122,93 +126,75 @@ function isSingleRecord(obj: Record<string, unknown>): boolean {
   );
 }
 
-function hasSingleWrapper(obj: Record<string, unknown>): boolean {
+type Row = Record<string, unknown>;
+
+type Target = { path: string[] } & ({ rows: unknown[] } | { record: Row });
+
+function locateInside(obj: Row, path: string[]): Target | null {
+  if (isSingleRecord(obj)) return { path, record: obj };
   for (const key of SINGLE_WRAPPER_KEYS) {
-    if (key === "data") continue;
     const inner = obj[key];
-    if (isPlainRecord(inner) && isSingleRecord(inner)) return true;
+    if (isPlainRecord(inner) && isSingleRecord(inner)) {
+      return { path: [...path, key], record: inner };
+    }
   }
-  return false;
+  for (const key of ROW_CONTAINER_KEYS) {
+    const rows = obj[key];
+    if (Array.isArray(rows)) return { path: [...path, key], rows };
+  }
+  return null;
 }
 
-export function projectFields(value: unknown, fields: readonly string[]): unknown {
-  if (fields.length === 0) return value;
-  const projectOne = (item: unknown): unknown => {
-    if (!isPlainRecord(item)) return item;
-    const out: Record<string, unknown> = {};
-    for (const f of fields) {
-      out[f] = getNestedField(item, f);
-    }
-    return out;
-  };
-  if (Array.isArray(value)) return value.map(projectOne);
-  if (isPlainRecord(value)) {
-    if (Array.isArray(value.data)) {
-      return { ...value, data: value.data.map(projectOne) };
-    }
-    if (isPlainRecord(value.data)) {
-      const inner = value.data;
-      // Handle nested single-record envelopes such as `{ data: { expense: { ... }, category, taxes } }` (R3-4).
-      for (const key of SINGLE_WRAPPER_KEYS) {
-        if (key === "data") continue;
-        if (isPlainRecord(inner[key]) && isSingleRecord(inner[key] as Record<string, unknown>)) {
-          return { ...value, data: { ...inner, [key]: projectOne(inner[key]) } };
-        }
-      }
-      if (!isSingleRecord(inner) && !hasSingleWrapper(inner)) {
-        for (const key of ROW_CONTAINER_KEYS) {
-          if (Array.isArray(inner[key])) {
-            return {
-              ...value,
-              data: { ...inner, [key]: (inner[key] as unknown[]).map(projectOne) },
-            };
-          }
-        }
-      }
-      return { ...value, data: projectOne(inner) };
-    }
-    // Project wrapped single records such as `{ reconciliation: { ... } }` (N-21).
-    for (const key of SINGLE_WRAPPER_KEYS) {
-      if (key === "data") continue;
-      if (isPlainRecord(value[key]) && isSingleRecord(value[key] as Record<string, unknown>)) {
-        return { ...value, [key]: projectOne(value[key]) };
-      }
-    }
-    if (!isSingleRecord(value) && !fields.some((f) => getNestedField(value, f) !== undefined)) {
-      for (const key of ROW_CONTAINER_KEYS) {
-        if (Array.isArray(value[key])) {
-          return { ...value, [key]: (value[key] as unknown[]).map(projectOne) };
-        }
-      }
-    }
-    return projectOne(value);
-  }
-  return value;
+function hasField(target: Target, field: string): boolean {
+  return "rows" in target
+    ? target.rows.some((row) => getNestedField(row, field) !== undefined)
+    : getNestedField(target.record, field) !== undefined;
 }
 
-/** Extract tabular rows from common BosBooks API response shapes. */
-export function extractRows(value: unknown): Record<string, unknown>[] | null {
-  const unwrap = (v: unknown): unknown => {
-    if (Array.isArray(v)) return v;
-    if (isPlainRecord(v)) {
-      if (Array.isArray(v.data)) return v.data;
-      if (isPlainRecord(v.data) && !isSingleRecord(v.data) && !hasSingleWrapper(v.data)) {
-        for (const key of ROW_CONTAINER_KEYS) {
-          if (Array.isArray(v.data[key])) return v.data[key];
-        }
-      }
-      if (!isSingleRecord(v) && !hasSingleWrapper(v)) {
-        for (const key of ROW_CONTAINER_KEYS) {
-          if (Array.isArray(v[key])) return v[key];
-        }
-      }
-    }
-    return null;
-  };
+function locate(value: unknown, fields: readonly string[]): Target | null {
+  if (Array.isArray(value)) return { path: [], rows: value };
+  if (!isPlainRecord(value)) return null;
+  const candidates: Target[] = [{ path: [], record: value }];
+  if (Array.isArray(value.data)) {
+    candidates.unshift({ path: ["data"], rows: value.data });
+  } else if (isPlainRecord(value.data)) {
+    candidates.unshift({ path: ["data"], record: value.data });
+    const inner = locateInside(value.data, ["data"]);
+    if (inner) candidates.unshift(inner);
+  } else {
+    const inner = locateInside(value, []);
+    if (inner) candidates.unshift(inner);
+  }
+  const score = (t: Target) => fields.filter((f) => hasField(t, f)).length;
+  return candidates.reduce((best, t) => (score(t) > score(best) ? t : best));
+}
 
-  const arr = unwrap(value);
-  if (!Array.isArray(arr)) return null;
-  return arr.map((item) => (isPlainRecord(item) ? item : { value: item }));
+function projectOne(item: unknown, fields: readonly string[]): unknown {
+  if (!isPlainRecord(item)) return item;
+  return Object.fromEntries(fields.map((f) => [f, getNestedField(item, f)]));
+}
+
+function project(target: Target, fields: readonly string[]): Target {
+  return "rows" in target
+    ? { path: target.path, rows: target.rows.map((row) => projectOne(row, fields)) }
+    : { path: target.path, record: projectOne(target.record, fields) as Row };
+}
+
+function replaceAt(value: unknown, path: readonly string[], part: unknown): unknown {
+  const [key, ...rest] = path;
+  if (key === undefined) return part;
+  const obj = value as Row;
+  return { ...obj, [key]: replaceAt(obj[key], rest, part) };
+}
+
+function tableRows(rows: readonly unknown[]): Row[] {
+  return rows.map((item) => (isPlainRecord(item) ? item : { value: item }));
+}
+
+function dropKeys(value: unknown, keys: readonly string[]): unknown {
+  if (!isPlainRecord(value) || keys.length === 0) return value;
+  const kept = Object.fromEntries(Object.entries(value).filter(([k]) => !keys.includes(k)));
+  return isPlainRecord(kept.data) ? { ...kept, data: dropKeys(kept.data, keys) } : kept;
 }
 
 function cellText(v: unknown): string {
@@ -218,37 +204,25 @@ function cellText(v: unknown): string {
   return JSON.stringify(v);
 }
 
-function inferColumns(
-  rows: readonly Record<string, unknown>[],
-  preferred?: readonly string[],
-): string[] {
-  if (preferred && preferred.length > 0) return [...preferred];
-  const seen = new Set<string>();
-  const cols: string[] = [];
-  for (const row of rows.slice(0, 20)) {
-    for (const key of Object.keys(row)) {
-      if (RAW_KEYS.has(key) || seen.has(key)) continue;
-      seen.add(key);
-      cols.push(key);
-    }
-  }
-  return cols.slice(0, 10);
+function inferColumns(rows: readonly Row[]): string[] {
+  const cols = new Set<string>();
+  for (const row of rows) for (const key of Object.keys(row)) cols.add(key);
+  return [...cols].filter((key) => !RAW_KEYS.has(key));
 }
 
 export function formatCsv(
-  rows: readonly Record<string, unknown>[],
+  rows: readonly Row[],
   columns?: readonly string[],
-  opts?: { sanitizeForTty?: boolean },
+  opts?: { sanitizeForTty?: boolean; headings?: readonly string[] },
 ): string {
-  const cols = inferColumns(rows, columns);
+  const cols = columns?.length ? columns : inferColumns(rows);
   const sanitizeVal = (v: unknown) => {
     if (!opts?.sanitizeForTty) return v;
     if (typeof v === "string") return sanitizeTerminalText(v);
     if (v && typeof v === "object") return sanitizeTerminalText(JSON.stringify(v));
     return v;
   };
-  const headerCols = opts?.sanitizeForTty ? cols.map(sanitizeTerminalText) : cols;
-  const lines = [headerCols.map((c) => csvCell(c)).join(",")];
+  const lines = [(opts?.headings ?? cols).map((c) => csvCell(sanitizeVal(c))).join(",")];
   for (const row of rows) {
     lines.push(cols.map((c) => csvCell(sanitizeVal(getNestedField(row, c)))).join(","));
   }
@@ -256,20 +230,20 @@ export function formatCsv(
 }
 
 export function formatTable(
-  rows: readonly Record<string, unknown>[],
+  rows: readonly Row[],
   columns?: readonly string[],
-  maxWidth = 60,
+  opts?: { headings?: readonly string[] },
 ): string {
   if (rows.length === 0) return "(empty)\n";
-  const cols = inferColumns(rows, columns);
-  const safeCols = cols.map((c) => sanitizeTerminalText(c));
+  const cols = columns?.length ? columns : inferColumns(rows);
+  const headings = (opts?.headings ?? cols).map((c) => sanitizeTerminalText(c));
   const trunc = (s: string) => {
     const clean = sanitizeTerminalText(s).replaceAll(/\s+/g, " ").trim();
-    return clean.length > maxWidth ? `${clean.slice(0, maxWidth - 1)}…` : clean;
+    return clean.length > MAX_CELL_WIDTH ? `${clean.slice(0, MAX_CELL_WIDTH - 1)}…` : clean;
   };
   const matrix = rows.map((row) => cols.map((c) => trunc(cellText(getNestedField(row, c)))));
 
-  const widths = safeCols.map((c) => c.length);
+  const widths = headings.map((c) => c.length);
   for (const r of matrix) {
     for (let idx = 0; idx < cols.length; idx++) {
       const len = r[idx]?.length ?? 0;
@@ -277,7 +251,7 @@ export function formatTable(
     }
   }
 
-  const header = safeCols.map((c, idx) => c.padEnd(widths[idx]!)).join("  ");
+  const header = headings.map((c, idx) => c.padEnd(widths[idx]!)).join("  ");
   const rule = widths.map((w) => "-".repeat(w)).join("  ");
   const body = matrix.map((r) => r.map((cell, idx) => cell.padEnd(widths[idx]!)).join("  "));
   return `${[header, rule, ...body].join("\n")}\n`;
@@ -311,6 +285,9 @@ function extractId(item: unknown, preferredField?: string): string | undefined {
     "grantId",
     "tokenId",
     "deliveryId",
+    "fileSourceId",
+    "expenseSourceId",
+    "incomeSourceId",
   ];
   for (const key of candidates) {
     const v = item[key];
@@ -318,28 +295,6 @@ function extractId(item: unknown, preferredField?: string): string | undefined {
     if (typeof v === "number") return String(v);
   }
   return undefined;
-}
-
-function unwrapSingleObject(value: unknown): Record<string, unknown> | null {
-  if (!isPlainRecord(value)) return null;
-  if (isPlainRecord(value.data)) {
-    const inner = value.data;
-    // Unwrap nested single records inside `data` (e.g. `expenses get` -> `{ data: { expense: { ... } } }`, R3-4).
-    for (const key of SINGLE_WRAPPER_KEYS) {
-      if (key === "data") continue;
-      if (isPlainRecord(inner[key]) && isSingleRecord(inner[key] as Record<string, unknown>)) {
-        return inner[key] as Record<string, unknown>;
-      }
-    }
-    return inner;
-  }
-  for (const key of SINGLE_WRAPPER_KEYS) {
-    if (key === "data") continue;
-    if (isPlainRecord(value[key]) && isSingleRecord(value[key] as Record<string, unknown>)) {
-      return value[key] as Record<string, unknown>;
-    }
-  }
-  return value;
 }
 
 function isNetworkStreamError(err: unknown): boolean {
@@ -674,89 +629,128 @@ export async function renderResult(
     return;
   }
 
-  const cleaned = global.includeRaw ? result.data : stripRawJson(result.data);
-  const projected =
-    global.fields && global.fields.length > 0 ? projectFields(cleaned, global.fields) : cleaned;
-  const cols = global.fields && global.fields.length > 0 ? global.fields : result.columns;
+  const isDryRun = isPlainRecord(result.data) && result.data.dryRun === true;
+  if (global.output && global.output !== "-" && !isDryRun) {
+    let text = "";
+    const fileIo: IoStreams = { ...io, stdout: (chunk) => (text += chunk), isStdoutTty: false };
+    await renderData(result, format, global, fileIo);
+    const bytes = new TextEncoder().encode(text);
+    await writeBinaryFile(global.output, { bytes }, { overwrite: true });
+    io.stderr(`Saved ${bytes.byteLength} bytes to ${sanitizeTerminalText(global.output)}\n`);
+    return;
+  }
+  renderData(result, format, global, io);
+}
+
+function renderData(
+  result: CommandResult,
+  format: OutputFormat,
+  global: GlobalOptions,
+  io: IoStreams,
+): void {
+  const writeText = (text: string) =>
+    io.stdout(`${io.isStdoutTty ? sanitizeTerminalText(text) : text}\n`);
+  const writeJson = (value: unknown, indent?: number) => {
+    const json = JSON.stringify(value, null, indent);
+    io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(json) : json}\n`);
+  };
+
+  if (format === "raw") {
+    writeJson(result.data, 2);
+    return;
+  }
+
+  const isDryRun = isPlainRecord(result.data) && result.data.dryRun === true;
+  const fields = isDryRun || format === "ids" ? [] : (global.fields ?? []);
+  const bulk = (result.bulkKeys ?? []).filter(
+    (key) => !fields.some((f) => f === key || f.startsWith(`${key}.`)),
+  );
+  const cleaned = global.includeRaw ? result.data : stripRawJson(dropKeys(result.data, bulk));
+  const located = locate(cleaned, fields);
+  const target = located && fields.length > 0 ? project(located, fields) : located;
+  const rows = target && "rows" in target ? tableRows(target.rows) : null;
+  const record = target && "record" in target ? target.record : null;
+
+  if (located && fields.length > 0 && !("rows" in located && located.rows.length === 0)) {
+    const unknown = fields.filter((f) => !hasField(located, f));
+    if (unknown.length > 0) {
+      io.stderr(`No such field in the output: ${unknown.map(sanitizeTerminalText).join(", ")}\n`);
+    }
+  }
 
   switch (format) {
-    case "raw": {
-      const json = JSON.stringify(result.data, null, 2);
-      io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(json) : json}\n`);
-      return;
-    }
-    case "json": {
-      const json = JSON.stringify(projected, null, io.isStdoutTty ? 2 : undefined);
-      io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(json) : json}\n`);
-      return;
-    }
+    case "json":
     case "jsonl": {
-      const rows = extractRows(projected);
-      if (rows) {
-        for (const r of rows) {
-          const line = JSON.stringify(r);
-          io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(line) : line}\n`);
-        }
-      } else {
-        const line = JSON.stringify(projected);
-        io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(line) : line}\n`);
+      if (format === "jsonl" && rows) {
+        for (const r of rows) writeJson(r);
+        return;
       }
+      const projected =
+        target && target !== located
+          ? replaceAt(cleaned, target.path, "rows" in target ? target.rows : target.record)
+          : cleaned;
+      writeJson(projected, format === "json" && io.isStdoutTty ? 2 : undefined);
       return;
     }
-    case "csv": {
-      const csvOpts = { sanitizeForTty: io.isStdoutTty };
-      const rows = extractRows(projected);
-      if (rows) {
-        io.stdout(formatCsv(rows, cols, csvOpts));
-      } else if (isPlainRecord(projected)) {
-        const inner = unwrapSingleObject(projected) ?? projected;
-        io.stdout(formatCsv([inner], cols, csvOpts));
-      } else {
-        const val = io.isStdoutTty ? sanitizeTerminalText(cellText(projected)) : projected;
-        io.stdout(`${csvCell(val)}\n`);
-      }
-      return;
-    }
-    case "ids": {
-      const formatId = (id: string) => (io.isStdoutTty ? sanitizeTerminalText(id) : id);
-      if (isPlainRecord(cleaned) && cleaned.dryRun === true) {
+    case "csv":
+    case "table": {
+      const sanitizeForTty = io.isStdoutTty;
+      if (result.table && fields.length === 0) {
+        const { headings, keys, rows: lines } = result.table;
         io.stdout(
-          `${formatId(`${String(cleaned.method ?? "")} ${String(cleaned.url ?? "")}`.trim())}\n`,
+          format === "csv"
+            ? formatCsv(lines, keys, { sanitizeForTty, headings })
+            : formatTable(lines, keys, { headings }),
         );
         return;
       }
-      const rows = extractRows(cleaned);
       if (rows) {
-        const ids = rows
-          .map((r) => extractId(r, result.idField))
-          .filter((id): id is string => Boolean(id));
-        if (ids.length > 0) io.stdout(`${ids.map(formatId).join("\n")}\n`);
-        return;
-      }
-      const root = unwrapSingleObject(cleaned) ?? cleaned;
-      const single = extractId(root, result.idField);
-      if (single) {
-        io.stdout(`${formatId(single)}\n`);
-      } else if (result.message) {
-        io.stdout(`${formatId(result.message)}\n`);
-      } else if (typeof cleaned === "string") {
-        io.stdout(`${formatId(cleaned)}\n`);
-      }
-      return;
-    }
-    case "table": {
-      const rows = extractRows(projected);
-      if (rows) {
+        let cols = fields.length > 0 ? fields : result.columns;
+        if (format === "csv") {
+          io.stdout(formatCsv(rows, cols, { sanitizeForTty }));
+          return;
+        }
+        if (!cols?.length) {
+          const every = inferColumns(rows);
+          cols = every.slice(0, MAX_INFERRED_COLUMNS);
+          if (every.length > cols.length) {
+            io.stderr(
+              `Showing ${cols.length} of ${every.length} columns. Use --fields or --format json for the rest.\n`,
+            );
+          }
+        }
         io.stdout(formatTable(rows, cols));
         return;
       }
-      if (isPlainRecord(projected)) {
-        const target = unwrapSingleObject(projected) ?? projected;
-        io.stdout(formatKeyValueTable(target));
+      if (record) {
+        io.stdout(
+          format === "csv"
+            ? formatCsv([record], fields, { sanitizeForTty })
+            : formatKeyValueTable(record),
+        );
         return;
       }
-      const text = sanitizeTerminalText(cellText(projected));
-      io.stdout(`${text}\n`);
+      if (format === "csv") writeText(csvCell(cleaned));
+      else writeText(cellText(cleaned));
+      return;
+    }
+    case "ids": {
+      if (isDryRun) {
+        const { method, url } = result.data as Row;
+        writeText(`${String(method ?? "")} ${String(url ?? "")}`.trim());
+        return;
+      }
+      if (rows) {
+        const ids = rows.flatMap((r) => extractId(r, result.idField) ?? []);
+        if (ids.length > 0) writeText(ids.join("\n"));
+        else if (rows.length > 0) {
+          io.stderr("These rows have no id to print. Use --format json to see them.\n");
+        }
+        return;
+      }
+      const id = extractId(record, result.idField) ?? result.message;
+      if (id) writeText(id);
+      else if (typeof cleaned === "string") writeText(cleaned);
       return;
     }
   }

@@ -6,7 +6,7 @@ import { buildRequestBody } from "./body";
 import type { FetchLike } from "./client";
 import { BosBooksClient } from "./client";
 import { COMMAND_REGISTRY } from "./commands";
-import { defaultConfigPath, resolveConnection } from "./config";
+import { defaultConfigPath, loadConfig, resolveConnection } from "./config";
 import { renderResult, resolveOutputFormat } from "./output";
 import {
   escapeControlCharsForTtyJson,
@@ -120,12 +120,34 @@ function collectArray(value: string, prev: string[]): string[] {
   return [...prev, value];
 }
 
-function parseNumberOption(raw: string, flagName: string): number {
-  const n = Number(raw);
+function parseNumberOption(raw: string, spec: OptionSpec): number {
+  const n = raw.trim() ? Number(raw) : Number.NaN;
   if (!Number.isFinite(n)) {
-    throw new CliError(`Invalid number "${raw}" for --${flagName}`, ExitCode.USAGE);
+    throw new CliError(`Invalid number "${raw}" for --${spec.name}`, ExitCode.USAGE);
+  }
+  if ((spec.integer && !Number.isInteger(n)) || (spec.min !== undefined && n < spec.min)) {
+    const kind = spec.integer ? "a whole number" : "a number";
+    const range = spec.min === undefined ? "" : `, ${spec.min} or more`;
+    throw new CliError(
+      `Invalid number "${raw}" for --${spec.name}. Expected ${kind}${range}`,
+      ExitCode.USAGE,
+    );
   }
   return n;
+}
+
+function assertNoBlankOptions(
+  def: CommandDef,
+  options: Record<string, unknown>,
+  explicitOptions: ReadonlySet<string>,
+): void {
+  for (const spec of def.options ?? []) {
+    if (!explicitOptions.has(spec.name) || (def.mutating && !spec.rejectBlank)) continue;
+    const values = [options[spec.name]].flat();
+    if (values.some((v) => typeof v === "string" && !v.trim())) {
+      throw new CliError(`--${spec.name} is blank. Pass a value or leave it out`, ExitCode.USAGE);
+    }
+  }
 }
 
 function parseJsonOption(raw: string, flagName: string): unknown {
@@ -137,7 +159,13 @@ function parseJsonOption(raw: string, flagName: string): unknown {
 }
 
 function extractGlobalOptions(raw: Record<string, unknown>): GlobalOptions {
-  const fieldsRaw = raw.fields as string | undefined;
+  const fields = (raw.fields as string | undefined)
+    ?.split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (fields?.length === 0) {
+    throw new CliError("--fields is blank. Pass a value or leave it out", ExitCode.USAGE);
+  }
   return {
     url: raw.url as string | undefined,
     token: raw.token as string | undefined,
@@ -146,12 +174,7 @@ function extractGlobalOptions(raw: Record<string, unknown>): GlobalOptions {
     business: raw.business as string | undefined,
     profile: raw.profile as string | undefined,
     format: raw.format as OutputFormat | undefined,
-    fields: fieldsRaw
-      ? fieldsRaw
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : undefined,
+    fields,
     includeRaw: Boolean(raw.includeRaw),
     dryRun: Boolean(raw.dryRun),
     quiet: Boolean(raw.quiet),
@@ -197,7 +220,7 @@ function addSpecOption(cmd: Command, spec: OptionSpec): string {
   if (spec.choices) opt.choices([...spec.choices]);
 
   if (spec.type === "number") {
-    opt.argParser((v) => parseNumberOption(v, spec.name));
+    opt.argParser((v) => parseNumberOption(v, spec));
     if (spec.default !== undefined) opt.default(spec.default);
   } else if (spec.type === "json") {
     opt.argParser((v) => parseJsonOption(v, spec.name));
@@ -455,6 +478,8 @@ function registerLeafCommand(
       }
     }
 
+    assertNoBlankOptions(def, options, explicitOptions);
+
     const args: Record<string, string | string[] | undefined> = {};
     const positionals: string[] = [];
     const argSpecs = def.args ?? [];
@@ -466,10 +491,24 @@ function registerLeafCommand(
       else if (typeof val === "string") positionals.push(val);
     }
 
+    if (global.profile && !["auth", "config"].includes(fullPath[0]!)) {
+      const saved = Object.keys(loadConfig(runtime.configPath).profiles);
+      if (!saved.includes(global.profile)) {
+        throw new CliError(
+          `Unknown profile "${global.profile}". Saved profiles: ${saved.join(", ") || "none"}`,
+          ExitCode.USAGE,
+        );
+      }
+    }
     const conn = resolveConnection(runtime.configPath, global, runtime.env, {
       onWarn: (msg) => runtime.io.stderr(`${msg}\n`),
     });
-    const format = resolveOutputFormat(global, conn.format, runtime.io.isStdoutTty);
+    if (global.fields && resolveOutputFormat(global, conn.format, false) === "raw") {
+      throw new CliError(
+        "--fields can't be used with --format raw, which prints the whole response",
+        ExitCode.USAGE,
+      );
+    }
 
     const client = new BosBooksClient({
       baseUrl: conn.url,
@@ -501,7 +540,14 @@ function registerLeafCommand(
     });
 
     if (result) {
-      await renderResult(result, format, global, runtime.io);
+      const toFile = Boolean(global.output) && !result.binary;
+      const format = resolveOutputFormat(global, conn.format, runtime.io.isStdoutTty && !toFile);
+      await renderResult(
+        { ...result, columns: result.columns ?? def.defaultColumns, bulkKeys: def.bulkKeys },
+        format,
+        global,
+        runtime.io,
+      );
     }
   });
 }
@@ -598,7 +644,7 @@ export function buildProgram(
     .addOption(
       new Option(
         "--include-raw",
-        "Keep rawJson/raw blobs in JSON/table output (stripped by default to stay compact)",
+        "Keep what is left out by default: rawJson blobs, and extra blocks around a list such as recent",
       ),
     )
     .addOption(
@@ -606,7 +652,7 @@ export function buildProgram(
     )
     .addOption(new Option("-q, --quiet", "Minimal output (IDs or status only) for shell pipelines"))
     .addOption(
-      new Option("-o, --output <path>", "Write binary/file response to path (or '-' for stdout)"),
+      new Option("-o, --output <path>", "Write the output or download to path (or '-' for stdout)"),
     )
     .addOption(
       new Option(
