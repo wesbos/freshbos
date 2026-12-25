@@ -160,16 +160,19 @@ function assertOptionValues(
   }
 }
 
+function optionTakingNextArg(arg: string, options: readonly Option[]): Option | undefined {
+  const shorts = /^-[^-]/.test(arg) ? Array.from(arg.slice(1), (letter) => `-${letter}`) : [];
+  const taker = shorts.findIndex((short) => options.find((o) => o.short === short)?.required);
+  if (shorts.length > 0 && taker !== shorts.length - 1) return undefined;
+  const flag = shorts.at(-1) ?? arg;
+  return options.find((o) => o.required && (o.long === flag || o.short === flag));
+}
+
 function assertNoSwallowedFlags(argv: readonly string[], program: Command, command: Command): void {
   const options = [...program.options, ...command.options];
   for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
-    const arg = argv[i]!;
-    const shorts = /^-[^-]/.test(arg) ? Array.from(arg.slice(1), (letter) => `-${letter}`) : [];
-    const taker = shorts.findIndex((short) => options.find((o) => o.short === short)?.required);
-    if (shorts.length > 0 && taker !== shorts.length - 1) continue;
-    const flag = shorts.at(-1) ?? arg;
-    const option = options.find((o) => o.long === flag || o.short === flag);
-    if (!option?.required) continue;
+    const option = optionTakingNextArg(argv[i]!, options);
+    if (!option) continue;
     const value = argv[++i];
     if (value !== undefined && /^-[-A-Za-z]/.test(value)) {
       throw new CliError(
@@ -182,23 +185,34 @@ function assertNoSwallowedFlags(argv: readonly string[], program: Command, comma
 
 function namedCommand(argv: readonly string[], program: Command): Command {
   let command = program;
-  for (const arg of argv) {
-    command =
-      command.commands.find((c) => c.name() === arg || c.aliases().includes(arg)) ?? command;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (optionTakingNextArg(arg, [...program.options, ...command.options])) i++;
+    else
+      command =
+        command.commands.find((c) => c.name() === arg || c.aliases().includes(arg)) ?? command;
   }
   return command;
 }
 
-function cleanUsageMessage(message: string, argv: readonly string[]): string {
-  const clean = message
+function cleanUsageMessage(message: string, argv: readonly string[], program: Command): string {
+  const [, word, suggestion = ""] =
+    /^error: unknown command '([\s\S]*?)'(\n[\s\S]*)?$/.exec(message) ?? [];
+  if (word !== undefined) {
+    const at = argv.indexOf(word);
+    const before = argv.slice(Math.max(0, at - 2), at).map((arg) => arg.split("=")[0]!);
+    const last = before.at(-1) ?? "";
+    const isKnown = program.options.some((o) => o.long === last || o.short === last);
+    const flag =
+      before.find((arg) => /^--(token|cookie)/.test(arg)) ??
+      (isKnown ? undefined : /^(--[\w-]+|-.)/.exec(last)?.[0]);
+    if (flag) return `unknown command after ${flag}${suggestion}`;
+  }
+  return message
     .replace(/^error:\s*/i, "")
     .replace(/^(unknown option ')(--[\w-]*|-.)[\s\S]*'/, "$1$2'")
     .replace(/^(too many arguments[\s\S]*? but got \d+): [\s\S]*$/, "$1")
     .replaceAll(/(--?[A-Za-z0-9_-]+)=[^\s'"]+/g, "$1");
-  const word = /^error: unknown command '([\s\S]*?)'(?:\n|$)/.exec(message)?.[1];
-  const before = word === undefined ? undefined : argv[argv.indexOf(word) - 1];
-  const flag = /^(--[\w-]+|-.)/.exec(before ?? "")?.[0];
-  return flag ? `unknown command after ${flag}` : clean;
 }
 
 function parseJsonOption(raw: string, flagName: string): unknown {
@@ -1007,7 +1021,7 @@ export async function runCli(
       ) {
         return ExitCode.OK;
       }
-      const cleanMsg = cleanUsageMessage(err.message, argv);
+      const cleanMsg = cleanUsageMessage(err.message, argv, program);
       writeError(io, argv, cleanMsg, ExitCode.USAGE);
       return ExitCode.USAGE;
     }

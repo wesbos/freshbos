@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { createServer } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import { connect, createServer as createTcpServer } from "node:net";
-import type { AddressInfo, Server } from "node:net";
+import type { AddressInfo, Server, Socket } from "node:net";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -162,12 +163,19 @@ describe("CLI request deadline and retries", () => {
     );
     const trusted = getCACertificates("default");
     const secure = createTlsServer({ key: readFileSync(key), cert: readFileSync(cert) });
-    const garbage = createTcpServer((client) => {
-      const upstream = connect((secure.address() as AddressInfo).port, "localhost");
-      secure.once("request", (req) => {
-        req.resume();
-        req.once("end", () => client.write("HTTP/1.1 502 Bad Gateway\r\n\r\n"));
+    let current: Socket | undefined;
+    let connections = 0;
+    secure.on("request", (req, res) => {
+      req.resume();
+      req.once("end", () => {
+        if (req.url === "/api/ok") res.end("{}");
+        else current?.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
       });
+    });
+    const garbage = createTcpServer((client) => {
+      current = client;
+      connections++;
+      const upstream = connect((secure.address() as AddressInfo).port, "localhost");
       client.on("error", () => upstream.destroy()).on("close", () => upstream.destroy());
       upstream.on("error", () => client.destroy());
       client.pipe(upstream).pipe(client);
@@ -200,12 +208,38 @@ describe("CLI request deadline and retries", () => {
       for (const message of await messages(garbageUrl)) {
         expect(message).toMatch(/Network error.*The change may have been made/s);
       }
+      const warnings: Error[] = [];
+      const onWarning = (warning: Error) => warnings.push(warning);
+      process.on("warning", onWarning);
+      connections = 0;
+      const client = new BosBooksClient({ baseUrl: garbageUrl!, timeoutMs: 5_000 });
+      for (let i = 0; i < 12; i++) await client.uploadMultipart("/api/ok", file);
+      await expect(client.uploadMultipart("/api/files/upload", file)).rejects.toThrow(
+        /ERR_SSL_.*The change may have been made/s,
+      );
+      await new Promise(setImmediate);
+      process.off("warning", onWarning);
+      expect(connections).toBe(1);
+      expect(warnings).toEqual([]);
     } finally {
       setDefaultCACertificates(trusted);
       secure.close();
       garbage.close();
       plain.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not count a proxy's CONNECT as a sent request", async () => {
+    for (const method of ["CONNECT", "POST"]) {
+      const fetchImpl = async () => {
+        channel("undici:client:sendHeaders").publish({ request: { method } });
+        const code = "DEPTH_ZERO_SELF_SIGNED_CERT";
+        throw new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+      };
+      const client = new BosBooksClient({ baseUrl, fetchImpl });
+      const err = await client.requestJson("POST", "/api/clients").catch((e: Error) => e.message);
+      expect(String(err).includes("may have been made")).toBe(method === "POST");
     }
   });
 

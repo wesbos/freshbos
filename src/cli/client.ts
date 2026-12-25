@@ -344,7 +344,11 @@ function nodeHttpFetch(
       finishReject(err);
     });
     if (onHandshake) {
-      req.once("socket", (socket) => socket.once("secureConnect", onHandshake));
+      req.once("socket", (socket) => {
+        const { secureConnecting } = socket as { secureConnecting?: boolean };
+        if (secureConnecting) socket.once("secureConnect", onHandshake);
+        else onHandshake();
+      });
     }
 
     if (signal?.aborted) {
@@ -597,6 +601,9 @@ export class BosBooksClient {
     const onHandshake = () => {
       handshakeDone = true;
     };
+    const onHeadersSent = (message: unknown) => {
+      if ((message as { request: { method: string } }).request.method !== "CONNECT") onHandshake();
+    };
 
     // Use public Node stdlib http/https when no custom fetchImpl is injected AND either:
     // - timeout exceeds undici's 300s headersTimeout, OR
@@ -616,7 +623,7 @@ export class BosBooksClient {
       this.logLine(`> ${method} ${safeUrl}${attempt > 0 ? ` (retry ${attempt})` : ""}`);
 
       let res: Response;
-      diagnosticsChannel.subscribe(UNDICI_HEADERS_SENT, onHandshake);
+      diagnosticsChannel.subscribe(UNDICI_HEADERS_SENT, onHeadersSent);
       try {
         res = await transport(url, {
           ...init,
@@ -638,7 +645,7 @@ export class BosBooksClient {
         }
         throw networkError(err, url, write, handshakeDone);
       } finally {
-        diagnosticsChannel.unsubscribe(UNDICI_HEADERS_SENT, onHandshake);
+        diagnosticsChannel.unsubscribe(UNDICI_HEADERS_SENT, onHeadersSent);
       }
 
       this.logLine(`< ${res.status} ${res.statusText}`);

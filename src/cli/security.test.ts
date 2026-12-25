@@ -953,7 +953,13 @@ describe("CLI security and reliability hardening", () => {
       [["clients", "list", "a", "hunter2"], /got 2$/],
       [["--token-stdin", "hunter2"], /^unknown command after --token-stdin$/],
       [["-qhunter2", "hunter2"], /^unknown/],
+      [["--token", "a", "hunter2"], /^unknown command after --token$/],
+      [["--cookie", "a=1;", "b=hunter2", "clients"], /^unknown command after --cookie$/],
+      [["--cookie=a=1;", "b=hunter2"], /^unknown command after --cookie$/],
       [["clinets", "list"], /^unknown command 'clinets'$/],
+      [["--dry-run", "clinets", "create"], /^unknown command 'clinets'$/],
+      [["-q", "clinets", "list"], /^unknown command 'clinets'$/],
+      [["--format=json", "clinets"], /^unknown command 'clinets'$/],
       [["--url", "https://books.example.com", "clinets"], /^unknown command 'clinets'$/],
     ] as const) {
       const cap = makeIo();

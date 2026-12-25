@@ -231,6 +231,7 @@ describe("global flags", () => {
       ["clients", "create", "--organization", "-V8 Motors"],
       ["clients", "create", "--organization", "Alpha", "--note", "--version"],
       ["-p", "-V", "clients", "list"],
+      ["-p", "business", "clients", "create", "--organization", "-V8 Motors"],
     ]) {
       const res = await cli(argv);
       expect(res.code, argv.join(" ")).toBe(ExitCode.USAGE);
