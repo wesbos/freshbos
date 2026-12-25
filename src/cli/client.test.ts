@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { channel } from "node:diagnostics_channel";
-import { createServer } from "node:http";
+import { createServer, setGlobalProxyFromEnv } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import { connect, createServer as createTcpServer } from "node:net";
 import type { AddressInfo, Server, Socket } from "node:net";
@@ -117,13 +116,6 @@ describe("CLI request deadline and retries", () => {
       [answer(504), true],
       [answer(524), true],
       [answer(502), false],
-      [dropped("ECONNREFUSED"), false],
-      [dropped("ENOTFOUND"), false],
-      [dropped("SELF_SIGNED_CERT_IN_CHAIN"), false],
-      [dropped("CERT_HAS_EXPIRED"), false],
-      [dropped("UNABLE_TO_VERIFY_LEAF_SIGNATURE"), false],
-      [dropped("ERR_TLS_CERT_ALTNAME_INVALID"), false],
-      [dropped("ERR_SSL_WRONG_VERSION_NUMBER"), false],
     ] as const) {
       const client = new BosBooksClient({ baseUrl, timeoutMs: 50, retry: false, fetchImpl });
       for (const method of ["POST", "PUT", "PATCH", "DELETE", "GET"] as const) {
@@ -230,17 +222,70 @@ describe("CLI request deadline and retries", () => {
     }
   });
 
-  it("does not count a proxy's CONNECT as a sent request", async () => {
-    for (const method of ["CONNECT", "POST"]) {
-      const fetchImpl = async () => {
-        channel("undici:client:sendHeaders").publish({ request: { method } });
-        const code = "DEPTH_ZERO_SELF_SIGNED_CERT";
-        throw new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
-      };
-      const client = new BosBooksClient({ baseUrl, fetchImpl });
-      const err = await client.requestJson("POST", "/api/clients").catch((e: Error) => e.message);
-      expect(String(err).includes("may have been made")).toBe(method === "POST");
+  it("gives no such warning when the request could not be sent", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-unsent-"));
+    const file = path.join(dir, "receipt.txt");
+    writeFileSync(file, "receipt");
+    const accept = async (onSocket: (socket: Socket) => void) => {
+      const server = createTcpServer((socket) => onSocket(socket.on("error", () => undefined)));
+      await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+      return { server, port: (server.address() as AddressInfo).port };
+    };
+    const drops = await accept((socket) => socket.once("data", () => socket.destroy()));
+    const hangs = await accept((socket) => socket.resume());
+    const proxy = await accept((socket) =>
+      socket.once("data", () => socket.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")),
+    );
+    const closed = await accept(() => undefined);
+    await new Promise((resolve) => closed.server.close(resolve));
+    const messages = async (url: string) => {
+      const client = new BosBooksClient({ baseUrl: url, timeoutMs: 500 });
+      const message = (err: Error) => err.message;
+      return [
+        await client.requestJson("POST", "/api/clients", { body: {} }).then(String, message),
+        await client.uploadMultipart("/api/files/upload", file).then(String, message),
+      ];
+    };
+    try {
+      for (const url of [
+        `https://localhost:${drops.port}`,
+        `https://localhost:${hangs.port}`,
+        `http://localhost:${closed.port}`,
+        "https://redirect.invalid",
+      ]) {
+        for (const message of await messages(url)) {
+          expect(message).toMatch(/^(Network error reaching \S+: \S|Request timed out)/);
+          expect(message).not.toContain("may have been made");
+        }
+      }
+      const restore = setGlobalProxyFromEnv({ https_proxy: `http://localhost:${proxy.port}` });
+      try {
+        for (const message of await messages("https://books.example.com")) {
+          expect(message).toContain("Network error");
+          expect(message).not.toContain("may have been made");
+        }
+      } finally {
+        restore();
+      }
+      for (const message of await messages(`http://localhost:${drops.port}`)) {
+        expect(message).toContain("The change may have been made.");
+      }
+    } finally {
+      for (const { server } of [drops, hangs, proxy]) server.close();
+      rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it.skipIf(process.getuid?.() === 0)("refuses an upload file it cannot read", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-unreadable-"));
+    const file = path.join(dir, "receipt.txt");
+    writeFileSync(file, "receipt", { mode: 0o000 });
+    const client = new BosBooksClient({ baseUrl: "http://localhost:9" });
+    await expect(client.uploadMultipart("/api/files/upload", file)).rejects.toMatchObject({
+      exitCode: ExitCode.USAGE,
+      message: expect.stringMatching(/^Cannot read upload file/),
+    });
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it("refuses a web page where a file should be", async () => {

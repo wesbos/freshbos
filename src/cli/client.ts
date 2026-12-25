@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import diagnosticsChannel from "node:diagnostics_channel";
-import { createReadStream, statSync } from "node:fs";
+import { accessSync, constants, createReadStream, statSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
@@ -57,16 +57,6 @@ const MAX_ERROR_DETAILS_CHARS = 2_048;
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const UNKNOWN_OUTCOME_STATUSES = new Set([502, 504, 520, 524]);
 const GATEWAY_TIMEOUT_STATUSES = new Set([504, 524]);
-const NEVER_CONNECTED_CODES = new Set([
-  "ECONNREFUSED",
-  "ENOTFOUND",
-  "EAI_AGAIN",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-  "UND_ERR_CONNECT_TIMEOUT",
-]);
-const TLS_REFUSED_CODE =
-  /^(CERT_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|HOSTNAME_MISMATCH|ERR_TLS_CERT_|ERR_SSL_|EPROTO$)/;
 const UNDICI_HEADERS_SENT = "undici:client:sendHeaders";
 export const MISSING_URL_MESSAGE =
   'No BosBooks server URL configured. Pass --url <url>, set BOSBOOKS_URL, or run "bosbooks config set url <url>".';
@@ -189,6 +179,7 @@ function assertUploadFile(filePath: string): number {
     if (!st.isFile()) {
       throw new CliError(`Upload path "${filePath}" is not a regular file`, ExitCode.USAGE);
     }
+    accessSync(filePath, constants.R_OK);
     return st.size;
   } catch (err) {
     if (err instanceof CliError) throw err;
@@ -268,7 +259,7 @@ function buildMultipartUpload(
 function nodeHttpFetch(
   inputUrl: string,
   init: RequestInit = {},
-  onHandshake?: () => void,
+  onSent?: () => void,
 ): Promise<Response> {
   return new Promise<Response>((resolve, reject) => {
     const parsed = new URL(inputUrl);
@@ -343,11 +334,12 @@ function nodeHttpFetch(
     req.on("error", (err) => {
       finishReject(err);
     });
-    if (onHandshake) {
+    if (onSent) {
       req.once("socket", (socket) => {
         const { secureConnecting } = socket as { secureConnecting?: boolean };
-        if (secureConnecting) socket.once("secureConnect", onHandshake);
-        else onHandshake();
+        if (secureConnecting) socket.once("secureConnect", onSent);
+        else if (socket.connecting) socket.once("connect", onSent);
+        else onSent();
       });
     }
 
@@ -382,26 +374,9 @@ function nodeHttpFetch(
   });
 }
 
-function isRedirectFetchError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  const msg = err.message.toLowerCase();
-  const causeMsg =
-    err.cause instanceof Error
-      ? err.cause.message.toLowerCase()
-      : typeof (err.cause as { message?: unknown })?.message === "string"
-        ? String((err.cause as { message: string }).message).toLowerCase()
-        : "";
-  return msg.includes("redirect") || causeMsg.includes("redirect");
-}
-
-function networkError(err: unknown, url: string, write: boolean, handshakeDone = true): CliError {
+function networkError(err: unknown, url: string, write: boolean, sent = true): CliError {
   const message = formatNetworkError(err, url);
-  const code = networkErrorCode(err) ?? "";
-  const unsent =
-    isRedirectFetchError(err) ||
-    NEVER_CONNECTED_CODES.has(code) ||
-    (!handshakeDone && TLS_REFUSED_CODE.test(code));
-  return new CliError(write && !unsent ? withRetryWarning(message) : message, ExitCode.NETWORK);
+  return new CliError(write && sent ? withRetryWarning(message) : message, ExitCode.NETWORK);
 }
 
 const isWrite = (method: string, opts?: { readOnly?: boolean }) =>
@@ -409,15 +384,13 @@ const isWrite = (method: string, opts?: { readOnly?: boolean }) =>
 
 function formatNetworkError(err: unknown, url: string): string {
   const safeUrl = redactUrl(url);
-  if (isRedirectFetchError(err)) {
-    return `Refusing to follow HTTP redirect from ${safeUrl}. Update --url to point directly to the canonical BosBooks server URL.`;
-  }
   if (err instanceof Error) {
     if (err.name === "TimeoutError" || err.name === "AbortError") {
       return `Request timed out reaching ${safeUrl}`;
     }
     const code = networkErrorCode(err);
-    const detail = code && !err.message.includes(code) ? `${err.message} (${code})` : err.message;
+    const detail =
+      code && !err.message.includes(code) ? `${err.message} (${code})`.trimStart() : err.message;
     return `Network error reaching ${safeUrl}: ${detail}`;
   }
   return `Network error reaching ${safeUrl}: ${String(err)}`;
@@ -595,14 +568,13 @@ export class BosBooksClient {
     const write = isWrite(method, opts);
     const canRetry = this.retry && method === "GET" && this.maxRetries > 0;
     const totalAttempts = canRetry ? this.maxRetries + 1 : 1;
-    const redirectMode: RequestRedirect = opts?.streamingBody ? "error" : "manual";
 
-    let handshakeDone = false;
-    const onHandshake = () => {
-      handshakeDone = true;
+    let sent = Boolean(this.customFetch);
+    const onSent = () => {
+      sent = true;
     };
     const onHeadersSent = (message: unknown) => {
-      if ((message as { request: { method: string } }).request.method !== "CONNECT") onHandshake();
+      if ((message as { request: { method: string } }).request.method !== "CONNECT") onSent();
     };
 
     // Use public Node stdlib http/https when no custom fetchImpl is injected AND either:
@@ -611,7 +583,7 @@ export class BosBooksClient {
     const transport: FetchLike = this.customFetch
       ? this.customFetch
       : opts?.streamingBody || timeoutMs > UNDICI_HEADERS_TIMEOUT_GUARD_MS
-        ? (input, reqInit) => nodeHttpFetch(input, reqInit, onHandshake)
+        ? (input, reqInit) => nodeHttpFetch(input, reqInit, onSent)
         : (input, reqInit) => fetch(input, reqInit);
 
     const deadline = Date.now() + timeoutMs;
@@ -627,7 +599,7 @@ export class BosBooksClient {
       try {
         res = await transport(url, {
           ...init,
-          redirect: redirectMode,
+          redirect: "manual",
           signal,
         });
       } catch (err) {
@@ -643,7 +615,7 @@ export class BosBooksClient {
             continue;
           }
         }
-        throw networkError(err, url, write, handshakeDone);
+        throw networkError(err, url, write, sent);
       } finally {
         diagnosticsChannel.unsubscribe(UNDICI_HEADERS_SENT, onHeadersSent);
       }

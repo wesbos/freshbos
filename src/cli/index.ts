@@ -202,15 +202,20 @@ function cleanUsageMessage(message: string, argv: readonly string[], program: Co
     const at = argv.indexOf(word);
     const before = argv.slice(Math.max(0, at - 2), at).map((arg) => arg.split("=")[0]!);
     const last = before.at(-1) ?? "";
-    const isKnown = program.options.some((o) => o.long === last || o.short === last);
+    const isKnown = program.options.some(
+      (o) => o.long === last || o.short === last || (o.required && o.short === last.slice(0, 2)),
+    );
     const flag =
       before.find((arg) => /^--(token|cookie)/.test(arg)) ??
       (isKnown ? undefined : /^(--[\w-]+|-.)/.exec(last)?.[0]);
-    if (flag) return `unknown command after ${flag}${suggestion}`;
+    return flag
+      ? `unknown command after ${flag}${suggestion}`
+      : `unknown command '${word.split("=")[0]}'${suggestion}`;
   }
   return message
     .replace(/^error:\s*/i, "")
-    .replace(/^(unknown option ')(--[\w-]*|-.)[\s\S]*'/, "$1$2'")
+    .replace(/^(unknown option '--(?:token|cookie))[\s\S]*'/, "$1…'")
+    .replace(/^(unknown option ')(--[\w-]*…?|-.)[\s\S]*'/, "$1$2'")
     .replace(/^(too many arguments[\s\S]*? but got \d+): [\s\S]*$/, "$1")
     .replaceAll(/(--?[A-Za-z0-9_-]+)=[^\s'"]+/g, "$1");
 }
