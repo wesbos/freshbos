@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import diagnosticsChannel from "node:diagnostics_channel";
 import { createReadStream, statSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -45,6 +46,7 @@ export type RequestOpts = {
   timeoutMs?: number;
   readOnly?: boolean;
   allowText?: boolean;
+  allowHtml?: boolean;
 };
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
@@ -64,7 +66,8 @@ const NEVER_CONNECTED_CODES = new Set([
   "UND_ERR_CONNECT_TIMEOUT",
 ]);
 const TLS_REFUSED_CODE =
-  /^(CERT_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|HOSTNAME_MISMATCH|ERR_TLS_CERT_|ERR_SSL_(?!.*BAD_RECORD_MAC))/;
+  /^(CERT_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|HOSTNAME_MISMATCH|ERR_TLS_CERT_|ERR_SSL_|EPROTO$)/;
+const UNDICI_HEADERS_SENT = "undici:client:sendHeaders";
 export const MISSING_URL_MESSAGE =
   'No BosBooks server URL configured. Pass --url <url>, set BOSBOOKS_URL, or run "bosbooks config set url <url>".';
 const RETRYABLE_NETWORK_CODES = new Set([
@@ -262,7 +265,11 @@ function buildMultipartUpload(
  * requests so Node undici's hardcoded 300s `headersTimeout` never defeats `--timeout 900000`
  * and streamed uploads never buffer or crash on early responses.
  */
-function nodeHttpFetch(inputUrl: string, init: RequestInit = {}): Promise<Response> {
+function nodeHttpFetch(
+  inputUrl: string,
+  init: RequestInit = {},
+  onHandshake?: () => void,
+): Promise<Response> {
   return new Promise<Response>((resolve, reject) => {
     const parsed = new URL(inputUrl);
     const mod = parsed.protocol === "https:" ? https : http;
@@ -336,6 +343,9 @@ function nodeHttpFetch(inputUrl: string, init: RequestInit = {}): Promise<Respon
     req.on("error", (err) => {
       finishReject(err);
     });
+    if (onHandshake) {
+      req.once("socket", (socket) => socket.once("secureConnect", onHandshake));
+    }
 
     if (signal?.aborted) {
       onAbort();
@@ -380,11 +390,13 @@ function isRedirectFetchError(err: unknown): boolean {
   return msg.includes("redirect") || causeMsg.includes("redirect");
 }
 
-function networkError(err: unknown, url: string, write: boolean): CliError {
+function networkError(err: unknown, url: string, write: boolean, handshakeDone = true): CliError {
   const message = formatNetworkError(err, url);
   const code = networkErrorCode(err) ?? "";
   const unsent =
-    isRedirectFetchError(err) || NEVER_CONNECTED_CODES.has(code) || TLS_REFUSED_CODE.test(code);
+    isRedirectFetchError(err) ||
+    NEVER_CONNECTED_CODES.has(code) ||
+    (!handshakeDone && TLS_REFUSED_CODE.test(code));
   return new CliError(write && !unsent ? withRetryWarning(message) : message, ExitCode.NETWORK);
 }
 
@@ -581,13 +593,18 @@ export class BosBooksClient {
     const totalAttempts = canRetry ? this.maxRetries + 1 : 1;
     const redirectMode: RequestRedirect = opts?.streamingBody ? "error" : "manual";
 
+    let handshakeDone = false;
+    const onHandshake = () => {
+      handshakeDone = true;
+    };
+
     // Use public Node stdlib http/https when no custom fetchImpl is injected AND either:
     // - timeout exceeds undici's 300s headersTimeout, OR
     // - body is a streamed upload (prevents undici FormData/stream buffering & crashes).
     const transport: FetchLike = this.customFetch
       ? this.customFetch
       : opts?.streamingBody || timeoutMs > UNDICI_HEADERS_TIMEOUT_GUARD_MS
-        ? nodeHttpFetch
+        ? (input, reqInit) => nodeHttpFetch(input, reqInit, onHandshake)
         : (input, reqInit) => fetch(input, reqInit);
 
     const deadline = Date.now() + timeoutMs;
@@ -599,6 +616,7 @@ export class BosBooksClient {
       this.logLine(`> ${method} ${safeUrl}${attempt > 0 ? ` (retry ${attempt})` : ""}`);
 
       let res: Response;
+      diagnosticsChannel.subscribe(UNDICI_HEADERS_SENT, onHandshake);
       try {
         res = await transport(url, {
           ...init,
@@ -618,7 +636,9 @@ export class BosBooksClient {
             continue;
           }
         }
-        throw networkError(err, url, write);
+        throw networkError(err, url, write, handshakeDone);
+      } finally {
+        diagnosticsChannel.unsubscribe(UNDICI_HEADERS_SENT, onHandshake);
       }
 
       this.logLine(`< ${res.status} ${res.statusText}`);
@@ -794,6 +814,11 @@ export class BosBooksClient {
     );
 
     const contentType = res.headers.get("content-type") ?? undefined;
+    if (!opts?.allowHtml && /^\s*text\/html/i.test(contentType ?? "")) {
+      await res.body?.cancel().catch(() => undefined);
+      const message = `The answer from ${redactUrl(url)} is a web page, not a file. Is this a BosBooks server?`;
+      throw new CliError(isWrite(method, opts) ? withRetryWarning(message) : message);
+    }
     const filename = parseFilename(res.headers.get("content-disposition"));
 
     if (res.body) {

@@ -75,7 +75,7 @@ export const backupsGroup: CommandGroup = {
       queryTransform(_ctx, query) {
         if (typeof query.grant !== "string" || !query.grant.trim()) {
           throw new CliError(
-            'Missing backup grant: run "bosbooks backups authorize" first, then pass --grant <grant>',
+            'Missing backup grant: run "bosbooks backups authorize" first, then pass --grant=<grant>',
             ExitCode.USAGE,
           );
         }

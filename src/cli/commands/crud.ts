@@ -389,6 +389,7 @@ export function endpointCommand(spec: {
   /** Resolve the concrete URL path from args/options; defaults to replacing `:param` from args. */
   resolvePath?: (ctx: CommandContext) => string;
   binary?: boolean;
+  allowHtml?: boolean;
   /** Compute dynamically whether the response should be handled as binary (e.g. --pdf on client statement). */
   isBinary?: (ctx: CommandContext) => boolean;
   sendEmptyObject?: boolean;
@@ -450,6 +451,7 @@ export function endpointCommand(spec: {
         const binary = await ctx.client.requestBinary(spec.method, concretePath, {
           query,
           body,
+          allowHtml: spec.allowHtml && !ctx.options.pdf,
           skipAuth: spec.skipAuth,
           readOnly: spec.readOnly,
           timeoutMs: spec.timeoutMs,

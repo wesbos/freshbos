@@ -1,6 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createTlsServer } from "node:https";
+import { connect, createServer as createTcpServer } from "node:net";
+import type { AddressInfo, Server } from "node:net";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vite-plus/test";
@@ -119,7 +123,6 @@ describe("CLI request deadline and retries", () => {
       [dropped("UNABLE_TO_VERIFY_LEAF_SIGNATURE"), false],
       [dropped("ERR_TLS_CERT_ALTNAME_INVALID"), false],
       [dropped("ERR_SSL_WRONG_VERSION_NUMBER"), false],
-      [dropped("ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC"), true],
     ] as const) {
       const client = new BosBooksClient({ baseUrl, timeoutMs: 50, retry: false, fetchImpl });
       for (const method of ["POST", "PUT", "PATCH", "DELETE", "GET"] as const) {
@@ -127,6 +130,96 @@ describe("CLI request deadline and retries", () => {
         expect((err as Error).message.endsWith(warning)).toBe(unknown && method !== "GET");
       }
     }
+  });
+
+  it("warns about a TLS failure only after the secure connection is up", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-tls-"));
+    const file = path.join(dir, "receipt.txt");
+    writeFileSync(file, "receipt");
+    const [key, cert] = [path.join(dir, "key.pem"), path.join(dir, "cert.pem")];
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-days",
+        "2",
+        "-subj",
+        "/CN=localhost",
+        "-addext",
+        "subjectAltName=DNS:localhost",
+        "-keyout",
+        key,
+        "-out",
+        cert,
+      ],
+      { stdio: "ignore" },
+    );
+    const trusted = getCACertificates("default");
+    const secure = createTlsServer({ key: readFileSync(key), cert: readFileSync(cert) });
+    const garbage = createTcpServer((client) => {
+      const upstream = connect((secure.address() as AddressInfo).port, "localhost");
+      secure.once("request", (req) => {
+        req.resume();
+        req.once("end", () => client.write("HTTP/1.1 502 Bad Gateway\r\n\r\n"));
+      });
+      client.on("error", () => upstream.destroy()).on("close", () => upstream.destroy());
+      upstream.on("error", () => client.destroy());
+      client.pipe(upstream).pipe(client);
+    });
+    const plain = createServer((_req, res) => res.end("{}"));
+    const listen = (server: Server) =>
+      new Promise<string>((resolve) =>
+        server.listen(0, "localhost", () =>
+          resolve(`https://localhost:${(server.address() as AddressInfo).port}`),
+        ),
+      );
+    try {
+      await listen(secure);
+      const [garbageUrl, plainUrl] = [await listen(garbage), await listen(plain)];
+      const messages = async (url: string) => {
+        const client = new BosBooksClient({ baseUrl: url, timeoutMs: 5_000 });
+        const message = (err: Error) => err.message;
+        return [
+          await client.requestJson("POST", "/api/clients", { body: {} }).then(String, message),
+          await client.uploadMultipart("/api/files/upload", file).then(String, message),
+        ];
+      };
+      for (const url of [garbageUrl, plainUrl]) {
+        for (const message of await messages(url)) {
+          expect(message).toContain("Network error");
+          expect(message).not.toContain("may have been made");
+        }
+      }
+      setDefaultCACertificates([...trusted, readFileSync(cert, "utf-8")]);
+      for (const message of await messages(garbageUrl)) {
+        expect(message).toMatch(/Network error.*The change may have been made/s);
+      }
+    } finally {
+      setDefaultCACertificates(trusted);
+      secure.close();
+      garbage.close();
+      plain.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a web page where a file should be", async () => {
+    const page = async () =>
+      new Response("<html>Sign in</html>", { headers: { "Content-Type": "text/HTML" } });
+    const client = new BosBooksClient({ baseUrl, fetchImpl: page });
+    const err = (method: "GET" | "POST") =>
+      client.requestBinary(method, "/api/x").catch((e: Error) => e.message);
+    expect(await err("GET")).toMatch(/web page, not a file\. Is this a BosBooks server\?$/);
+    expect(await err("POST")).toMatch(/The change may have been made\. Check before you retry\.$/);
+    expect(await client.requestBinary("GET", "/api/x", { allowHtml: true })).toMatchObject({
+      contentType: "text/HTML",
+    });
   });
 
   it("refuses a token that no header can hold before it sends anything", async () => {

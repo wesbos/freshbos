@@ -379,7 +379,7 @@ describe("CLI sign-in, sign-out and health state against the real server", () =>
     expect(authorized.code, authorized.stderr).toBe(ExitCode.OK);
     const grant = authorized.stdout.trim();
     const target = path.join(dir, "backup.sql");
-    const res = await cli(app, ["backups", "download", "--grant", grant, "-o", target]);
+    const res = await cli(app, ["backups", "download", `--grant=${grant}`, "-o", target]);
     expect(res.code, res.stderr).toBe(ExitCode.OK);
     expect(readFileSync(target).byteLength).toBeGreaterThan(0);
   });

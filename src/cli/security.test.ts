@@ -947,6 +947,22 @@ describe("CLI security and reliability hardening", () => {
     }
   });
 
+  it("leaves stray values out of usage errors but names a mistyped command", async () => {
+    for (const [argv, shown] of [
+      [["auth", "login", "hunter2"], /got 1$/],
+      [["clients", "list", "a", "hunter2"], /got 2$/],
+      [["--token-stdin", "hunter2"], /^unknown command after --token-stdin$/],
+      [["-qhunter2", "hunter2"], /^unknown/],
+      [["clinets", "list"], /^unknown command 'clinets'$/],
+      [["--url", "https://books.example.com", "clinets"], /^unknown command 'clinets'$/],
+    ] as const) {
+      const cap = makeIo();
+      expect(await runCli(argv, { io: cap.io, env: {} })).toBe(ExitCode.USAGE);
+      expect(JSON.parse(cap.getStderr()).error).toMatch(shown);
+      expect(cap.getStderr()).not.toContain("hunter2");
+    }
+  });
+
   it("keeps bidi overrides in record names away from a terminal", () => {
     expect(sanitizeTerminalText("invoice\u202efdp\u2066.exe\u2069")).toBe("invoicefdp.exe");
     expect(escapeControlCharsForTtyJson('"a\u202eb"')).toBe(String.raw`"a\u202eb"`);

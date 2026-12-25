@@ -564,7 +564,11 @@ export const apiGroup: CommandGroup = {
         const payload = body && Object.keys(body).length > 0 ? body : undefined;
         if (ctx.options.binary) {
           return {
-            binary: await ctx.client.requestBinary(method, endpointPath, { query, body: payload }),
+            binary: await ctx.client.requestBinary(method, endpointPath, {
+              query,
+              body: payload,
+              allowHtml: true,
+            }),
           };
         }
         return {

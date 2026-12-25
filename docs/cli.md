@@ -84,7 +84,7 @@ A backup download needs a signed-in session of the account owner, not a token. S
 
 ```bash
 GRANT=$(printf '%s\n' "$BOSBOOKS_PASSWORD" | bosbooks backups authorize --password-stdin -q)
-bosbooks backups download --grant "$GRANT" -o backup.sql
+bosbooks backups download --grant="$GRANT" -o backup.sql
 ```
 
 `backups authorize` makes a download grant. With `-q`, it prints only the grant. Pass `--purpose restore` for a restore, and `--otp` if the account uses two-factor sign-in.

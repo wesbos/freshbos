@@ -180,6 +180,27 @@ function assertNoSwallowedFlags(argv: readonly string[], program: Command, comma
   }
 }
 
+function namedCommand(argv: readonly string[], program: Command): Command {
+  let command = program;
+  for (const arg of argv) {
+    command =
+      command.commands.find((c) => c.name() === arg || c.aliases().includes(arg)) ?? command;
+  }
+  return command;
+}
+
+function cleanUsageMessage(message: string, argv: readonly string[]): string {
+  const clean = message
+    .replace(/^error:\s*/i, "")
+    .replace(/^(unknown option ')(--[\w-]*|-.)[\s\S]*'/, "$1$2'")
+    .replace(/^(too many arguments[\s\S]*? but got \d+): [\s\S]*$/, "$1")
+    .replaceAll(/(--?[A-Za-z0-9_-]+)=[^\s'"]+/g, "$1");
+  const word = /^error: unknown command '([\s\S]*?)'(?:\n|$)/.exec(message)?.[1];
+  const before = word === undefined ? undefined : argv[argv.indexOf(word) - 1];
+  const flag = /^(--[\w-]+|-.)/.exec(before ?? "")?.[0];
+  return flag ? `unknown command after ${flag}` : clean;
+}
+
 function parseJsonOption(raw: string, flagName: string): unknown {
   try {
     return JSON.parse(raw);
@@ -644,6 +665,9 @@ export function buildProgram(
     .description(
       `BosBooks CLI v${CLI_VERSION} — complete command-line interface for BosBooks (formerly Freshbos)`,
     )
+    .on("option:version", () =>
+      assertNoSwallowedFlags(opts?.argv ?? [], program, namedCommand(opts?.argv ?? [], program)),
+    )
     .version(CLI_VERSION, "-V, --version", "Show BosBooks CLI version")
     .enablePositionalOptions(false)
     .showHelpAfterError(opts?.showHelpAfterError ?? false)
@@ -983,11 +1007,7 @@ export async function runCli(
       ) {
         return ExitCode.OK;
       }
-      const cleanMsg = err.message
-        .replace(/^error:\s*/i, "")
-        .replace(/^(unknown option ')(--[\w-]*|-.)[\s\S]*'/, "$1$2'")
-        // Strip inline `=value` from other option errors so mistyped `--tokn=SECRET` never echoes the value.
-        .replaceAll(/(--?[A-Za-z0-9_-]+)=[^\s'"]+/g, "$1");
+      const cleanMsg = cleanUsageMessage(err.message, argv);
       writeError(io, argv, cleanMsg, ExitCode.USAGE);
       return ExitCode.USAGE;
     }

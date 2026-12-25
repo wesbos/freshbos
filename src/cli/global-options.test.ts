@@ -1,4 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -214,6 +222,46 @@ describe("global flags", () => {
       const res = await cli([...CREATE, "--dry-run", ...flags]);
       expect(res.code, `${flags.join(" ")} ${res.stderr}`).toBe(ExitCode.OK);
       expect(JSON.parse(res.stdout).dryRun).toBe(true);
+    }
+  });
+
+  it("does not take an option's value for a request for the version", async () => {
+    const before = requests.length;
+    for (const argv of [
+      ["clients", "create", "--organization", "-V8 Motors"],
+      ["clients", "create", "--organization", "Alpha", "--note", "--version"],
+      ["-p", "-V", "clients", "list"],
+    ]) {
+      const res = await cli(argv);
+      expect(res.code, argv.join(" ")).toBe(ExitCode.USAGE);
+      expect(res.stderr).toContain("looks like a flag");
+      expect(res.stdout).toBe("");
+    }
+    expect(requests).toHaveLength(before);
+    for (const argv of [["-V"], ["--version"], ["-f", "json", "--version"], ["clients", "-V"]]) {
+      const res = await cli(argv);
+      expect(res.code, argv.join(" ")).toBe(ExitCode.OK);
+      expect(res.stdout).toMatch(/^\d+\.\d+/);
+    }
+  });
+
+  it("downloads HTML only from the commands that promise it", async () => {
+    const page: FetchLike = async () =>
+      new Response("<html></html>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    const out = path.join(dir, "out");
+    for (const [argv, code] of [
+      [["invoices", "pdf", "1"], ExitCode.ERROR],
+      [["clients", "statement", "1", "--pdf"], ExitCode.ERROR],
+      [["backups", "download", "--grant=-Ab"], ExitCode.ERROR],
+      [["files", "download", "1"], ExitCode.ERROR],
+      [["clients", "statement", "1", "--html"], ExitCode.OK],
+      [["invoices", "print", "--ids", "1"], ExitCode.OK],
+      [["api", "request", "GET", "/api/x", "--binary"], ExitCode.OK],
+    ] as const) {
+      const target = `${out}-${argv.join("-").replaceAll(/\W/g, "")}`;
+      const res = await cli([...argv, "-o", target], { fetchImpl: page });
+      expect(res.code, `${argv.join(" ")} ${res.stderr}`).toBe(code);
+      expect(existsSync(target)).toBe(code === ExitCode.OK);
     }
   });
 

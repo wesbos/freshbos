@@ -281,6 +281,7 @@ export const invoicesGroup: CommandGroup = {
       queryMap: { ids: "ids", "auto-print": "print" },
       booleanQueryStyle: "1",
       binary: true,
+      allowHtml: true,
     }),
     endpointCommand({
       name: "share-link",

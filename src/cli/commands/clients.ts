@@ -152,6 +152,7 @@ export const clientsGroup: CommandGroup = {
         return { ...query, format: "json" };
       },
       isBinary: (ctx) => Boolean(ctx.options.pdf || ctx.options.html),
+      allowHtml: true,
       rowsNote: otherCurrenciesNote,
     }),
     endpointCommand({
