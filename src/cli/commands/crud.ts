@@ -180,6 +180,7 @@ export function resourceCrudCommands(cfg: {
     optionMap?: Record<string, string>;
     idOptional?: boolean;
     defaultId?: string;
+    readOnly?: true | ((body: Record<string, unknown>) => boolean);
   }[];
 }): CommandDef[] {
   const basePath = `/api/resources/${cfg.resource}`;
@@ -324,7 +325,7 @@ export function resourceCrudCommands(cfg: {
         : [{ name: "id", description: `${cfg.singular} sourceId`, required: true }],
       options: act.options,
       endpoints: [{ method: "POST", path: "/api/resources/:resource/:sourceId/actions/:action" }],
-      mutating: true,
+      mutating: act.readOnly !== true,
       async run(ctx) {
         const rawId = act.idOptional
           ? typeof ctx.args.id === "string" && ctx.args.id.trim()
@@ -340,7 +341,10 @@ export function resourceCrudCommands(cfg: {
         const data = await ctx.client.requestJson(
           "POST",
           `${basePath}/${id}/actions/${actionSeg}`,
-          { body: Object.keys(body).length > 0 ? body : {} },
+          {
+            body,
+            readOnly: typeof act.readOnly === "function" ? act.readOnly(body) : act.readOnly,
+          },
         );
         return { data };
       },
@@ -388,6 +392,7 @@ export function endpointCommand(spec: {
   /** Compute dynamically whether the response should be handled as binary (e.g. --pdf on client statement). */
   isBinary?: (ctx: CommandContext) => boolean;
   sendEmptyObject?: boolean;
+  readOnly?: boolean;
   booleanQueryStyle?: "1" | "true";
   timeoutMs?: number;
 }): CommandDef {
@@ -402,7 +407,7 @@ export function endpointCommand(spec: {
     endpoints: [{ method: spec.method, path: spec.path }],
     defaultColumns: spec.columns,
     bulkKeys: spec.bulkKeys,
-    mutating: spec.method !== "GET",
+    mutating: spec.method !== "GET" && !spec.readOnly,
     async run(ctx) {
       const concretePath = spec.resolvePath
         ? spec.resolvePath(ctx)
@@ -446,6 +451,7 @@ export function endpointCommand(spec: {
           query,
           body,
           skipAuth: spec.skipAuth,
+          readOnly: spec.readOnly,
           timeoutMs: spec.timeoutMs,
         });
         return { binary };
@@ -455,6 +461,7 @@ export function endpointCommand(spec: {
         query,
         body,
         skipAuth: spec.skipAuth,
+        readOnly: spec.readOnly,
         timeoutMs: spec.timeoutMs,
       });
       return { data: respond(data), rowsNote: spec.rowsNote?.(data) };
@@ -498,6 +505,7 @@ export function multipartUploadCommand(spec: {
   options?: readonly OptionSpec[];
   extraFieldsMap?: Record<string, string>;
   queryMap?: Record<string, string>;
+  readOnly?: boolean;
   resolvePath?: (ctx: CommandContext) => string;
 }): CommandDef {
   const fileArg = spec.fileArg ?? "file";
@@ -510,7 +518,7 @@ export function multipartUploadCommand(spec: {
     args,
     options: spec.options,
     endpoints: [{ method: spec.method ?? "POST", path: spec.path }],
-    mutating: true,
+    mutating: !spec.readOnly,
     async run(ctx) {
       const filePath = requireArg(ctx, fileArg);
       const concretePath = spec.resolvePath
@@ -539,6 +547,7 @@ export function multipartUploadCommand(spec: {
         extraFields,
         query,
         method: spec.method ?? "POST",
+        readOnly: spec.readOnly,
       });
       return { data };
     },

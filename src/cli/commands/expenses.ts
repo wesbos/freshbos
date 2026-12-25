@@ -293,6 +293,7 @@ export const expensesGroup: CommandGroup = {
       summary: "Extract vendor, date, total and tax from an uploaded receipt fileSourceId",
       method: "POST",
       path: "/api/expenses/scan-receipt",
+      readOnly: true,
       options: [
         {
           name: "file-id",
@@ -307,6 +308,7 @@ export const expensesGroup: CommandGroup = {
       summary: "Export a ZIP archive of expense receipts in a date range",
       method: "POST",
       path: "/api/expenses/receipts-export",
+      readOnly: true,
       options: [
         {
           name: "start",
@@ -388,12 +390,14 @@ export const expensesGroup: CommandGroup = {
           summary: "Check whether a candidate expense matches existing expenses",
           method: "POST",
           path: "/api/expenses/duplicates/check",
+          readOnly: true,
         }),
         endpointCommand({
           name: "batch",
           summary: "Batch-check multiple candidate expenses for duplicates",
           method: "POST",
           path: "/api/expenses/duplicates/batch",
+          readOnly: true,
         }),
       ],
     },
@@ -459,6 +463,7 @@ export const expensesGroup: CommandGroup = {
           summary: "Test AI categorization on a sample vendor/description",
           method: "POST",
           path: "/api/expenses/ai/test",
+          readOnly: true,
         }),
       ],
     },
@@ -557,6 +562,7 @@ export const expensesGroup: CommandGroup = {
           summary: "Preview mileage deduction amount for a distance and date",
           method: "POST",
           path: "/api/expenses/mileage/preview",
+          readOnly: true,
           responseTransform: camelizeKeys,
         }),
         endpointCommand({

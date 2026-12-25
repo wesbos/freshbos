@@ -138,9 +138,9 @@ It does not retry a refused connection, a failed DNS lookup or a response that s
 
 If the server sends `Retry-After`, the CLI waits at least that long. If the wait would pass the time limit, the CLI stops and reports the last error. `POST`, `PUT`, `PATCH` and `DELETE` requests are sent once and never retried.
 
-If one of those requests times out or its connection drops, the server may still have done the work. The error then ends with `The change may have been made. Check before you retry.`
+If one of those requests times out, its connection drops or a gateway answers `504` or `524`, the server may still have done the work. The error then ends with `The change may have been made. Check before you retry.` Commands that only read, such as `expenses duplicates check` and `expenses mileage preview`, never say this.
 
-Legacy `FRESHBOS_*` environment variables are also accepted as fallbacks.
+If the answer is not JSON, for example the sign-in page of a proxy, the command fails and asks `Is this a BosBooks server?` `bosbooks api request` prints such an answer as `text`.
 
 Legacy `FRESHBOS_*` environment variables are also accepted as fallbacks.
 

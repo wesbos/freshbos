@@ -57,6 +57,7 @@ export const settingsGroup: CommandGroup = {
       summary: "Test OIDC discovery/connectivity for configured issuer",
       method: "POST",
       path: "/api/settings/oidc/test",
+      readOnly: true,
       sendEmptyObject: true,
     }),
     endpointCommand({
@@ -79,6 +80,7 @@ export const settingsGroup: CommandGroup = {
       summary: "Preview syncing saved Stripe payment methods to clients",
       method: "POST",
       path: "/api/settings/stripe-saved-cards/preview",
+      readOnly: true,
       sendEmptyObject: true,
     }),
     endpointCommand({
@@ -235,6 +237,7 @@ export const appsGroup: CommandGroup = {
           summary: "Test Expense Categorizer rules/AI on a sample transaction",
           method: "POST",
           path: "/api/apps/expense-categorizer/test",
+          readOnly: true,
         }),
       ],
     },

@@ -35,6 +35,7 @@ export const setupGroup: CommandGroup = {
       summary: "List off-site backups available during first-run setup restore",
       method: "POST",
       path: "/api/setup/offsite/list",
+      readOnly: true,
       skipAuth: true,
     }),
     endpointCommand({

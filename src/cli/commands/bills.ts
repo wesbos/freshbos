@@ -107,6 +107,7 @@ export const billsGroup: CommandGroup = {
       summary: "AI-scan an uploaded vendor bill document to extract fields",
       method: "POST",
       path: "/api/bills/scan",
+      readOnly: true,
       options: [{ name: "file-id", type: "string", description: "Uploaded fileSourceId" }],
       bodyMap: { "file-id": "fileSourceId" },
     }),

@@ -137,6 +137,7 @@ export const bankingGroup: CommandGroup = {
       name: "parse-preview",
       summary: "Preview parsed rows of a CSV/OFX bank statement without importing",
       path: "/api/banking/parse-preview",
+      readOnly: true,
     }),
     endpointCommand({
       name: "transfer-suggestions",

@@ -7,6 +7,7 @@ import { fetchList, PAGING_OPTIONS } from "./paging";
 type RouteOpts = {
   skipAuth?: boolean;
   binary?: boolean;
+  readOnly?: boolean;
   sendEmptyObject?: boolean;
   staticQuery?: Record<string, string | number | boolean>;
   options?: Parameters<typeof endpointCommand>[0]["options"];
@@ -76,6 +77,7 @@ export const portalGroup: CommandGroup = {
     ),
     route("download", "POST", "/api/portal/download", "Download a portal document ZIP or PDF", {
       binary: true,
+      readOnly: true,
     }),
     route("comments", "GET", "/api/portal/comments", "List portal document comments", {
       options: [
@@ -566,7 +568,11 @@ export const apiGroup: CommandGroup = {
           };
         }
         return {
-          data: await ctx.client.requestJson(method, endpointPath, { query, body: payload }),
+          data: await ctx.client.requestJson(method, endpointPath, {
+            query,
+            body: payload,
+            allowText: true,
+          }),
         };
       },
     },

@@ -148,6 +148,7 @@ export const backupsGroup: CommandGroup = {
           summary: "Test off-site backup destination credentials (s3 or google_drive)",
           method: "POST",
           path: "/api/backups/offsite/test",
+          readOnly: true,
           options: [
             {
               name: "provider",
@@ -324,6 +325,7 @@ export const adminGroup: CommandGroup = {
       summary: "Run a parameterized admin export (POST /api/admin/export)",
       method: "POST",
       path: "/api/admin/export",
+      readOnly: true,
       sendEmptyObject: true,
       timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     }),

@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -1316,6 +1316,54 @@ describe("output", () => {
 
     await ok(...create, "--date", "2026-04-10");
     expect((await json("files", "list")).data).toHaveLength(1);
+  });
+});
+
+describe("answers", () => {
+  it("never says that a command which only reads may have changed something", async () => {
+    const folder = path.join(dir, "gone");
+    const file = path.join(dir, "statement.csv");
+    writeFileSync(file, "Date,Description,Amount\n");
+    const readers = allCommands(COMMAND_REGISTRY)
+      .filter(({ def }) => !def.mutating && def.endpoints?.[0]?.method === "POST")
+      .map(({ words, def }) => [...words, ...(def.args?.some((a) => a.required) ? [file] : [])]);
+    expect(readers.map((words) => words.join(" "))).toContain("expenses duplicates check");
+    expect(readers).toHaveLength(16);
+    readers.push(["time", "generate-invoice", "--preview"]);
+    for (const words of readers) {
+      respond = () => new Response("", { status: 504 });
+      expect((await cli(...words)).stderr, words.join(" ")).not.toContain("change");
+      mkdirSync(folder);
+      respond = () => {
+        rmSync(folder, { recursive: true, force: true });
+        return Response.json({ data: [] });
+      };
+      const unsaved = await cli(...words, "-o", path.join(folder, "out.json"));
+      expect(unsaved.code, words.join(" ")).toBe(ExitCode.ERROR);
+      expect(unsaved.stderr, words.join(" ")).not.toContain("change");
+    }
+    respond = () => new Response("", { status: 504 });
+    const write = await cli("time", "generate-invoice");
+    expect(write.stderr).toContain("The change may have been made");
+  });
+
+  it("fails when the answer is not JSON, except where text is expected", async () => {
+    const invoice = await seedInvoice(await seedClient("Alpha Studio"), 10);
+    expect((await ok("invoices", "print", "--ids", invoice)).stdout).toContain("<html");
+    respond = () => new Response("<html>Sign in</html>", { status: 200 });
+    const write = await cli("clients", "create", "--organization", "Beta Studio");
+    expect(write.code).toBe(ExitCode.ERROR);
+    expect(write.stdout).toBe("");
+    expect(write.stderr).toContain("Is this a BosBooks server? The change may have been made.");
+    const read = await cli("clients", "get", "1");
+    expect(read.code).toBe(ExitCode.ERROR);
+    expect(read.stderr).toContain("Is this a BosBooks server?");
+    expect(read.stderr).not.toContain("change");
+    expect(await json("api", "request", "POST", "/api/clients")).toEqual({
+      text: "<html>Sign in</html>",
+    });
+    respond = () => new Response(null, { status: 204 });
+    await ok("clients", "delete", "1");
   });
 });
 

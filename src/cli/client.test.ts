@@ -100,15 +100,26 @@ describe("CLI request deadline and retries", () => {
         init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
       });
     const gateway = async () => new Response("<html>", { status: 504 });
-    const refused = async () => new Response('{"error":"Not allowed"}', { status: 502 });
+    const answer = (status: number) => async () =>
+      new Response('{"error":"Not allowed"}', { status });
+    const cut = async () => new Response('{"data":{"sourceId":"1');
     for (const [fetchImpl, unknown] of [
       [timedOut, true],
       [dropped("ECONNRESET"), true],
       [dropped("UND_ERR_SOCKET"), true],
       [gateway, true],
-      [refused, false],
+      [cut, true],
+      [answer(504), true],
+      [answer(524), true],
+      [answer(502), false],
       [dropped("ECONNREFUSED"), false],
       [dropped("ENOTFOUND"), false],
+      [dropped("SELF_SIGNED_CERT_IN_CHAIN"), false],
+      [dropped("CERT_HAS_EXPIRED"), false],
+      [dropped("UNABLE_TO_VERIFY_LEAF_SIGNATURE"), false],
+      [dropped("ERR_TLS_CERT_ALTNAME_INVALID"), false],
+      [dropped("ERR_SSL_WRONG_VERSION_NUMBER"), false],
+      [dropped("ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC"), true],
     ] as const) {
       const client = new BosBooksClient({ baseUrl, timeoutMs: 50, retry: false, fetchImpl });
       for (const method of ["POST", "PUT", "PATCH", "DELETE", "GET"] as const) {
@@ -116,6 +127,22 @@ describe("CLI request deadline and retries", () => {
         expect((err as Error).message.endsWith(warning)).toBe(unknown && method !== "GET");
       }
     }
+  });
+
+  it("refuses a token that no header can hold before it sends anything", async () => {
+    let calls = 0;
+    const client = new BosBooksClient({
+      baseUrl,
+      token: "caf\u00e9-\u20ac",
+      fetchImpl: async () => {
+        calls++;
+        return Response.json({});
+      },
+    });
+    const err = await client.requestJson("POST", "/api/clients").catch((e: Error) => e);
+    expect(err).toMatchObject({ exitCode: ExitCode.USAGE });
+    expect((err as Error).message).not.toMatch(/change|\u20ac/);
+    expect(calls).toBe(0);
   });
 
   it("reports a timeout when an upload's response body stalls", async () => {

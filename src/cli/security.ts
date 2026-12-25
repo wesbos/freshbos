@@ -229,13 +229,17 @@ export function shellQuote(value: string): string {
 }
 
 export function withRetryWarning(message: string): string {
-  return `${message.replace(/\.$/, "")}. The change may have been made. Check before you retry.`;
+  const sentence = /[.?!]$/.test(message) ? message : `${message}.`;
+  return `${sentence} The change may have been made. Check before you retry.`;
 }
 
 /** Pre-validate header values against control characters so errors never echo secret tokens or cookies. */
 export function validateHeaderValue(value: string, label: string): void {
   if (hasControlChars(value)) {
     throw new CliError(`Invalid ${label}: must not contain control characters`, ExitCode.USAGE);
+  }
+  if (/[^\u0000-\u00ff]/.test(value)) {
+    throw new CliError(`Invalid ${label}: must contain only Latin-1 characters`, ExitCode.USAGE);
   }
 }
 

@@ -58,6 +58,8 @@ async function withInvoiceNumbers(ctx: CommandContext, entries: Row[]): Promise<
   }));
 }
 
+const isPreview = (body: Record<string, unknown>) => body.preview === true;
+
 export const projectsGroup: CommandGroup = {
   name: "projects",
   aliases: ["project"],
@@ -105,6 +107,7 @@ export const projectsGroup: CommandGroup = {
           name: "generate-invoice",
           action: "generate_invoice",
           summary: "Generate an invoice from unbilled time/expenses on a project",
+          readOnly: isPreview,
         },
         ...archiveLifecycleActions("project"),
       ],
@@ -320,6 +323,7 @@ export const timeGroup: CommandGroup = {
             },
           ],
           optionMap: { from: "dateFrom", to: "dateTo", layout: "format" },
+          readOnly: true,
         },
         {
           name: "generate-invoice",
@@ -352,6 +356,7 @@ export const timeGroup: CommandGroup = {
             preview: "preview",
             layout: "format",
           },
+          readOnly: isPreview,
         },
         {
           name: "copy-previous-week",

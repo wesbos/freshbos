@@ -43,6 +43,8 @@ export type RequestOpts = {
   skipAuth?: boolean;
   /** Default timeout for long-running requests (honored only when the user did not set --timeout). */
   timeoutMs?: number;
+  readOnly?: boolean;
+  allowText?: boolean;
 };
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
@@ -52,6 +54,7 @@ const MAX_ERROR_READ_BYTES = 65_536;
 const MAX_ERROR_DETAILS_CHARS = 2_048;
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const UNKNOWN_OUTCOME_STATUSES = new Set([502, 504, 520, 524]);
+const GATEWAY_TIMEOUT_STATUSES = new Set([504, 524]);
 const NEVER_CONNECTED_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
@@ -60,6 +63,8 @@ const NEVER_CONNECTED_CODES = new Set([
   "ENETUNREACH",
   "UND_ERR_CONNECT_TIMEOUT",
 ]);
+const TLS_REFUSED_CODE =
+  /^(CERT_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|HOSTNAME_MISMATCH|ERR_TLS_CERT_|ERR_SSL_(?!.*BAD_RECORD_MAC))/;
 export const MISSING_URL_MESSAGE =
   'No BosBooks server URL configured. Pass --url <url>, set BOSBOOKS_URL, or run "bosbooks config set url <url>".';
 const RETRYABLE_NETWORK_CODES = new Set([
@@ -375,14 +380,16 @@ function isRedirectFetchError(err: unknown): boolean {
   return msg.includes("redirect") || causeMsg.includes("redirect");
 }
 
-function networkError(err: unknown, url: string, method: string): CliError {
+function networkError(err: unknown, url: string, write: boolean): CliError {
   const message = formatNetworkError(err, url);
+  const code = networkErrorCode(err) ?? "";
   const unsent =
-    method === "GET" ||
-    isRedirectFetchError(err) ||
-    NEVER_CONNECTED_CODES.has(networkErrorCode(err) ?? "");
-  return new CliError(unsent ? message : withRetryWarning(message), ExitCode.NETWORK);
+    isRedirectFetchError(err) || NEVER_CONNECTED_CODES.has(code) || TLS_REFUSED_CODE.test(code);
+  return new CliError(write && !unsent ? withRetryWarning(message) : message, ExitCode.NETWORK);
 }
+
+const isWrite = (method: string, opts?: { readOnly?: boolean }) =>
+  method !== "GET" && !opts?.readOnly;
 
 function formatNetworkError(err: unknown, url: string): string {
   const safeUrl = redactUrl(url);
@@ -566,9 +573,10 @@ export class BosBooksClient {
     url: string,
     init: RequestInit,
     timeoutMs: number,
-    opts?: { streamingBody?: boolean },
+    opts?: { streamingBody?: boolean; readOnly?: boolean },
   ): Promise<Response> {
     const method = (init.method ?? "GET").toUpperCase();
+    const write = isWrite(method, opts);
     const canRetry = this.retry && method === "GET" && this.maxRetries > 0;
     const totalAttempts = canRetry ? this.maxRetries + 1 : 1;
     const redirectMode: RequestRedirect = opts?.streamingBody ? "error" : "manual";
@@ -610,7 +618,7 @@ export class BosBooksClient {
             continue;
           }
         }
-        throw networkError(err, url, method);
+        throw networkError(err, url, write);
       }
 
       this.logLine(`< ${res.status} ${res.statusText}`);
@@ -678,30 +686,40 @@ export class BosBooksClient {
         } else if (text) {
           details = capDetails(text);
         }
-        if (method !== "GET" && message === fallback && UNKNOWN_OUTCOME_STATUSES.has(res.status)) {
+        const unknownOutcome =
+          message === fallback ? UNKNOWN_OUTCOME_STATUSES : GATEWAY_TIMEOUT_STATUSES;
+        if (write && unknownOutcome.has(res.status)) {
           message = withRetryWarning(message);
         }
         throw new CliError(message, statusToExitCode(res.status), { status: res.status, details });
       }
-      if (method !== "GET") this.changeMade = true;
+      if (write) this.changeMade = true;
       return res;
     }
 
     throw new CliError(`Request failed reaching ${redactUrl(url)}`, ExitCode.NETWORK);
   }
 
-  private async readJsonResponse<T>(res: Response, url: string, method: HttpMethod): Promise<T> {
+  private async readJsonResponse<T>(
+    res: Response,
+    url: string,
+    method: HttpMethod,
+    opts?: Pick<RequestOpts, "readOnly" | "allowText">,
+  ): Promise<T> {
+    const write = isWrite(method, opts);
     let text: string;
     try {
       text = await res.text();
     } catch (err) {
-      throw networkError(err, url, method);
+      throw networkError(err, url, write);
     }
-    if (!text) return {} as T;
+    if (!text.trim()) return {} as T;
     try {
       return JSON.parse(text) as T;
     } catch {
-      return { text } as T;
+      if (opts?.allowText) return { text } as T;
+      const message = `The answer from ${redactUrl(url)} is not valid JSON. Is this a BosBooks server?`;
+      throw new CliError(write ? withRetryWarning(message) : message);
     }
   }
 
@@ -732,8 +750,9 @@ export class BosBooksClient {
         body: hasBody ? JSON.stringify(opts.body) : undefined,
       },
       this.resolveTimeoutMs(opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      { readOnly: opts?.readOnly },
     );
-    return this.readJsonResponse<T>(res, url, method);
+    return this.readJsonResponse<T>(res, url, method, opts);
   }
 
   async requestBinary(
@@ -771,6 +790,7 @@ export class BosBooksClient {
         body: hasBody ? JSON.stringify(opts.body) : undefined,
       },
       this.resolveTimeoutMs(opts?.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS),
+      { readOnly: opts?.readOnly },
     );
 
     const contentType = res.headers.get("content-type") ?? undefined;
@@ -789,7 +809,7 @@ export class BosBooksClient {
     try {
       buf = new Uint8Array(await res.arrayBuffer());
     } catch (err) {
-      throw networkError(err, url, method);
+      throw networkError(err, url, isWrite(method, opts));
     }
     return {
       bytes: buf,
@@ -808,6 +828,7 @@ export class BosBooksClient {
       query?: RequestOpts["query"];
       method?: "POST" | "PUT";
       timeoutMs?: number;
+      readOnly?: boolean;
     },
   ): Promise<T> {
     const method = opts?.method ?? "POST";
@@ -854,9 +875,9 @@ export class BosBooksClient {
       url,
       init,
       this.resolveTimeoutMs(opts?.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS),
-      { streamingBody: true },
+      { streamingBody: true, readOnly: opts?.readOnly },
     );
-    return this.readJsonResponse<T>(res, url, method);
+    return this.readJsonResponse<T>(res, url, method, opts);
   }
 
   async uploadRaw<T = unknown>(
