@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
   closeSync,
   constants,
@@ -44,9 +45,13 @@ export type CliConfigFile = {
 const DEFAULT_PROFILE = "default";
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+function envValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  return [env[`BOSBOOKS_${key}`], env[`FRESHBOS_${key}`]].find((value) => value?.trim());
+}
+
 export function defaultConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  const explicit = env.BOSBOOKS_CONFIG ?? env.FRESHBOS_CONFIG;
-  if (explicit && explicit.trim()) return path.resolve(explicit.trim());
+  const explicit = envValue(env, "CONFIG");
+  if (explicit) return path.resolve(explicit.trim());
   const xdg = env.XDG_CONFIG_HOME;
   const base = xdg && xdg.trim() ? xdg.trim() : path.join(homedir(), ".config");
   return path.join(base, "bosbooks", "config.json");
@@ -169,6 +174,19 @@ function resolveTargetConfigPath(configPath: string): string {
     // Path does not exist yet or cannot be lstat'd; use configPath directly.
   }
   return configPath;
+}
+
+export function assertConfigWritable(configPath: string): void {
+  let dir = path.resolve(path.dirname(resolveTargetConfigPath(configPath)));
+  while (!existsSync(dir)) dir = path.dirname(dir);
+  try {
+    accessSync(dir, constants.W_OK | constants.X_OK);
+  } catch {
+    throw new CliError(
+      `Can't save to the CLI config file "${configPath}": the folder "${dir}" is not writable`,
+      ExitCode.ERROR,
+    );
+  }
 }
 
 export function saveConfig(configPath: string, config: CliConfigFile): void {
@@ -307,11 +325,7 @@ export function resolveProfileName(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const raw =
-    global.profile?.trim() ||
-    env.BOSBOOKS_PROFILE?.trim() ||
-    env.FRESHBOS_PROFILE?.trim() ||
-    config.activeProfile ||
-    DEFAULT_PROFILE;
+    global.profile?.trim() || envValue(env, "PROFILE") || config.activeProfile || DEFAULT_PROFILE;
   return validateProfileName(raw);
 }
 
@@ -340,7 +354,7 @@ function validFormat(v: string | undefined): OutputFormat | undefined {
 }
 
 function parseTimeoutEnv(raw: string | undefined): number | undefined {
-  if (!raw || !raw.trim()) return undefined;
+  if (!raw) return undefined;
   return parseTimeoutMs(raw, "BOSBOOKS_TIMEOUT");
 }
 
@@ -365,7 +379,7 @@ export function resolveConnection(
   const profileName = resolveProfileName(cfg, global, env);
   const profile = getProfile(cfg, profileName);
 
-  const rawUrl = global.url || env.BOSBOOKS_URL || env.FRESHBOS_URL || profile.url || "";
+  const rawUrl = global.url || envValue(env, "URL") || profile.url || "";
   const url = rawUrl.trim().replace(/\/+$/, "");
 
   // Bind saved profile credentials strictly to the profile's own origin.
@@ -375,8 +389,8 @@ export function resolveConnection(
     resolvedOrigin && profileOrigin && resolvedOrigin === profileOrigin,
   );
 
-  const explicitToken = global.token || env.BOSBOOKS_TOKEN || env.FRESHBOS_TOKEN || undefined;
-  const explicitCookie = global.cookie || env.BOSBOOKS_COOKIE || env.FRESHBOS_COOKIE || undefined;
+  const explicitToken = global.token || envValue(env, "TOKEN");
+  const explicitCookie = global.cookie || envValue(env, "COOKIE");
   // When any explicit credential is supplied, do not mix in saved profile credentials.
   const hasExplicitAuth = Boolean(explicitToken || explicitCookie);
 
@@ -387,19 +401,16 @@ export function resolveConnection(
 
   const business =
     global.business ||
-    env.BOSBOOKS_BUSINESS ||
-    env.FRESHBOS_BUSINESS ||
+    envValue(env, "BUSINESS") ||
     (sameOriginAsProfile ? profile.business : undefined) ||
     undefined;
 
   const format =
-    global.format ||
-    validFormat(env.BOSBOOKS_FORMAT ?? env.FRESHBOS_FORMAT) ||
-    validFormat(profile.format);
+    global.format || validFormat(envValue(env, "FORMAT")) || validFormat(profile.format);
 
   const allowInsecureHttp = allowsInsecureHttp(global, env);
 
-  const timeoutMs = global.timeout ?? parseTimeoutEnv(env.BOSBOOKS_TIMEOUT ?? env.FRESHBOS_TIMEOUT);
+  const timeoutMs = global.timeout ?? parseTimeoutEnv(envValue(env, "TIMEOUT"));
 
   return {
     profileName,

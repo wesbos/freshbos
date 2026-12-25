@@ -1,0 +1,203 @@
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../server/test-utils";
+import type { FetchLike } from "./client";
+import { runCli } from "./index";
+import { ExitCode } from "./types";
+import type { IoStreams } from "./types";
+
+const URL_FLAGS = ["--url", "https://books.example.com"];
+
+let server: ReturnType<typeof createTestApp>;
+let dir: string;
+let requests: string[];
+let afterRequest: (() => void) | undefined;
+
+async function cli(argv: string[], opts: { tty?: boolean; fetchImpl?: FetchLike } = {}) {
+  let stdout = "";
+  let stderr = "";
+  const serverFetch: FetchLike = async (url, init) => {
+    requests.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
+    const res = await server.app.request(url, init);
+    afterRequest?.();
+    return res;
+  };
+  const io: IoStreams = {
+    stdout: (chunk) => {
+      stdout += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf-8");
+    },
+    stderr: (chunk) => {
+      stderr += chunk;
+    },
+    stdinText: async () => `${TEST_OWNER.password}\n`,
+    isStdoutTty: Boolean(opts.tty),
+  };
+  const code = await runCli(argv, {
+    configPath: path.join(dir, "config.json"),
+    fetchImpl: opts.fetchImpl ?? serverFetch,
+    io,
+    env: {},
+  });
+  return { code, stdout, stderr };
+}
+
+const CREATE = ["clients", "create", "--organization", "Alpha Studio"];
+
+async function clientCount(): Promise<number> {
+  const res = await cli(["clients", "list", "--all", "-q"]);
+  expect(res.code, res.stderr).toBe(ExitCode.OK);
+  return res.stdout.split("\n").filter(Boolean).length;
+}
+
+beforeEach(async () => {
+  server = createTestApp();
+  dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-global-"));
+  requests = [];
+  afterRequest = undefined;
+  const setup = JSON.stringify({ business: TEST_BUSINESS, owner: TEST_OWNER });
+  for (const argv of [
+    ["setup", "init", "-d", setup],
+    ["auth", "login", "-u", TEST_OWNER.email, "--password-stdin", "--mint-token", "global"],
+  ]) {
+    const res = await cli([...URL_FLAGS, ...argv]);
+    expect(res.code, res.stderr).toBe(ExitCode.OK);
+  }
+});
+
+afterEach(() => {
+  server.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("--output", () => {
+  it("refuses a target it can't write before it sends the change", async () => {
+    const readOnly = path.join(dir, "read-only");
+    mkdirSync(readOnly);
+    chmodSync(readOnly, 0o500);
+    const targets: [string, string][] = [
+      [path.join(dir, "missing", "out.json"), path.join(dir, "missing")],
+      [path.join(dir, "new-folder/"), path.join(dir, "new-folder")],
+      [dir, "it is a folder"],
+      [path.join(dir, "config.json", "out.json"), path.join(dir, "config.json")],
+      [path.join(dir, "a".repeat(300)), "ENAMETOOLONG"],
+    ];
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      targets.push([path.join(readOnly, "out.json"), readOnly]);
+    }
+    requests = [];
+    for (const [target, named] of targets) {
+      const res = await cli([...CREATE, "-o", target]);
+      expect(res.code, target).toBe(ExitCode.USAGE);
+      expect(JSON.parse(res.stderr).error).toContain(named);
+      expect(res.stderr).not.toContain(".bosbooks.tmp");
+    }
+    expect(requests).toEqual([]);
+    expect(await clientCount()).toBe(0);
+  });
+
+  it("prints the result and says the change was made when the file can't be saved after it", async () => {
+    const folder = path.join(dir, "gone");
+    mkdirSync(folder);
+    afterRequest = () => rmSync(folder, { recursive: true, force: true });
+    const target = path.join(folder, "out.json");
+
+    const created = await cli([...CREATE, "-o", target]);
+    expect(created.code).toBe(ExitCode.ERROR);
+    expect(JSON.parse(created.stdout).data.organization).toBe("Alpha Studio");
+    const { error } = JSON.parse(created.stderr);
+    expect(error).toContain(target);
+    expect(error).toContain("The change was made");
+    expect(error).not.toContain(".bosbooks.tmp");
+
+    mkdirSync(folder);
+    const listed = await cli(["clients", "list", "-o", target]);
+    expect(listed.code).toBe(ExitCode.ERROR);
+    expect(listed.stdout).toBe("");
+    expect(listed.stderr).not.toContain("The change was made");
+    afterRequest = undefined;
+    expect(await clientCount()).toBe(1);
+  });
+
+  it("treats /dev/stdout like -", async () => {
+    const plain = await cli(["clients", "list", "-o", "-"]);
+    const device = await cli(["clients", "list", "-o", "/dev/stdout"]);
+    expect(device).toEqual(plain);
+    expect(JSON.parse(device.stdout)).toHaveProperty("data");
+  });
+
+  it("saves a completion script", async () => {
+    const target = path.join(dir, "completion.zsh");
+    const printed = await cli(["completion", "zsh"], { tty: true });
+    const saved = await cli(["completion", "zsh", "-o", target]);
+    expect(saved.stdout).toBe("");
+    expect(readFileSync(target, "utf-8")).toBe(printed.stdout);
+    expect(printed.stdout).toMatch(/^#compdef bosbooks[\s\S]*freshbos\n$/);
+  });
+
+  it("replaces an existing file and leaves no temporary file", async () => {
+    const target = path.join(dir, "out.json");
+    for (let i = 0; i < 2; i++) {
+      expect((await cli(["clients", "list", "-o", target])).code).toBe(ExitCode.OK);
+    }
+    expect(JSON.parse(readFileSync(target, "utf-8"))).toHaveProperty("data");
+    expect(readdirSync(dir).sort()).toEqual(["config.json", "out.json"]);
+  });
+});
+
+describe("global flags", () => {
+  it("refuses a blank value for every flag that takes one", async () => {
+    requests = [];
+    for (const [flag, long] of [
+      ["-p", "--profile"],
+      ["-b", "--business"],
+      ["--url", "--url"],
+      ["--token", "--token"],
+      ["--cookie", "--cookie"],
+      ["-o", "--output"],
+      ["-d", "--data"],
+      ["--data-file", "--data-file"],
+      ["-s", "--set"],
+      ["--fields", "--fields"],
+    ] as const) {
+      for (const blank of ["", "  "]) {
+        const res = await cli([flag, blank, ...CREATE]);
+        expect(res.code, flag).toBe(ExitCode.USAGE);
+        expect(JSON.parse(res.stderr).error).toBe(`${long} is blank. Pass a value or leave it out`);
+      }
+    }
+    for (const command of [["doctor"], ["commands"], ["config", "get"]]) {
+      expect((await cli(["-b", "", ...command])).code).toBe(ExitCode.USAGE);
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it("keeps server text from controlling the terminal through stderr", async () => {
+    const hostile = "next\u001b]0;title\u0007\u001b[2J\u009b31m\u202e\rpage";
+    const reply = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json", "Set-Cookie": "session=temp; Path=/" },
+      });
+    const report = await cli(["reports", "run", "audit-log"], {
+      tty: true,
+      fetchImpl: async () => reply({ columns: [], rows: [], nextCursor: hostile }),
+    });
+    const login = await cli(
+      ["auth", "login", "-u", "a", "--password", "b", "--mint-token", "c", "--no-save"],
+      {
+        tty: true,
+        fetchImpl: async (url) =>
+          url.endsWith("/logout")
+            ? reply({ error: hostile }, 500)
+            : reply({ ok: true, authenticated: true, token: "minted" }),
+      },
+    );
+    for (const { stderr } of [report, login]) {
+      expect(stderr).toContain("page");
+      expect(stderr.endsWith("\n")).toBe(true);
+      expect(stderr).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e]/);
+    }
+  });
+});

@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
   closeSync,
   constants,
   createWriteStream,
+  existsSync,
   fsyncSync,
   linkSync,
   lstatSync,
@@ -16,11 +18,13 @@ import {
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { isatty } from "node:tty";
 import { csvCell } from "../shared/csv";
 import {
   escapeControlCharsForTtyJson,
   sanitizeDownloadFilename,
   sanitizeTerminalText,
+  withRetryWarning,
 } from "./security";
 import type { BinaryPayload, CommandResult, GlobalOptions, IoStreams, OutputFormat } from "./types";
 import { CliError, ExitCode } from "./types";
@@ -436,6 +440,73 @@ function isNonRegularTarget(targetPath: string): boolean {
   }
 }
 
+function isTerminal(targetPath: string): boolean {
+  try {
+    if (!statSync(targetPath).isCharacterDevice()) return false;
+    const fd = openSync(targetPath, constants.O_WRONLY | constants.O_NOCTTY);
+    try {
+      return isatty(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+export function assertOutputWritable(output: string): void {
+  if (output === "-") return;
+  const refuse = (reason: string) =>
+    new CliError(`Can't write to --output "${output}": ${reason}`, ExitCode.USAGE);
+  const resolved = path.resolve(output);
+  let dir = path.dirname(resolved);
+  let statError: string | undefined;
+  try {
+    const target = statSync(output);
+    if (target.isDirectory()) throw refuse("it is a folder");
+    if (!target.isFile()) {
+      try {
+        if (target.isCharacterDevice()) {
+          closeSync(openSync(output, constants.O_WRONLY | constants.O_NOCTTY));
+        } else {
+          accessSync(output, constants.W_OK);
+        }
+      } catch {
+        throw refuse("it is not writable");
+      }
+      return;
+    }
+    dir = path.dirname(realpathSync(output));
+  } catch (err) {
+    if (err instanceof CliError) throw err;
+    statError = (err as NodeJS.ErrnoException).code;
+    if (output.endsWith("/") || output.endsWith(path.sep)) dir = resolved;
+  }
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    throw refuse(`the folder "${dir}" does not exist`);
+  }
+  try {
+    accessSync(dir, constants.W_OK | constants.X_OK);
+  } catch {
+    throw refuse(`the folder "${dir}" is not writable`);
+  }
+  if (statError && statError !== "ENOENT") throw refuse(statError);
+}
+
+async function saveToFile(
+  targetPath: string,
+  binary: BinaryPayload,
+  opts: { overwrite: boolean },
+): Promise<number> {
+  try {
+    return await writeBinaryFile(targetPath, binary, opts);
+  } catch (err) {
+    if (err instanceof CliError) throw err;
+    const reason = (err as Error).message.split(", ")[0];
+    throw new CliError(`Could not write to "${targetPath}": ${reason}`, ExitCode.ERROR);
+  }
+}
+
 async function writeBinaryFile(
   rawTargetPath: string,
   binary: BinaryPayload,
@@ -604,15 +675,21 @@ export async function renderResult(
   format: OutputFormat,
   global: GlobalOptions,
   io: IoStreams,
+  changeMade = false,
 ): Promise<void> {
   if (result.binary) {
+    const fail = (err: unknown): never => {
+      throw changeMade && err instanceof CliError
+        ? new CliError(withRetryWarning(err.message), err.exitCode)
+        : err;
+    };
     const outPath = global.output;
-    if (outPath === "-" || outPath === "/dev/stdout") {
-      await writeBinaryToStdout(result.binary, io);
+    if (outPath === "-") {
+      await writeBinaryToStdout(result.binary, io).catch(fail);
       return;
     }
     if (outPath) {
-      const byteLength = await writeBinaryFile(outPath, result.binary, { overwrite: true });
+      const byteLength = await saveToFile(outPath, result.binary, { overwrite: true }).catch(fail);
       const meta = {
         ok: true,
         output: outPath,
@@ -629,11 +706,11 @@ export async function renderResult(
       return;
     }
     if (!io.isStdoutTty) {
-      await writeBinaryToStdout(result.binary, io);
+      await writeBinaryToStdout(result.binary, io).catch(fail);
       return;
     }
     const target = sanitizeDownloadFilename(result.binary.filename);
-    const byteLength = await writeBinaryFile(target, result.binary, { overwrite: false });
+    const byteLength = await saveToFile(target, result.binary, { overwrite: false }).catch(fail);
     io.stdout(`Saved ${byteLength} bytes to ${sanitizeTerminalText(target)}\n`);
     return;
   }
@@ -649,11 +726,24 @@ export async function renderResult(
   const isDryRun = isPlainRecord(result.data) && result.data.dryRun === true;
   if (global.output && global.output !== "-" && !isDryRun) {
     let text = "";
-    const fileIo: IoStreams = { ...io, stdout: (chunk) => (text += chunk), isStdoutTty: false };
-    await renderData(result, format, global, fileIo);
+    const fileIo: IoStreams = {
+      ...io,
+      stdout: (chunk) => (text += chunk),
+      isStdoutTty: isTerminal(global.output),
+    };
+    renderData(result, format, global, fileIo);
     const bytes = new TextEncoder().encode(text);
-    await writeBinaryFile(global.output, { bytes }, { overwrite: true });
-    io.stderr(`Saved ${bytes.byteLength} bytes to ${sanitizeTerminalText(global.output)}\n`);
+    try {
+      await saveToFile(global.output, { bytes }, { overwrite: true });
+    } catch (err) {
+      if (!changeMade) throw err;
+      renderData(result, format, global, { ...io, stderr: () => undefined });
+      throw new CliError(
+        `${(err as Error).message}. The change was made and its result is on stdout. Don't run the command again.`,
+        ExitCode.ERROR,
+      );
+    }
+    io.stderr(`Saved ${bytes.byteLength} bytes to ${global.output}\n`);
     return;
   }
   renderData(result, format, global, io);
@@ -700,10 +790,10 @@ function renderData(
     picked?.missing ??
     (located && list?.length ? fields.filter((field) => !hasField(located, field)) : []);
   if (missing.length > 0) {
-    io.stderr(`No such field in the output: ${missing.map(sanitizeTerminalText).join(", ")}\n`);
+    io.stderr(`No such field in the output: ${missing.join(", ")}\n`);
   }
   if (rows && result.rowsNote && ["table", "csv", "jsonl"].includes(format)) {
-    io.stderr(`${sanitizeTerminalText(result.rowsNote)}\n`);
+    io.stderr(`${result.rowsNote}\n`);
   }
 
   switch (format) {

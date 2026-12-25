@@ -35,6 +35,13 @@ bosbooks doctor
 
 > **Security note**: Avoid passing passwords or tokens directly on the command line (`--password`, `--token`) in shared or logged environments. Prefer `BOSBOOKS_TOKEN` in the environment, `--token-stdin`, `--password-stdin`, `config set token -`, interactive TTY prompts, or `--data @-`.
 
+`auth tokens create` prints the new token in every format, because the server shows it only once. With `-q`, it prints only the token. `auth login --mint-token <name> --no-save -q` does the same:
+
+```bash
+TOKEN=$(printf '%s\n' "$BOSBOOKS_PASSWORD" | bosbooks auth login \
+  --identifier owner@example.com --password-stdin --mint-token "ci" --no-save -q)
+```
+
 Saved credentials are stored in `~/.config/bosbooks/config.json` with atomic `0600` file permissions and are bound strictly to the profile's URL origin (passing `--url` to another host never sends your saved profile token there). Cleartext `http://` is permitted only for loopback addresses (`localhost`, `127.0.0.1`, `[::1]`) unless `--allow-insecure-http` (or `BOSBOOKS_ALLOW_INSECURE_HTTP=1`) is explicitly set.
 
 ### Two-factor sign-in
@@ -50,7 +57,15 @@ Without a code, `auth login` exits with code `3` and does not change the saved p
 
 ### Check and end a sign-in
 
-`bosbooks doctor` exits with a non-zero code when it sends a token or cookie and the server does not accept it as a sign-in.
+`bosbooks doctor` checks the URL, the server's health and the sign-in. It exits with `0` only when it prints `ok: true`:
+
+- `2`: the server URL is missing or not valid.
+- `8`: the health check failed.
+- `3`: the server rejected the token or cookie.
+
+A healthy server with no saved credentials is `ok: true`.
+
+`bosbooks auth login --no-save` without `--mint-token` only checks the password: it signs the session out again.
 
 `bosbooks auth logout` ends the session cookie that it sends, then clears that cookie from the profile. It does not revoke tokens:
 
@@ -83,7 +98,7 @@ bosbooks backups download --grant "$GRANT" -o backup.sql
 | `--include-raw`         | —                                | Keep `rawJson` payloads, page extras such as `recent`, and `...Json` list columns                   |
 | `-q, --quiet`           | —                                | Print IDs only (equivalent to `--format ids`)                                                       |
 | `--dry-run`             | —                                | Print redacted HTTP request without executing writes                                                |
-| `-o, --output <path>`   | —                                | Save the output to a file (`-` for stdout); any command, any format                                 |
+| `-o, --output <path>`   | —                                | Save the output to a file (`-` for stdout) in a folder that exists                                  |
 | `-d, --data <json>`     | —                                | Request body JSON string, `@file.json`, or `@-` (stdin)                                             |
 | `--data-file <path>`    | —                                | Read JSON request body from file                                                                    |
 | `-s, --set <k=v>`       | —                                | Set a body field (dotted paths, array indices like `lines.0.unitCost=5`, JSON literals; repeatable) |
@@ -91,6 +106,16 @@ bosbooks backups download --grant "$GRANT" -o backup.sql
 | `--no-retry`            | —                                | Do not retry `GET` requests                                                                         |
 | `--allow-insecure-http` | `BOSBOOKS_ALLOW_INSECURE_HTTP=1` | Allow non-loopback `http://`                                                                        |
 | `--verbose`             | —                                | Log redacted HTTP method, URL, and status to stderr                                                 |
+
+A blank value for a global flag is an error (exit code `2`), so an unset shell variable can't send a change to the wrong business or server. A blank environment variable counts as unset.
+
+### Save the output to a file
+
+`-o` works with every command that prints data, in any format. The CLI checks the path before it sends a request. If the folder does not exist or is not writable, or if the path is a folder, the CLI exits with code `2` and changes nothing.
+
+If the file can't be saved after a change (for example, the disk is full), the CLI prints the result to stdout, says on stderr that the change was made, and exits with code `1`. Don't run the command again.
+
+Files are written in one step with `0600` permissions. `-o /dev/stdout` is the same as `-o -`.
 
 ### Timeouts and retries
 
@@ -104,6 +129,8 @@ The CLI tries a `GET` request up to three times after:
 It does not retry a refused connection, a failed DNS lookup or a response that stops part-way.
 
 If the server sends `Retry-After`, the CLI waits at least that long. If the wait would pass the time limit, the CLI stops and reports the last error. `POST`, `PUT`, `PATCH` and `DELETE` requests are sent once and never retried.
+
+If one of those requests times out or its connection drops, the server may still have done the work. The error then ends with `The change may have been made. Check before you retry.`
 
 Legacy `FRESHBOS_*` environment variables are also accepted as fallbacks.
 

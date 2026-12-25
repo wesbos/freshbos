@@ -62,6 +62,16 @@ describe("CLI profile configuration, origin-binding and integrity", () => {
       expect(fromLegacyEnv.url).toBe("https://legacy.example.com");
       expect(fromLegacyEnv.token).toBe("legacy-tok");
 
+      const blankEnv = resolveConnection(cfgPath, baseGlobal(), {
+        BOSBOOKS_URL: " ",
+        BOSBOOKS_TOKEN: "",
+        BOSBOOKS_BUSINESS: " ",
+        BOSBOOKS_PROFILE: "",
+        BOSBOOKS_FORMAT: "",
+        FRESHBOS_FORMAT: "csv",
+      });
+      expect(blankEnv).toEqual({ ...fromProfile, format: "csv" });
+
       const fromFlags = resolveConnection(
         cfgPath,
         baseGlobal({ url: "https://flag.example.com/", token: "flag-tok", format: "csv" }),

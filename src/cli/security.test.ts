@@ -310,7 +310,7 @@ describe("CLI security and reliability hardening", () => {
         const pathname = new URL(url).pathname;
         calls.push(`${init?.method ?? "GET"} ${pathname}`);
         if (pathname === "/api/auth/login") {
-          return jsonRes({ ok: true }, 200, {
+          return jsonRes({ ok: true, authenticated: true }, 200, {
             "Set-Cookie": "bosbooks_session=temp-sess; Path=/; HttpOnly",
           });
         }
@@ -632,8 +632,9 @@ describe("CLI security and reliability hardening", () => {
           configPath: cfgPath,
           io: capDocUserinfo.io,
         }),
-      ).toBe(ExitCode.OK);
+      ).toBe(ExitCode.USAGE);
       expect(capDocUserinfo.getStdout()).not.toContain("DOC_SECRET");
+      expect(capDocUserinfo.getStderr()).not.toContain("DOC_SECRET");
 
       let seenDocAuth = "";
       const capDocStdin = makeIo({ stdin: "STDIN_DOC_TOKEN\n" });
