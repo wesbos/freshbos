@@ -90,7 +90,12 @@ import {
   users,
 } from "../../db/schema";
 import { sendEmail } from "../services/email-service";
-import { expenseAmountsIncludeTax, getBusinessProfile, readSettings } from "../settings-store";
+import {
+  expenseAmountsIncludeTax,
+  getBusinessProfile,
+  readSettings,
+  writeSettingsSection,
+} from "../settings-store";
 import { normalizeDocumentLanguage } from "../../shared/document-i18n";
 import {
   applyClientRemindersToOpenInvoices,
@@ -168,6 +173,7 @@ import {
 import type { PaymentSchedule } from "../../shared/payment-schedule";
 import {
   creditRefunds,
+  creditSentStatus,
   isMoneyOnAccountCreditType,
   isOverpaymentCreditType,
   isPrepaymentCreditType,
@@ -519,6 +525,23 @@ function serviceExtras(rawJson: unknown): {
     tax1: str(raw.tax1),
     tax2: str(raw.tax2),
   };
+}
+
+/** Settings → Time Tracking → Default services for new projects: the service ids. */
+function newProjectServiceIds(db: DatabaseClient): string[] {
+  const tt = (readSettings(db) as Record<string, unknown>)["time-tracking"];
+  return isRecord(tt) && Array.isArray(tt.defaultProjectServiceIds)
+    ? tt.defaultProjectServiceIds.map(String)
+    : [];
+}
+
+/** FreshBooks: a service's "Automatically add this service to all new projects", kept in that list. */
+function setAddToProjects(db: DatabaseClient, sourceId: string, on: unknown): void {
+  const ids = newProjectServiceIds(db);
+  if (on === undefined || Boolean(on) === ids.includes(sourceId)) return;
+  writeSettingsSection(db, "time-tracking", {
+    defaultProjectServiceIds: on ? [...ids, sourceId] : ids.filter((id) => id !== sourceId),
+  });
 }
 
 function withSafeRaw<T extends { rawJson?: unknown }>(row: T): T {
@@ -3147,12 +3170,14 @@ function listResourcesUnpaged(
       const rows = db.select().from(services).orderBy(asc(services.name), asc(services.id)).all();
       const rates = db.select().from(serviceRates).all();
       const rateBySvc = new Map(rates.map((rt) => [rt.serviceSourceId, rt]));
+      const addedToProjects = new Set(newProjectServiceIds(db));
       return applyCommonFilters(
         rows.map((r) => {
           const rt = rateBySvc.get(r.sourceId);
           return {
             ...r,
             ...serviceExtras(r.rawJson),
+            addToProjects: addedToProjects.has(r.sourceId),
             title: r.name,
             rate: rt?.amount ?? "0.00",
             amount: rt?.amount ?? "0.00",
@@ -3923,6 +3948,7 @@ export function getResource(
       return {
         ...svc,
         ...serviceExtras(svc.rawJson),
+        addToProjects: newProjectServiceIds(db).includes(sourceId),
         title: svc.name,
         rate: rateRow?.amount ?? "0.00",
         amount: rateRow?.amount ?? "0.00",
@@ -6173,6 +6199,24 @@ function linkTimeEntriesToInvoice(
     if (te.projectSourceId) touched.add(te.projectSourceId);
   }
   return touched;
+}
+
+/** Records that a credit was sent. One the client has viewed stays Viewed. False when it's gone. */
+function markCreditSent(db: DatabaseClient, sourceId: string): boolean {
+  const credit = db.select().from(creditNotes).where(eq(creditNotes.sourceId, sourceId)).get();
+  if (!credit) return false;
+  if (creditSentStatus(credit)) return true;
+  const raw = isRecord(credit.rawJson) ? credit.rawJson : {};
+  db.update(creditNotes)
+    .set({
+      status: "sent",
+      displayStatus: "sent",
+      v3Status: "sent",
+      rawJson: { ...raw, status: "sent", display_status: "sent" },
+    })
+    .where(eq(creditNotes.sourceId, sourceId))
+    .run();
+  return true;
 }
 
 const DOCUMENT_NAMES: Partial<Record<ResourceName, string>> = {
@@ -9385,6 +9429,7 @@ function createTypedResourceImpl(
           },
         })
         .run();
+      setAddToProjects(db, sourceId, body.addToProjects);
       return getResource(db, "services", sourceId);
     }
 
@@ -12194,6 +12239,7 @@ function updateTypedResourceImpl(
         .set({ name, billable, visibilityState, rawJson: nextRaw })
         .where(eq(services.sourceId, sourceId))
         .run();
+      setAddToProjects(db, sourceId, body.addToProjects);
       if (body.rate !== undefined || body.amount !== undefined) {
         const currency = str(body.currencyCode ?? body.currency_code) ?? baseCurrency;
         const rateVal = checkedFmt2(body.rate ?? body.amount, currency);
@@ -14707,6 +14753,7 @@ const ACTION_TABLES: Record<string, ResourceName> = {
   stop_timer: "timeEntries",
   mark_billed: "timeEntries",
   mark_unbilled: "timeEntries",
+  apply_to_retainer: "timeEntries",
   resolve_duplicate: "expenses",
   link_bill: "billPayments",
   keep_supplier_credit: "billPayments",
@@ -14935,7 +14982,7 @@ async function executeAsyncResourceAction(
             .run();
           return { ok: true, data: getResource(db, "estimates", sourceId), email: sentRecord };
         }
-      }
+      } else if (resource === "creditNotes") markCreditSent(db, sourceId);
 
       return { ok: true, data: getResource(db, resource, sourceId), email: sentRecord };
     }
@@ -15269,6 +15316,10 @@ function executeSyncResourceAction(
 
   switch (action) {
     case "mark_sent": {
+      if (resource === "creditNotes") {
+        if (!markCreditSent(db, sourceId)) return { ok: false, error: "Credit not found" };
+        return { ok: true, data: getResource(db, "creditNotes", sourceId) };
+      }
       if (resource === "invoices") {
         const inv = db.select().from(invoices).where(eq(invoices.sourceId, sourceId)).get();
         if (!inv) return { ok: false, error: "Invoice not found" };
@@ -16187,6 +16238,47 @@ function executeSyncResourceAction(
       }
       for (const pid of touched) recomputeProjectTotals(db, pid);
       return { ok: true, data: getResource(db, "timeEntries", sourceId) };
+    }
+
+    case "apply_to_retainer": {
+      // FreshBooks: Bulk Actions → Apply to Retainer. Asked for by name, so it also takes time logged
+      // before the retainer was created, which saving the entry leaves alone (#275).
+      const ids = Array.isArray(body.timeEntryIds ?? body.sourceIds)
+        ? ((body.timeEntryIds ?? body.sourceIds) as unknown[]).map(String)
+        : [sourceId];
+      const entry = (id: string) =>
+        db.select().from(timeEntries).where(eq(timeEntries.sourceId, id)).get();
+      const setRaw = (id: string, rawJson: Record<string, unknown>) =>
+        db.update(timeEntries).set({ rawJson }).where(eq(timeEntries.sourceId, id)).run();
+      const touched = new Set<string>();
+      let applied = 0;
+      let already = 0;
+      const selected = new Set(ids);
+      for (const id of selected) {
+        const te = entry(id);
+        if (!te) continue;
+        if (isRetainerTime(te)) {
+          already++;
+          continue;
+        }
+        const raw = isRecord(te.rawJson) ? te.rawJson : {};
+        if (raw.apply_to_retainer === false) setRaw(id, { ...raw, apply_to_retainer: true });
+        syncTimeEntryRetainer(db, id);
+        if (isRetainerTime(entry(id)!)) {
+          applied++;
+          if (te.projectSourceId) touched.add(te.projectSourceId);
+        } else if (raw.apply_to_retainer === false) setRaw(id, raw);
+      }
+      if (applied === 0)
+        return {
+          ok: false,
+          error:
+            already > 0 && already === selected.size
+              ? "The selected time is already applied to a retainer."
+              : "The selected time can't go on a retainer. It must be billable, unbilled, and for a client or project with a retainer active on that date.",
+        };
+      for (const pid of touched) recomputeProjectTotals(db, pid);
+      return { ok: true, applied, already, data: getResource(db, "timeEntries", sourceId) };
     }
 
     case "generate_invoice": {

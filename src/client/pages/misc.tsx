@@ -7,8 +7,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   ChevronDown,
+  CircleDollarSign,
   Download,
   FileSpreadsheet,
+  FolderPlus,
   Plus,
   RotateCcw,
   Send,
@@ -176,6 +178,8 @@ type ItemRecord = GenericRow & {
 type ServiceRecord = GenericRow & {
   name?: string | null;
   billable?: boolean | number | null;
+  /** New projects start with it (the same list as Settings → Time Tracking → Project Services). */
+  addToProjects?: boolean;
   visibilityState?: number | null;
 };
 
@@ -195,6 +199,12 @@ export function ItemsPage() {
     currentCurrency?: string;
     rateSourceId?: string;
   } | null>(null);
+  /** The ticked services, and which of their settings is being changed. */
+  const [serviceBulkEdit, setServiceBulkEdit] = useState<{
+    field: keyof typeof SERVICE_BULK_EDITS;
+    rows: ServiceRecord[];
+    clear: () => void;
+  } | null>(null);
 
   // Archived and deleted rows too: the Archived / Deleted views filter them here.
   const itemsQuery = useResourceList<ItemRecord>("items", undefined, {
@@ -212,6 +222,13 @@ export function ItemsPage() {
 
   const createService = useCreateResource("services");
   const updateService = useUpdateResource("services");
+  const qc = useQueryClient();
+  /** New Project and Settings read the services every new project starts with from these. */
+  const refreshProjectDefaults = () => {
+    void qc.invalidateQueries({ queryKey: ["business-profile"] });
+    // Settings initializes its form only once, so it must not open with a stale checklist.
+    qc.removeQueries({ queryKey: ["settings"], exact: true });
+  };
   const deleteService = useDeleteResource("services");
 
   // Map tax sourceId -> formatted tax label (e.g. "1" -> "VAT (20%)")
@@ -511,12 +528,14 @@ export function ItemsPage() {
         title: copyName,
         description: info.description,
         billable: info.billable,
+        addToProjects: row.addToProjects,
         tax1: info.tax1,
         tax2: info.tax2,
         rate: moneyString(info.rate, info.currency),
         currencyCode: info.currency,
       });
       toast(`Duplicated service "${info.name}"`, "success");
+      if (row.addToProjects) refreshProjectDefaults();
     } catch (e) {
       toast(`Couldn't duplicate "${info.name}": ${errMsg(e)}`, "error");
     }
@@ -654,7 +673,7 @@ export function ItemsPage() {
       key: "name",
       header: "Name",
       sortable: true,
-      width: "28%",
+      width: "26%",
       sortValue: (s) => extractService(s).name.toLowerCase(),
       render: (s) => {
         const info = extractService(s);
@@ -674,7 +693,7 @@ export function ItemsPage() {
       key: "description",
       header: "Description",
       sortable: true,
-      width: "28%",
+      width: "20%",
       sortValue: (s) => extractService(s).description.toLowerCase(),
       render: (s) => {
         const info = extractService(s);
@@ -689,7 +708,7 @@ export function ItemsPage() {
       key: "billable",
       header: "Billable",
       sortable: true,
-      width: "14%",
+      width: "13%",
       sortValue: (s) => (extractService(s).billable ? 1 : 0),
       render: (s) => {
         const { billable } = extractService(s);
@@ -697,9 +716,17 @@ export function ItemsPage() {
       },
     },
     {
+      key: "addToProjects",
+      header: "Add to Projects",
+      sortable: true,
+      width: "14%",
+      sortValue: (s) => (s.addToProjects ? 1 : 0),
+      render: (s) => (s.addToProjects ? "Always" : <span className="faint">—</span>),
+    },
+    {
       key: "taxes",
       header: "Taxes",
-      width: "14%",
+      width: "11%",
       render: (s) => {
         const { taxesText } = extractService(s);
         return taxesText === "—" ? (
@@ -789,11 +816,25 @@ export function ItemsPage() {
   const itemBulkActions = buildBulkActions<ItemRecord>("item", setItemVisibility, (id) =>
     deleteItem.mutateAsync(id),
   );
-  const serviceBulkActions = buildBulkActions<ServiceRecord>(
-    "service",
-    setServiceVisibility,
-    (id) => deleteService.mutateAsync(id),
-  );
+  const serviceBulkActions: BulkAction<ServiceRecord>[] = [
+    ...buildBulkActions<ServiceRecord>("service", setServiceVisibility, (id) =>
+      deleteService.mutateAsync(id),
+    ),
+  ];
+  // FreshBooks: More → Change Billable, Change Add to Projects.
+  if (statusFilter !== "deleted")
+    serviceBulkActions.unshift(
+      {
+        label: "Change Billable",
+        icon: <CircleDollarSign size={13} />,
+        onClick: (rows, clear) => setServiceBulkEdit({ field: "billable", rows, clear }),
+      },
+      {
+        label: "Change Add to Projects",
+        icon: <FolderPlus size={13} />,
+        onClick: (rows, clear) => setServiceBulkEdit({ field: "addToProjects", rows, clear }),
+      },
+    );
 
   const handleExportCsv = () => {
     if (tab === "items") {
@@ -1202,6 +1243,34 @@ export function ItemsPage() {
         />
       )}
 
+      {serviceBulkEdit && (
+        <ServiceBulkEditModal
+          field={serviceBulkEdit.field}
+          count={serviceBulkEdit.rows.length}
+          initial={
+            serviceBulkEdit.field === "billable"
+              ? extractService(serviceBulkEdit.rows[0]).billable
+              : Boolean(serviceBulkEdit.rows[0].addToProjects)
+          }
+          onClose={() => setServiceBulkEdit(null)}
+          onSave={async (on) => {
+            const { field, rows, clear } = serviceBulkEdit;
+            const res = await forEachRow(rows, (s) =>
+              updateService.mutateAsync({ sourceId: s.sourceId, body: { [field]: on } }),
+            );
+            if (res.ok) toast(SERVICE_BULK_EDITS[field].done(res.ok, on), "success");
+            if (res.ok && field === "addToProjects") refreshProjectDefaults();
+            if (res.failed)
+              toast(
+                `${res.failed} service(s) couldn't be changed: ${res.firstError ?? "unknown error"}`,
+                "error",
+              );
+            if (res.ok) clear();
+            setServiceBulkEdit(null);
+          }}
+        />
+      )}
+
       {/* New / Edit Service Modal (persists to /api/resources/services AND /api/resources/serviceRates) */}
       {serviceModalState && (
         <ServiceFormModal
@@ -1227,6 +1296,7 @@ export function ItemsPage() {
                   title: values.name,
                   description: values.description,
                   billable: values.billable,
+                  addToProjects: values.addToProjects,
                   tax1: values.tax1,
                   tax2: values.tax2,
                   rate,
@@ -1248,6 +1318,7 @@ export function ItemsPage() {
                 });
                 toast(`Service "${values.name}" updated`, "success");
               }
+              if (values.addToProjects !== opened.addToProjects) refreshProjectDefaults();
               setServiceModalState(null);
             } catch (e) {
               toast(`Couldn't save service: ${errMsg(e)}`, "error");
@@ -1259,12 +1330,82 @@ export function ItemsPage() {
   );
 }
 
+/** The service settings that Bulk Actions change for every ticked service. */
+const SERVICE_BULK_EDITS = {
+  billable: {
+    title: "Change Billable",
+    label: (these: string) => `Mark hours tracked against ${these} as billable to clients`,
+    note: "This applies to new time. Hours already logged don't change.",
+    done: (n: number, on: boolean) =>
+      `Marked ${n} service(s) as ${on ? "Billable" : "Non-Billable"}`,
+  },
+  addToProjects: {
+    title: "Change Add to Projects",
+    label: (these: string) => `Automatically add ${these} to all new projects`,
+    note: "This applies to new projects. Projects you already have don't change.",
+    done: (n: number, on: boolean) =>
+      on ? `New projects will start with ${n} service(s)` : `Took ${n} service(s) off new projects`,
+  },
+};
+
+function ServiceBulkEditModal({
+  field,
+  count,
+  initial,
+  onClose,
+  onSave,
+}: {
+  field: keyof typeof SERVICE_BULK_EDITS;
+  count: number;
+  initial: boolean;
+  onClose: () => void;
+  onSave: (on: boolean) => Promise<void>;
+}) {
+  const [on, setOn] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const text = SERVICE_BULK_EDITS[field];
+  return (
+    <Modal
+      title={text.title}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving}
+            onClick={() => {
+              setSaving(true);
+              void onSave(on);
+            }}
+          >
+            {saving ? "Saving…" : `Update ${count} ${count === 1 ? "Service" : "Services"}`}
+          </button>
+        </>
+      }
+    >
+      <Toggle
+        checked={on}
+        onChange={setOn}
+        label={text.label(count === 1 ? "this service" : "these services")}
+      />
+      <p className="muted" style={{ marginBottom: 0 }}>
+        {text.note}
+      </p>
+    </Modal>
+  );
+}
+
 type ServiceValues = {
   name: string;
   description: string;
   rate: string;
   currency: string;
   billable: boolean;
+  addToProjects: boolean;
   tax1: string;
   tax2: string;
 };
@@ -1302,6 +1443,7 @@ function ServiceFormModal({
         ? Boolean(raw.billable)
         : true,
   );
+  const [addToProjects, setAddToProjects] = useState(Boolean(service?.addToProjects));
   const initialTax1 = String((service as any)?.tax1 ?? raw.tax1 ?? "");
   const initialTax2 = String((service as any)?.tax2 ?? raw.tax2 ?? "");
   const [tax1, setTax1] = useState(initialTax1 && initialTax1 !== "0" ? initialTax1 : "");
@@ -1325,6 +1467,7 @@ function ServiceFormModal({
     rate: rate || "0.00",
     currency,
     billable,
+    addToProjects,
     tax1,
     tax2,
   };
@@ -1421,6 +1564,13 @@ function ServiceFormModal({
               checked={billable}
               onChange={setBillable}
               label="Mark hours tracked against this service as billable to clients"
+            />
+          </Field>
+          <Field label="Add to Projects" full>
+            <Toggle
+              checked={addToProjects}
+              onChange={setAddToProjects}
+              label="Automatically add this service to all new projects"
             />
           </Field>
         </div>
