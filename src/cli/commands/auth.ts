@@ -275,11 +275,17 @@ export const authGroup: CommandGroup = {
         const profile = getProfile(cfg, profileName);
         const isProfileOrigin = origin !== null && urlOrigin(profile.url) === origin;
         if (cookie && isProfileOrigin && profile.cookie === cookie) {
-          updateConfig(ctx.configPath, (current) => {
-            if (getProfile(current, profileName).cookie === cookie) {
-              delete current.profiles[profileName]!.cookie;
-            }
-          });
+          try {
+            updateConfig(ctx.configPath, (current) => {
+              if (getProfile(current, profileName).cookie === cookie) {
+                delete current.profiles[profileName]!.cookie;
+              }
+            });
+          } catch (err) {
+            throw new CliError(
+              `The server signed out this session, but its cookie is still saved in profile "${profileName}": ${(err as Error).message}`,
+            );
+          }
         }
 
         const tokenSaved = Boolean(isProfileOrigin && profile.token);

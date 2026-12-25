@@ -346,6 +346,21 @@ describe("CLI sign-in, sign-out and health state against the real server", () =>
     expect(JSON.parse(none.stdout)).toMatchObject({ ok: true, authenticated: false });
   });
 
+  it.skipIf(process.getuid?.() === 0)(
+    "logout says so when it cannot clear the cookie",
+    async () => {
+      const app = await setUp(createTestApp());
+      expect((await cli(app, ["--url", ORIGIN, ...LOGIN])).code).toBe(ExitCode.OK);
+      chmodSync(dir, 0o500);
+      const res = await cli(app, ["auth", "logout"]);
+      chmodSync(dir, 0o700);
+      expect(res.code).toBe(ExitCode.ERROR);
+      expect(res.stderr).toMatch(
+        /The server signed out this session, but its cookie is still saved/,
+      );
+    },
+  );
+
   it("logout ends and clears only the cookie it sent, and says that a saved token still works", async () => {
     const app = await setUp(createTestApp());
     const token = await mintToken(app);

@@ -4,7 +4,7 @@ import { createServer as createTlsServer } from "node:https";
 import { connect, createServer as createTcpServer } from "node:net";
 import type { AddressInfo, Server, Socket } from "node:net";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -275,6 +275,27 @@ describe("CLI request deadline and retries", () => {
       for (const { server } of [drops, hangs, proxy]) server.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("uploads the size that it announced when the file grows meanwhile", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-growing-"));
+    const file = path.join(dir, "export.csv");
+    writeFileSync(file, "a,b\n1,2\n");
+    const sizes: Array<[number, number]> = [];
+    const client = new BosBooksClient({
+      baseUrl,
+      fetchImpl: async (_url, init) => {
+        appendFileSync(file, "3,4\n");
+        const { byteLength } = await new Response(init?.body).arrayBuffer();
+        sizes.push([byteLength, Number(new Headers(init?.headers).get("Content-Length"))]);
+        return Response.json({});
+      },
+    });
+    await client.uploadRaw("POST", "/api/projects/1/files", file);
+    await client.uploadMultipart("/api/files/upload", file);
+    expect(sizes[0]).toEqual([8, 8]);
+    expect(sizes[1]![0]).toBe(sizes[1]![1]);
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it("says that a file may be too large when the server stops reading it", async () => {

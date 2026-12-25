@@ -935,6 +935,13 @@ describe("CLI security and reliability hardening", () => {
     });
   });
 
+  it("gives the place of a JSON error once, without the text", async () => {
+    const cap = makeIo();
+    const argv = ["clients", "create", "--data", "{hunter2"];
+    expect(await runCli(argv, { io: cap.io, env: {} })).toBe(ExitCode.USAGE);
+    expect(JSON.parse(cap.getStderr()).error).toBe("Invalid JSON in --data (line 1 column 2)");
+  });
+
   it("shows only the option name for an unknown option", async () => {
     for (const [arg, shown] of [
       ["--pasword hunter2", "'--pasword'"],

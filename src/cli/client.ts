@@ -190,6 +190,10 @@ function assertUploadFile(filePath: string): number {
   }
 }
 
+function readUploadFile(filePath: string, fileSize: number) {
+  return createReadStream(filePath, fileSize > 0 ? { end: fileSize - 1 } : {});
+}
+
 function escapeMultipartParam(value: string): string {
   return value
     .replaceAll(/[\r\n]/g, "_")
@@ -233,7 +237,7 @@ function buildMultipartUpload(
 
   async function* generateChunks(): AsyncGenerator<Buffer> {
     yield preamble;
-    const fileStream = createReadStream(filePath);
+    const fileStream = readUploadFile(filePath, fileSize);
     try {
       for await (const chunk of fileStream) {
         yield Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -925,7 +929,7 @@ export class BosBooksClient {
 
     const fileSize = assertUploadFile(filePath);
     headers["Content-Length"] = String(fileSize);
-    const stream = Readable.toWeb(createReadStream(filePath)) as ReadableStream<Uint8Array>;
+    const stream = Readable.toWeb(readUploadFile(filePath, fileSize)) as ReadableStream<Uint8Array>;
     const init: RequestInit & { duplex: "half" } = {
       method,
       headers,

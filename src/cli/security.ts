@@ -249,8 +249,8 @@ export function validateHeaderValue(value: string, label: string): void {
 export function formatSafeJsonParseError(err: unknown, source: string): string {
   const raw = err instanceof Error ? err.message : "";
   const posMatch = /\b(?:at position|position)\s+(\d+)/i.exec(raw);
-  const lineColMatch = /\(line\s+\d+\s+column\s+\d+\)/i.exec(raw);
-  const loc = lineColMatch?.[0] ?? (posMatch ? `at position ${posMatch[1]}` : "");
+  const lineColMatch = /\((line\s+\d+\s+column\s+\d+)\)/i.exec(raw);
+  const loc = lineColMatch?.[1] ?? (posMatch ? `at position ${posMatch[1]}` : "");
   return loc ? `Invalid JSON in ${source} (${loc})` : `Invalid JSON in ${source}`;
 }
 
