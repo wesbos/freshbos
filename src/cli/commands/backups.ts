@@ -365,6 +365,7 @@ export const adminGroup: CommandGroup = {
       ],
       endpoints: [{ method: "PUT", path: "/api/admin/seed-r2/$" }],
       mutating: true,
+      takesBody: false,
       async run(ctx) {
         const key = requireArg(ctx, "key");
         const filePath = requireArg(ctx, "file");

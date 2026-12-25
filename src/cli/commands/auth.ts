@@ -257,6 +257,7 @@ export const authGroup: CommandGroup = {
       summary: "Sign out the current session cookie and clear it (saved tokens stay valid)",
       endpoints: [{ method: "POST", path: "/api/auth/logout" }],
       mutating: true,
+      takesBody: false,
       async run(ctx) {
         const { baseUrl, cookie, token } = ctx.client;
         if (cookie) {

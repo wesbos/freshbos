@@ -156,6 +156,7 @@ export const projectsGroup: CommandGroup = {
           ],
           endpoints: [{ method: "POST", path: "/api/projects/:sourceId/files" }],
           mutating: true,
+          takesBody: false,
           async run(ctx) {
             const sourceId = encodePathSegment(requireArg(ctx, "sourceId"), "sourceId");
             const filePath = requireArg(ctx, "file");

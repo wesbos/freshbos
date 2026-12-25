@@ -1,3 +1,4 @@
+import { assertNoBodyFlags } from "../body";
 import { encodePathSegment } from "../security";
 import type { CommandDef, CommandGroup, HttpMethod } from "../types";
 import { CliError, ExitCode } from "../types";
@@ -241,6 +242,7 @@ export const portalGroup: CommandGroup = {
           ],
           endpoints: [{ method: "POST", path: "/api/portal/projects/:projectSourceId/files" }],
           mutating: true,
+          takesBody: false,
           async run(ctx) {
             const projectSourceId = encodePathSegment(
               requireArg(ctx, "projectSourceId"),
@@ -544,6 +546,7 @@ export const apiGroup: CommandGroup = {
         { name: "binary", type: "boolean", description: "Treat response as raw binary bytes" },
       ],
       mutating: true,
+      takesBody: true,
       async run(ctx) {
         const method = requireArg(ctx, "method").toUpperCase() as HttpMethod;
         if (!HTTP_METHODS.has(method)) {
@@ -560,6 +563,7 @@ export const apiGroup: CommandGroup = {
             throw new CliError("Invalid --query format. Expected key=value", ExitCode.USAGE);
           query[item.slice(0, eq)] = item.slice(eq + 1);
         }
+        if (method === "GET") assertNoBodyFlags(ctx.global, "api request GET");
         const body = method === "GET" ? undefined : await ctx.resolveBody();
         const payload = body && Object.keys(body).length > 0 ? body : undefined;
         if (ctx.options.binary) {

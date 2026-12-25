@@ -2,7 +2,7 @@ import { Command, CommanderError, Option } from "commander";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildRequestBody } from "./body";
+import { assertNoBodyFlags, buildRequestBody } from "./body";
 import type { FetchLike } from "./client";
 import { BosBooksClient, MISSING_URL_MESSAGE } from "./client";
 import { COMMAND_REGISTRY } from "./commands";
@@ -220,7 +220,7 @@ function cleanUsageMessage(message: string, argv: readonly string[], program: Co
   }
   return message
     .replace(/^error:\s*/i, "")
-    .replace(/^(unknown option '--(?:token|cookie))[\s\S]*'/, "$1…'")
+    .replace(/^(unknown option '--(?:token|cookie|password|otp))[\s\S]*'/, "$1…'")
     .replace(/^(unknown option ')(--[\w-]*…?|-.)[\s\S]*'/, "$1$2'")
     .replace(/^(too many arguments[\s\S]*? but got \d+): [\s\S]*$/, "$1")
     .replaceAll(/(--?[A-Za-z0-9_-]+)=[^\s'"]+/g, "$1");
@@ -623,6 +623,9 @@ function registerLeafCommand(
       fetchImpl: runtime.fetchImpl,
       onLog: (line) => runtime.io.stderr(`${line}\n`),
     });
+
+    const takesBody = def.takesBody ?? def.endpoints?.some((e) => e.method !== "GET");
+    if (!takesBody) assertNoBodyFlags(global, fullPath.join(" "));
 
     const result = await def.run({
       args,
@@ -1050,13 +1053,10 @@ export async function runCli(
 }
 
 function installPipeHandlers(): void {
-  const handleStreamError = (err: NodeJS.ErrnoException) => {
-    if (err?.code === "EPIPE") {
-      process.exit(0);
-    }
-  };
-  process.stdout.on("error", handleStreamError);
-  process.stderr.on("error", handleStreamError);
+  process.stdout.on("error", (err: NodeJS.ErrnoException) => {
+    if (err?.code === "EPIPE") process.exit(0);
+  });
+  process.stderr.on("error", () => undefined);
 }
 
 /** Direct entrypoint invoked by `bin/bosbooks.mjs` (both prebuilt `dist/cli.mjs` and dev runner). */
@@ -1064,9 +1064,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   installPipeHandlers();
   const code = await runCli(argv);
   process.exitCode = code;
-  if (code === ExitCode.NETWORK) {
-    process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));
-  }
+  process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));
 }
 
 function resolveReal(p: string): string {

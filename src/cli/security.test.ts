@@ -959,6 +959,8 @@ describe("CLI security and reliability hardening", () => {
       [["--tokenhunter2", "clients", "list"], /^unknown option '--token…'$/],
       [["clients", "list", "--cookiehunter2"], /^unknown option '--cookie…'$/],
       [["BOSBOOKS_TOKEN=hunter2", "clients"], /^unknown command 'BOSBOOKS_TOKEN'$/],
+      [["auth", "login", "--passwordhunter2"], /^unknown option '--password…'$/],
+      [["auth", "login", "--otphunter2"], /^unknown option '--otp…'$/],
       [["-password", "hunter2", "auth", "login"], /^unknown command after -password$/],
       [["-otp", "hunter2", "auth", "login"], /^unknown command after -otp$/],
       [["config", "set", "token=hunter2", "x"], /^Unknown config key "token"\. Expected/],

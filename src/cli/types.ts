@@ -148,6 +148,7 @@ export type CommandDef = {
   options?: readonly OptionSpec[];
   examples?: readonly string[];
   endpoints?: readonly EndpointRef[];
+  takesBody?: boolean;
   defaultColumns?: readonly string[];
   bulkKeys?: readonly string[];
   mutating?: boolean;

@@ -292,6 +292,7 @@ export function resourceCrudCommands(cfg: {
       options: cfg.itemQueryOptions,
       endpoints: [{ method: "DELETE", path: "/api/resources/:resource/:sourceId" }],
       mutating: true,
+      takesBody: false,
       async run(ctx) {
         const id = encodePathSegment(requireArg(ctx, "id"), "id");
         const data = await ctx.client.requestJson("DELETE", `${basePath}/${id}`, {
@@ -521,6 +522,7 @@ export function multipartUploadCommand(spec: {
     options: spec.options,
     endpoints: [{ method: spec.method ?? "POST", path: spec.path }],
     mutating: !spec.readOnly,
+    takesBody: false,
     async run(ctx) {
       const filePath = requireArg(ctx, fileArg);
       const concretePath = spec.resolvePath

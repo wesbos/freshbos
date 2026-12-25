@@ -279,16 +279,18 @@ describe("CLI request deadline and retries", () => {
 
   it("says that a file may be too large when the server stops reading it", async () => {
     const code = "EPIPE";
-    const refused = Object.assign(new Error("write EPIPE"), { code, syscall: "write" });
-    const client = new BosBooksClient({
-      baseUrl,
-      fetchImpl: async () => {
-        throw refused;
-      },
-    });
-    await expect(client.requestJson("POST", "/api/files/upload")).rejects.toThrow(
-      /write EPIPE\. The server closed .* may be too large\. The change may have been made/,
-    );
+    const cause = Object.assign(new Error("write EPIPE"), { code, syscall: "write" });
+    for (const refused of [cause, new TypeError("fetch failed", { cause })]) {
+      const client = new BosBooksClient({
+        baseUrl,
+        fetchImpl: async () => {
+          throw refused;
+        },
+      });
+      await expect(client.requestJson("POST", "/api/files/upload")).rejects.toThrow(
+        /EPIPE\)?\. The server closed .* may be too large\. The change may have been made/,
+      );
+    }
   });
 
   it("ends the process after a timeout even when a connection hangs", async () => {

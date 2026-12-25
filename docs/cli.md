@@ -168,6 +168,8 @@ A date flag takes a real calendar date as `YYYY-MM-DD`. Any other value, such as
 
 A flag with a blank value is an error (exit code `2`), so an unset shell variable can't widen a list or change a record by accident.
 
+`--set`, `--data` and `--data-file` work only on commands that send a JSON body. Reads, uploads and deletes refuse them with exit code 2, so that a value is never ignored.
+
 Some `update` flags accept `""` to clear a field, for example `bosbooks invoices update 12 --notes ""`. The help text marks each one with `("" clears it)`, and `bosbooks commands --format json` marks it with `clearable`. For any other field, send the blank value in the request body with `--set field=`. The server decides if it can clear that field.
 
 `payments create --expected-outstanding` needs an invoice, because it checks that invoice's balance.

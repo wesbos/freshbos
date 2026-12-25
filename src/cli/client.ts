@@ -394,7 +394,7 @@ function formatNetworkError(err: unknown, url: string): string {
     const detail =
       code && !root.message.includes(code) ? `${root.message} (${code})`.trimStart() : root.message;
     const refusedBody =
-      (err as NodeJS.ErrnoException).syscall === "write" &&
+      [err, err.cause].some((e) => (e as NodeJS.ErrnoException)?.syscall === "write") &&
       (code === "EPIPE" || code === "ECONNRESET");
     const hint = refusedBody
       ? ". The server closed the connection while data was being sent. The file or data may be too large"

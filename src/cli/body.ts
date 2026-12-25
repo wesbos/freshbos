@@ -30,6 +30,14 @@ export function parseSetValue(raw: string): unknown {
   return raw;
 }
 
+export function assertNoBodyFlags(global: GlobalOptions, command: string): void {
+  if (global.data === undefined && global.dataFile === undefined && global.set.length === 0) return;
+  throw new CliError(
+    `"${command}" does not take --set, --data or --data-file. See its own flags with "bosbooks ${command} --help"`,
+    ExitCode.USAGE,
+  );
+}
+
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ARRAY_INDEX_RE = /^(0|[1-9]\d*)$/;
 
