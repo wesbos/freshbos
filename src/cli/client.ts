@@ -190,8 +190,17 @@ function assertUploadFile(filePath: string): number {
   }
 }
 
-function readUploadFile(filePath: string, fileSize: number) {
-  return createReadStream(filePath, fileSize > 0 ? { end: fileSize - 1 } : {});
+async function* readUploadFile(filePath: string, fileSize: number): AsyncGenerator<Buffer> {
+  let sent = 0;
+  if (fileSize > 0) {
+    for await (const chunk of createReadStream(filePath, { end: fileSize - 1 })) {
+      sent += (chunk as Buffer).byteLength;
+      yield chunk as Buffer;
+    }
+  }
+  if (sent < fileSize) {
+    throw new CliError(`"${filePath}" got smaller while it was being uploaded`);
+  }
 }
 
 function escapeMultipartParam(value: string): string {
@@ -237,14 +246,7 @@ function buildMultipartUpload(
 
   async function* generateChunks(): AsyncGenerator<Buffer> {
     yield preamble;
-    const fileStream = readUploadFile(filePath, fileSize);
-    try {
-      for await (const chunk of fileStream) {
-        yield Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      }
-    } finally {
-      fileStream.destroy();
-    }
+    yield* readUploadFile(filePath, fileSize);
     yield epilogue;
   }
 
@@ -379,8 +381,12 @@ function nodeHttpFetch(
 }
 
 function networkError(err: unknown, url: string, write: boolean, sent = true): CliError {
-  const message = formatNetworkError(err, url);
-  return new CliError(write && sent ? withRetryWarning(message) : message, ExitCode.NETWORK);
+  const local = err instanceof CliError;
+  const message = local ? err.message : formatNetworkError(err, url);
+  return new CliError(
+    write && sent ? withRetryWarning(message) : message,
+    local ? err.exitCode : ExitCode.NETWORK,
+  );
 }
 
 const isWrite = (method: string, opts?: { readOnly?: boolean }) =>
@@ -929,7 +935,9 @@ export class BosBooksClient {
 
     const fileSize = assertUploadFile(filePath);
     headers["Content-Length"] = String(fileSize);
-    const stream = Readable.toWeb(readUploadFile(filePath, fileSize)) as ReadableStream<Uint8Array>;
+    const stream = Readable.toWeb(
+      Readable.from(readUploadFile(filePath, fileSize)),
+    ) as ReadableStream<Uint8Array>;
     const init: RequestInit & { duplex: "half" } = {
       method,
       headers,

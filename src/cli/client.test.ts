@@ -4,7 +4,14 @@ import { createServer as createTlsServer } from "node:https";
 import { connect, createServer as createTcpServer } from "node:net";
 import type { AddressInfo, Server, Socket } from "node:net";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  truncateSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -296,6 +303,49 @@ describe("CLI request deadline and retries", () => {
     expect(sizes[0]).toEqual([8, 8]);
     expect(sizes[1]![0]).toBe(sizes[1]![1]);
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("stops at once when a file shrinks or an empty file grows during an upload", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-shrinking-"));
+    const file = path.join(dir, "export.csv");
+    let change: () => void = () => undefined;
+    const received: number[] = [];
+    const server = createServer((req, res) => {
+      let size = 0;
+      req.on("data", (chunk: Buffer) => (size += chunk.byteLength));
+      req.on("error", () => undefined);
+      req.on("end", () => {
+        received.push(size);
+        res.end("{}");
+      });
+    });
+    server.on("connection", () => change());
+    await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+    const url = `http://localhost:${(server.address() as AddressInfo).port}`;
+    const client = () => new BosBooksClient({ baseUrl: url, timeoutMs: 5_000 });
+    const uploads = [
+      () => client().uploadRaw("POST", "/api/projects/1/files", file),
+      () => client().uploadMultipart("/api/files/upload", file),
+    ];
+    try {
+      for (const upload of uploads) {
+        writeFileSync(file, Buffer.alloc(3_000_000));
+        change = () => truncateSync(file, 1_000);
+        await expect(upload()).rejects.toMatchObject({
+          exitCode: ExitCode.ERROR,
+          message: expect.stringMatching(/export\.csv" got smaller while .* may have been made/),
+        });
+      }
+      expect(received).toEqual([]);
+      writeFileSync(file, "");
+      change = () => writeFileSync(file, "late");
+      await uploads[0]!();
+      expect(received).toEqual([0]);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("says that a file may be too large when the server stops reading it", async () => {

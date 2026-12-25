@@ -1103,7 +1103,7 @@ export async function runCli(
 
 function installPipeHandlers(): void {
   process.stdout.on("error", (err: NodeJS.ErrnoException) => {
-    if (err?.code === "EPIPE") process.exit(0);
+    if (err?.code === "EPIPE") process.exit();
   });
   process.stderr.on("error", () => undefined);
 }
@@ -1113,7 +1113,8 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   installPipeHandlers();
   const code = await runCli(argv);
   process.exitCode = code;
-  process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));
+  const exitIfStillOpen = () => setTimeout(() => process.exit(code), 50).unref();
+  process.stdout.write("", () => process.stderr.write("", exitIfStillOpen));
 }
 
 function resolveReal(p: string): string {
