@@ -1,6 +1,11 @@
 import type { CommandGroup } from "../types";
 import { CliError, ExitCode } from "../types";
-import { archiveLifecycleActions, endpointCommand, resourceCrudCommands } from "./crud";
+import {
+  archiveLifecycleActions,
+  endpointCommand,
+  resourceCrudCommands,
+  resourceFilters,
+} from "./crud";
 
 export const recurringGroup: CommandGroup = {
   name: "recurring",
@@ -10,6 +15,7 @@ export const recurringGroup: CommandGroup = {
     resource: "recurringProfiles",
     singular: "recurring template",
     plural: "recurring templates",
+    listOptions: resourceFilters("status", "client", "currency", "dates", "visibility"),
     columns: [
       "sourceId",
       "clientSourceId",
@@ -63,6 +69,7 @@ export const retainersGroup: CommandGroup = {
       resource: "retainers",
       singular: "retainer",
       plural: "retainers",
+      listOptions: resourceFilters("status", "client", "currency", "dates", "visibility"),
       columns: ["sourceId", "clientSourceId", "title", "status", "currencyCode", "amount"],
       createOptions: [
         { name: "client", type: "string", description: "Client sourceId" },

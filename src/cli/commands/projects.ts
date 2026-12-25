@@ -7,6 +7,7 @@ import {
   getOrNull,
   requireArg,
   resourceCrudCommands,
+  resourceFilters,
 } from "./crud";
 import type { Row } from "./paging";
 
@@ -66,6 +67,7 @@ export const projectsGroup: CommandGroup = {
       resource: "projects",
       singular: "project",
       plural: "projects",
+      listOptions: resourceFilters("status", "client", "currency", "visibility"),
       columns: ["sourceId", "title", "clientSourceId", "projectType", "status", "fixedPriceAmount"],
       createOptions: [
         { name: "title", type: "string", description: "Project title" },
@@ -213,6 +215,7 @@ export const projectsGroup: CommandGroup = {
         resource: "services",
         singular: "service",
         plural: "services",
+        listOptions: resourceFilters("currency", "visibility"),
         columns: ["sourceId", "name", "billable", "visibilityState"],
         createOptions: [
           { name: "name", type: "string", description: "Service name" },
@@ -228,6 +231,7 @@ export const projectsGroup: CommandGroup = {
         resource: "tasks",
         singular: "task",
         plural: "tasks",
+        listOptions: resourceFilters("currency", "visibility"),
         columns: ["sourceId", "name", "description", "rate", "billable"],
       }),
     },

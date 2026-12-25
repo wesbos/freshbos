@@ -9,7 +9,12 @@ import {
 
 const ESTIMATE_LIST_OPTIONS: readonly OptionSpec[] = [
   ...COMMON_LIST_OPTIONS,
-  { name: "status", type: "string", description: "Filter by status" },
+  {
+    name: "status",
+    type: "string",
+    choices: ["draft", "sent", "viewed", "accepted", "declined", "invoiced"],
+    description: "Filter by status",
+  },
   { name: "client", type: "string", description: "Filter by client sourceId" },
   { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
   {

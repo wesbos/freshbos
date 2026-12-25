@@ -86,13 +86,16 @@ const MAX_CELL_WIDTH = 60;
 const MAX_INFERRED_COLUMNS = 10;
 
 /** Recursively strip duplicated `rawJson` / `raw_json` / `raw` payloads so agent/script outputs stay compact. */
-export function stripRawJson(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripRawJson);
+export function stripRawJson(
+  value: unknown,
+  isRaw: (key: string) => boolean = (key) => RAW_KEYS.has(key),
+): unknown {
+  if (Array.isArray(value)) return value.map((item) => stripRawJson(item, isRaw));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (RAW_KEYS.has(k)) continue;
-      out[k] = stripRawJson(v);
+      if (isRaw(k)) continue;
+      out[k] = stripRawJson(v, isRaw);
     }
     return out;
   }
@@ -174,17 +177,34 @@ function projectOne(item: unknown, fields: readonly string[]): unknown {
   return Object.fromEntries(fields.map((f) => [f, getNestedField(item, f)]));
 }
 
-function project(target: Target, fields: readonly string[]): Target {
-  return "rows" in target
-    ? { path: target.path, rows: target.rows.map((row) => projectOne(row, fields)) }
-    : { path: target.path, record: projectOne(target.record, fields) as Row };
+type Picked = { record: Row; tree: unknown; missing: string[] };
+
+function pickFields(root: unknown, target: readonly string[], fields: readonly string[]): Picked {
+  const at = (path: readonly string[]) =>
+    path.reduce<unknown>((value, key) => (value as Row)[key], root) as Row;
+  const wrappers = Array.from({ length: target.length + 1 }, (_, up) =>
+    target.slice(0, target.length - up),
+  );
+  const blocks = wrappers.flatMap((path) =>
+    Object.keys(at(path)).flatMap((key) => (isPlainRecord(at(path)[key]) ? [[...path, key]] : [])),
+  );
+  const places = [...wrappers, ...blocks];
+  const picked: Picked = { record: {}, tree: {}, missing: [] };
+  for (const field of fields) {
+    const place = places.find((path) => getNestedField(at(path), field) !== undefined);
+    const value = place && getNestedField(at(place), field);
+    picked.record[field] = value;
+    if (place) picked.tree = replaceAt(picked.tree, [...place, field], value);
+    else picked.missing.push(field);
+  }
+  return picked;
 }
 
 function replaceAt(value: unknown, path: readonly string[], part: unknown): unknown {
   const [key, ...rest] = path;
   if (key === undefined) return part;
-  const obj = value as Row;
-  return { ...obj, [key]: replaceAt(obj[key], rest, part) };
+  const obj = value as Row | undefined;
+  return { ...obj, [key]: replaceAt(obj?.[key], rest, part) };
 }
 
 function tableRows(rows: readonly unknown[]): Row[] {
@@ -664,15 +684,26 @@ function renderData(
   );
   const cleaned = global.includeRaw ? result.data : stripRawJson(dropKeys(result.data, bulk));
   const located = locate(cleaned, fields);
-  const target = located && fields.length > 0 ? project(located, fields) : located;
-  const rows = target && "rows" in target ? tableRows(target.rows) : null;
-  const record = target && "record" in target ? target.record : null;
+  const picked =
+    located && "record" in located && fields.length > 0
+      ? pickFields(cleaned, located.path, fields)
+      : null;
+  const record = picked?.record ?? (located && "record" in located ? located.record : null);
+  let list = located && "rows" in located ? located.rows : null;
+  if (list && fields.length > 0) list = list.map((row) => projectOne(row, fields));
+  else if (list && !global.includeRaw) {
+    list = stripRawJson(list, (key) => key.endsWith("Json")) as unknown[];
+  }
+  const rows = list && tableRows(list);
 
-  if (located && fields.length > 0 && !("rows" in located && located.rows.length === 0)) {
-    const unknown = fields.filter((f) => !hasField(located, f));
-    if (unknown.length > 0) {
-      io.stderr(`No such field in the output: ${unknown.map(sanitizeTerminalText).join(", ")}\n`);
-    }
+  const missing =
+    picked?.missing ??
+    (located && list?.length ? fields.filter((field) => !hasField(located, field)) : []);
+  if (missing.length > 0) {
+    io.stderr(`No such field in the output: ${missing.map(sanitizeTerminalText).join(", ")}\n`);
+  }
+  if (rows && result.rowsNote && ["table", "csv", "jsonl"].includes(format)) {
+    io.stderr(`${sanitizeTerminalText(result.rowsNote)}\n`);
   }
 
   switch (format) {
@@ -682,11 +713,8 @@ function renderData(
         for (const r of rows) writeJson(r);
         return;
       }
-      const projected =
-        target && target !== located
-          ? replaceAt(cleaned, target.path, "rows" in target ? target.rows : target.record)
-          : cleaned;
-      writeJson(projected, format === "json" && io.isStdoutTty ? 2 : undefined);
+      const shown = list && located ? replaceAt(cleaned, located.path, list) : cleaned;
+      writeJson(picked?.tree ?? shown, format === "json" && io.isStdoutTty ? 2 : undefined);
       return;
     }
     case "csv":

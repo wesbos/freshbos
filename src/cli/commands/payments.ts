@@ -11,6 +11,7 @@ import {
   getOrNull,
   onlyLookup,
   resourceCrudCommands,
+  resourceFilters,
 } from "./crud";
 import type { Query, Row } from "./paging";
 
@@ -371,6 +372,7 @@ export const checkoutLinksGroup: CommandGroup = {
       resource: "checkoutLinks",
       singular: "checkout link",
       plural: "checkout links",
+      listOptions: resourceFilters("status", "currency", "visibility"),
       columns: ["sourceId", "title", "status", "currencyCode", "amount"],
       includeHistory: true,
       actions: archiveLifecycleActions("checkout link"),

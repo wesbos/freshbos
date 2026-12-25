@@ -7,6 +7,7 @@ import {
   COMMON_LIST_OPTIONS,
   endpointCommand,
   resourceCrudCommands,
+  resourceFilters,
 } from "./crud";
 import { fetchList, PAGING_OPTIONS } from "./paging";
 
@@ -356,6 +357,7 @@ export const expensesGroup: CommandGroup = {
         resource: "expenseCategories",
         singular: "expense category",
         plural: "expense categories",
+        listOptions: resourceFilters("visibility"),
         columns: ["sourceId", "category", "parentSourceId", "isCogs"],
         createOptions: [
           { name: "name", type: "string", description: "Category name" },

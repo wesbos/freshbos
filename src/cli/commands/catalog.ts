@@ -3,6 +3,7 @@ import {
   archiveLifecycleActions,
   endpointCommand,
   resourceCrudCommands,
+  resourceFilters,
   withoutClearing,
 } from "./crud";
 
@@ -53,6 +54,7 @@ export const itemsGroup: CommandGroup = {
     resource: "items",
     singular: "item",
     plural: "items",
+    listOptions: resourceFilters("currency", "visibility"),
     columns: [
       "sourceId",
       "name",
@@ -88,6 +90,7 @@ export const taxesGroup: CommandGroup = {
     resource: "taxes",
     singular: "tax",
     plural: "taxes",
+    listOptions: resourceFilters("visibility"),
     columns: ["sourceId", "name", "amount", "number"],
     createOptions: [
       { name: "name", type: "string", description: "Tax name (e.g. VAT, GST, HST)" },

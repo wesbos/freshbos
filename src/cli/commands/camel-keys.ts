@@ -1,4 +1,7 @@
-const camel = (key: string) => key.replaceAll(/_+([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
+const camel = (key: string) =>
+  key
+    .replaceAll(/_+([a-z0-9])/g, (_m, c: string) => c.toUpperCase())
+    .replace(/^accountingSystemid$/, "accountingSystemId");
 
 const OPAQUE_KEYS = new Set(["raw_json", "rawJson", "categoryUsage"]);
 

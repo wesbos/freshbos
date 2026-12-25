@@ -80,7 +80,6 @@ describe("CLI output formatters and security hardening", () => {
       data: { sourceId: "42", invoiceNumber: "INV-042", amount: "99.00" },
     };
     expect(await projected(single, ["sourceId", "amount"])).toEqual({
-      ok: true,
       data: { sourceId: "42", amount: "99.00" },
     });
   });

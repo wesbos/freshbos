@@ -459,6 +459,159 @@ describe("list commands", () => {
     expect((await json("payments", "list", "--client-or-invoice", "Alpha")).data.total).toBe(2);
   });
 
+  it("lists the payments of a deleted client, and reads no list for an unknown one", async () => {
+    const client = await seedClient("Alpha Studio");
+    const paid = await seedPayment(await seedInvoice(client, 10), 10);
+    const other = await seedPayment(await seedInvoice(await seedClient("Beta Studio"), 10), 10);
+    copyRow("payments", other, 1100);
+    const before = await json("payments", "list", "--client", client);
+    server.sqlite
+      .prepare("UPDATE clients SET visibility_state = 1 WHERE source_id = ?")
+      .run(client);
+    const after = await json("payments", "list", "--client", client);
+    expect(after.data.rows.map((r: { sourceId: string }) => r.sourceId)).toEqual([paid]);
+    expect(Object.keys(after.data.rows[0])).toEqual(Object.keys(before.data.rows[0]));
+
+    for (const flag of ["--client", "--invoice"]) {
+      requests = [];
+      const none = await json("payments", "list", flag, "nope");
+      expect(none.data).toMatchObject({ rows: [], total: 0 });
+      expect(requests.filter((r) => r.url.searchParams.has("all"))).toEqual([]);
+      expect(requests.length).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it("offers each list only the filters that work on its records", async () => {
+    const client = await seedClient("Alpha Studio");
+    const lines = '[{"name":"Work","qty":1,"unitCost":5}]';
+    const usd = ["--currency", "USD"];
+    const vendor = await id("bills", "vendors", "create", "--name", "Paper Shop");
+    const bill = ["--vendor", vendor, "--issue-date", "2026-04-01", "--due-date", "2026-05-01"];
+    const billId = await id("bills", "create", ...bill, ...usd, "--amount", "20");
+    await ok("bills", "payments", "create", "--bill", billId, "--amount", "5", ...usd);
+    await ok("banking", "connections", "create", "--institution", "Example Bank", ...usd);
+    await ok("clients", "contacts", "create", "--client", client, "--first-name", "Sam");
+    await ok("items", "create", "--name", "Work", ...usd, "--unit-cost", "5");
+    await ok("taxes", "create", "--name", "VAT", "--rate", "20");
+    await ok("projects", "create", "--title", "Website", "--client", client);
+    await ok("projects", "services", "create", "--name", "Design");
+    await ok("projects", "tasks", "create", "--set", "name=Draft");
+    await ok("checkout-links", "create", "--set", "title=Deposit", "--set", "amount=5");
+    await ok(
+      "recurring",
+      "create",
+      "--client",
+      client,
+      "--frequency",
+      "monthly",
+      "--next-issue-date",
+      "2099-01-01",
+      ...usd,
+      "--lines",
+      lines,
+    );
+    await ok(
+      "retainers",
+      "create",
+      "--client",
+      client,
+      "--title",
+      "Support",
+      "--amount",
+      "9",
+      ...usd,
+      "--start-date",
+      "2026-04-01",
+    );
+    const [cash, sales] = (await json("accounting", "accounts", "list", "--all")).data;
+    await ok("accounting", "sub-accounts", "create", "--parent", cash.sourceId, "--name", "Petty");
+    await ok(
+      "accounting",
+      "journal-entries",
+      "create",
+      "--name",
+      "Opening",
+      "--date",
+      "2026-04-01",
+      ...usd,
+      "--details",
+      JSON.stringify([
+        { accountSourceId: cash.sourceId, debit: 5 },
+        { accountSourceId: sales.sourceId, credit: 5 },
+      ]),
+    );
+
+    const other: Record<string, string> = {
+      status: "zz",
+      client: "zz",
+      invoice: "zz",
+      currency: "ZZZ",
+      from: "2999-01-01",
+      to: "1999-01-01",
+      "visibility-state": "deleted",
+    };
+    const column: Record<string, string> = {
+      status: "status",
+      client: "clientSourceId",
+      currency: "currencyCode",
+    };
+    const match: Record<string, string> = {
+      from: "1999-01-01",
+      to: "2999-01-01",
+      "visibility-state": "active",
+    };
+    const generic = allCommands(COMMAND_REGISTRY).filter(
+      ({ words, def }) =>
+        def.name === "list" &&
+        words[0] !== "resources" &&
+        def.endpoints?.[0]?.path.startsWith("/api/resources/"),
+    );
+    expect(generic).toHaveLength(17);
+    for (const { words, def } of generic) {
+      const rows = (await json(...words, "--all")).data;
+      expect(rows.length, words.join(" ")).toBeGreaterThan(0);
+      const filters = (def.options ?? []).filter((o) => o.name in other);
+      for (const { name } of filters) {
+        const label = `${words.join(" ")} --${name}`;
+        const none = (await json(...words, "--all", `--${name}`, other[name]!)).data;
+        expect(none, label).toEqual([]);
+        if (name === "invoice" || (name === "client" && words[0] === "accounting")) continue;
+        const value = match[name] ?? rows[0][column[name]!];
+        const some = (await json(...words, "--all", `--${name}`, value)).data;
+        expect(some, label).toContainEqual(rows[0]);
+      }
+    }
+    await refused(
+      "unknown option '--from'",
+      "accounting",
+      "accounts",
+      "list",
+      "--from",
+      "2026-01-01",
+    );
+    await ok("resources", "list", "clients", "--entity", "1", "--project", "1");
+  }, 30_000);
+
+  it("takes a known status in any case and refuses an unknown one", async () => {
+    await refused("Allowed choices are draft, sent", "estimates", "list", "--status", "draft,sent");
+    await refused("Allowed choices are draft, sent", "agreements", "list", "--status", "zz");
+    await ok("estimates", "create", "--client", await seedClient("Alpha Studio"));
+    expect((await json("estimates", "list", "--status", "Draft")).data.total).toBe(1);
+  });
+
+  it("leaves Json columns out of lists unless they are asked for", async () => {
+    const client = await seedClient("Alpha Studio");
+    const invoice = await seedInvoice(client, 10);
+    expect((await ok("invoices", "list")).stdout).not.toMatch(/Json"/);
+    expect((await ok("invoices", "list", "-f", "csv", "--fields", "contactsJson")).stdout).toMatch(
+      /^contactsJson\n/,
+    );
+    expect((await json("invoices", "list", "--include-raw")).data.rows[0]).toHaveProperty(
+      "contactsJson",
+    );
+    expect((await json("invoices", "get", invoice)).data).toHaveProperty("contactsJson");
+  });
+
   it("prints expenses with camelCase keys and filled columns", async () => {
     const expense = await seedExpense("Shop");
     for (const command of ["list", "page"]) {
@@ -469,7 +622,9 @@ describe("list commands", () => {
       expect(table[1]).toMatch(new RegExp(`^${expense},2026-04-10,Shop,[^,]*,USD,12.50,`));
       expect((await ok("expenses", command)).stdout).not.toMatch(/"[a-z]+_[a-z_]+":/);
     }
-    expect((await json("expenses", "get", expense)).data.expense.sourceId).toBe(expense);
+    const { data } = await json("expenses", "get", expense);
+    expect(data.expense.sourceId).toBe(expense);
+    expect(data.expense).toHaveProperty("accountingSystemId");
   });
 
   it("leaves out page extras unless --include-raw is given", async () => {
@@ -838,8 +993,44 @@ describe("output", () => {
     const table = await ok("invoices", "get", invoice, "--fields", "lines.0.name", "-f", "table");
     expect(table.stdout).toMatch(/^lines\.0\.name\s+Work\n$/);
 
+    const outside = await ok("invoices", "get", invoice, "--fields", "sourceId,version");
+    expect(outside.stderr).toBe("");
+    expect(JSON.parse(outside.stdout)).toEqual({
+      data: { sourceId: invoice },
+      version: expect.any(String),
+    });
+    const expense = await seedExpense("Shop");
+    expect(await json("expenses", "get", expense, "--fields", "sourceId")).toEqual({
+      data: { expense: { sourceId: expense } },
+    });
+
     const empty = await ok("bills", "list", "--fields", "nope");
     expect(empty.stderr).toBe("");
+  });
+
+  it("names the currencies that a client statement's rows leave out", async () => {
+    const client = await seedClient("Alpha Studio");
+    await seedInvoice(client, 25);
+    const statement = ["clients", "statement", client];
+    expect((await ok(...statement, "-f", "csv")).stderr).toBe("");
+    const euro = await id(
+      "invoices",
+      "create",
+      "--client",
+      client,
+      "--currency",
+      "EUR",
+      "--lines",
+      '[{"name":"Work","qty":1,"unitCost":5}]',
+    );
+    await ok("invoices", "mark-sent", euro);
+    for (const format of ["csv", "table", "jsonl"]) {
+      expect((await ok(...statement, "-f", format)).stderr).toContain(
+        "These rows are in USD only. The client also has rows in EUR. Use --currency to see them.\n",
+      );
+    }
+    expect((await ok(...statement)).stderr).toBe("");
+    expect((await ok(...statement, "-f", "csv", "--currency", "EUR")).stderr).toBe("");
   });
 
   it("writes any command's output to --output", async () => {

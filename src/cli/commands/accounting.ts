@@ -1,5 +1,5 @@
 import type { CommandGroup } from "../types";
-import { resourceCrudCommands } from "./crud";
+import { resourceCrudCommands, resourceFilters } from "./crud";
 
 export const accountingGroup: CommandGroup = {
   name: "accounting",
@@ -14,6 +14,7 @@ export const accountingGroup: CommandGroup = {
         resource: "journalEntryAccounts",
         singular: "ledger account",
         plural: "ledger accounts",
+        listOptions: resourceFilters("currency"),
         columns: ["sourceId", "accountNumber", "name", "accountType", "currencyCode", "balance"],
         createOptions: [
           { name: "name", type: "string", description: "Account name" },
@@ -41,6 +42,7 @@ export const accountingGroup: CommandGroup = {
         resource: "journalEntrySubAccounts",
         singular: "sub-account",
         plural: "sub-accounts",
+        listOptions: resourceFilters("currency"),
         columns: [
           "sourceId",
           "parentAccountSourceId",
@@ -76,6 +78,7 @@ export const accountingGroup: CommandGroup = {
         resource: "manualJournalEntries",
         singular: "manual journal entry",
         plural: "manual journal entries",
+        listOptions: resourceFilters("currency", "dates", "visibility"),
         columns: ["sourceId", "name", "userEnteredDate", "currencyCode", "description"],
         createOptions: [
           { name: "name", type: "string", description: "Journal entry title / name" },
@@ -110,6 +113,7 @@ export const accountingGroup: CommandGroup = {
         resource: "journalEntryDetails",
         singular: "journal entry line",
         plural: "journal entry lines",
+        listOptions: resourceFilters("client", "invoice", "currency", "dates"),
         columns: [
           "sourceId",
           "userEnteredDate",

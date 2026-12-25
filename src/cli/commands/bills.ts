@@ -8,11 +8,16 @@ import {
   multipartUploadCommand,
   onlyInActiveView,
   resourceCrudCommands,
+  resourceFilters,
 } from "./crud";
 
 const BILL_LIST_OPTIONS: readonly OptionSpec[] = [
   ...COMMON_LIST_OPTIONS,
-  { name: "status", type: "string", description: "Filter by status" },
+  {
+    name: "status",
+    type: "string",
+    description: "Filter by one status, such as draft, unpaid, overdue, partial or paid",
+  },
   { name: "vendor", type: "string", description: "Filter by vendor sourceId" },
   {
     name: "aging",
@@ -174,6 +179,7 @@ export const billsGroup: CommandGroup = {
         resource: "billPayments",
         singular: "bill payment",
         plural: "bill payments",
+        listOptions: resourceFilters("currency", "dates", "visibility"),
         columns: ["sourceId", "billSourceId", "date", "type", "currencyCode", "amount"],
         createOptions: [
           { name: "bill", type: "string", description: "Bill sourceId" },
@@ -219,6 +225,7 @@ export const billsGroup: CommandGroup = {
         resource: "billVendors",
         singular: "vendor",
         plural: "vendors",
+        listOptions: resourceFilters("visibility"),
         columns: ["sourceId", "name", "email", "phone"],
         createOptions: [
           { name: "name", type: "string", description: "Vendor name" },

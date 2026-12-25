@@ -20,7 +20,8 @@ const INVOICE_LIST_OPTIONS: readonly OptionSpec[] = [
   {
     name: "status",
     type: "string",
-    description: "Filter by status (draft, sent, viewed, partial, paid, overdue)",
+    description:
+      "Filter by one status, such as draft, sent, viewed, partially paid, deposit paid, paid or overdue",
   },
   { name: "client", type: "string", description: "Filter by client sourceId" },
   { name: "template", type: "string", description: "Filter by recurring template sourceId" },

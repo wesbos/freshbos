@@ -1,3 +1,4 @@
+import { AGREEMENT_STATUSES } from "../../shared/agreements";
 import type { CommandGroup } from "../types";
 import { CliError, ExitCode } from "../types";
 import { endpointCommand } from "./crud";
@@ -17,7 +18,8 @@ export const agreementsGroup: CommandGroup = {
         {
           name: "status",
           type: "string",
-          description: "Filter by status (draft, sent, completed, voided, etc.)",
+          choices: AGREEMENT_STATUSES,
+          description: "Filter by status",
         },
         { name: "client", type: "string", description: "Filter by clientSourceId" },
         { name: "deleted", type: "boolean", description: "Show deleted agreements" },

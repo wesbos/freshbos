@@ -31,6 +31,21 @@ export const RESOURCE_LIST_OPTIONS: readonly OptionSpec[] = [
   },
 ];
 
+type ResourceFilter = "status" | "client" | "invoice" | "currency" | "dates" | "visibility";
+
+export function resourceFilters(...filters: ResourceFilter[]): OptionSpec[] {
+  const names = [
+    "query",
+    ...filters.flatMap((filter) => {
+      if (filter === "dates") return ["from", "to"];
+      if (filter === "visibility")
+        return ["include-archived", "include-deleted", "visibility-state"];
+      return [filter];
+    }),
+  ];
+  return RESOURCE_LIST_OPTIONS.filter((o) => names.includes(o.name));
+}
+
 export const COMMON_LIST_OPTIONS: readonly OptionSpec[] = [
   {
     name: "view",
@@ -195,7 +210,7 @@ export function resourceCrudCommands(cfg: {
     {
       name: "list",
       summary: `List ${cfg.plural}`,
-      options: [...(cfg.listOptions ?? RESOURCE_LIST_OPTIONS), ...PAGING_OPTIONS],
+      options: [...(cfg.listOptions ?? resourceFilters()), ...PAGING_OPTIONS],
       endpoints: endpointsList,
       defaultColumns: cfg.columns,
       bulkKeys: cfg.listBulkKeys,
@@ -372,6 +387,7 @@ export function endpointCommand(spec: {
   bulkKeys?: readonly string[];
   paging?: ListPaging;
   responseTransform?: (data: unknown) => unknown;
+  rowsNote?: (data: unknown) => string | undefined;
   examples?: readonly string[];
   skipAuth?: boolean;
   /** Resolve the concrete URL path from args/options; defaults to replacing `:param` from args. */
@@ -449,7 +465,7 @@ export function endpointCommand(spec: {
         skipAuth: spec.skipAuth,
         timeoutMs: spec.timeoutMs,
       });
-      return { data: respond(data) };
+      return { data: respond(data), rowsNote: spec.rowsNote?.(data) };
     },
   };
 }

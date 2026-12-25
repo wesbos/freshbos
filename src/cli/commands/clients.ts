@@ -4,6 +4,7 @@ import {
   COMMON_LIST_OPTIONS,
   endpointCommand,
   resourceCrudCommands,
+  resourceFilters,
 } from "./crud";
 
 const CLIENT_LIST_OPTIONS: readonly OptionSpec[] = [
@@ -78,6 +79,15 @@ const CLIENT_MAP: Record<string, string> = {
   note: "note",
 };
 
+function otherCurrenciesNote(response: unknown): string | undefined {
+  const { data } = response as {
+    data?: { currency: string; otherCurrencies?: { currency: string }[] };
+  };
+  const others = data?.otherCurrencies?.map((statement) => statement.currency) ?? [];
+  if (!data || others.length === 0) return undefined;
+  return `These rows are in ${data.currency} only. The client also has rows in ${others.join(", ")}. Use --currency to see them.`;
+}
+
 export const clientsGroup: CommandGroup = {
   name: "clients",
   aliases: ["client"],
@@ -142,6 +152,7 @@ export const clientsGroup: CommandGroup = {
         return { ...query, format: "json" };
       },
       isBinary: (ctx) => Boolean(ctx.options.pdf || ctx.options.html),
+      rowsNote: otherCurrenciesNote,
     }),
     endpointCommand({
       name: "merge",
@@ -241,6 +252,7 @@ export const clientsGroup: CommandGroup = {
         resource: "clientContacts",
         singular: "client contact",
         plural: "client contacts",
+        listOptions: resourceFilters("client"),
         columns: ["sourceId", "clientSourceId", "firstName", "lastName", "email", "phone"],
         // Pass --client on get/update/delete so `primary` contacts resolve cleanly.
         itemQueryOptions: [

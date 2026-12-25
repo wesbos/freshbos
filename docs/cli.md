@@ -6,7 +6,7 @@ It is built for both humans and coding agents / automation scripts:
 
 - **Fast startup**: prebuilt single-file Node ESM bundle (`dist/cli.mjs`) runs in-process with zero server imports.
 - **Multiple output formats**: `--format table | json | jsonl | csv | ids | raw` (defaults to `table` on a TTY and compact `json` when piped).
-- **Compact by default**: duplicated `rawJson` blobs and page extras (such as `recent` on `invoices list`) are left out unless `--include-raw` is passed; `--fields a,b,c` prints only the fields you need.
+- **Compact by default**: duplicated `rawJson` blobs and page extras (such as `recent` on `invoices list`) are left out unless `--include-raw` is passed, and so are list columns whose name ends in `Json`; `--fields a,b,c` prints only the fields you need.
 - **Script-safe**: stable exit codes (`0`..`8`), pure JSON errors on stderr when piped, clean `EPIPE` handling for `| head`, bounded retries on transient `GET` errors, request `--timeout`, and `--dry-run` with secret redaction.
 - **Self-discoverable**: `bosbooks commands [group] --format json` outputs a machine-readable catalog of commands, arguments, flags, and API endpoints.
 
@@ -80,7 +80,7 @@ bosbooks backups download --grant "$GRANT" -o backup.sql
 | `-p, --profile <name>`  | `BOSBOOKS_PROFILE`               | Named profile in `~/.config/bosbooks/config.json`                                                   |
 | `-f, --format <fmt>`    | `BOSBOOKS_FORMAT`                | `table`, `json`, `jsonl`, `csv`, `ids`, or `raw`                                                    |
 | `--fields <a,b,c>`      | —                                | Print only these fields of a list or record (dotted paths work: `fees.0.amount`)                    |
-| `--include-raw`         | —                                | Keep `rawJson` payloads and page extras such as `recent` (left out by default)                      |
+| `--include-raw`         | —                                | Keep `rawJson` payloads, page extras such as `recent`, and `...Json` list columns                   |
 | `-q, --quiet`           | —                                | Print IDs only (equivalent to `--format ids`)                                                       |
 | `--dry-run`             | —                                | Print redacted HTTP request without executing writes                                                |
 | `-o, --output <path>`   | —                                | Save the output to a file (`-` for stdout); any command, any format                                 |
@@ -117,9 +117,21 @@ These rules hold for every list command:
 - `--limit` sets the number of rows, with no upper limit. `--offset` skips rows. `--page` and `--page-size` do the same by page.
 - `--all` returns every matching row, with the same fields as the normal list. It can't be used with the paging flags. If the CLI sees that rows changed while it read them, it starts again once, then fails with exit code `6`.
 - Short fixed lists, such as `team list` and `webhooks list`, have no paging flags and always return everything.
-- A filter flag with a blank value is an error (exit code `2`), so an unset shell variable can't widen a list. On an update, a blank value clears a text field.
+- Each list accepts only the filters that work on its records. `resources list <resource>` accepts every filter, but a filter on a field that the records don't have matches nothing or is ignored.
+- `--status` takes one status, not a comma-separated list.
+- A list leaves out columns whose name ends in `Json`, such as `contactsJson` and `outstandingBalanceJson`. To get one, name it in `--fields`, or pass `--include-raw`. `get` always shows them.
 - `payments list --client <id>` and `--invoice <id>` match that exact ID. `--client-or-invoice <text>` searches names and numbers.
 - Field names are camelCase in every format. `--fields` gives the same values in `table`, `csv` and `json`. A name that is in no row gets one warning on stderr.
+- On a single record, `--fields` also finds fields outside the record itself, such as `version`, and prints nothing else.
+- `clients statement` prints rows in one currency in `table`, `csv` and `jsonl`. If the client has other currencies, stderr names them. Use `--currency` to see each one.
+
+## Blank values
+
+A flag with a blank value is an error (exit code `2`), so an unset shell variable can't widen a list or change a record by accident.
+
+Some `update` flags accept `""` to clear a field, for example `bosbooks invoices update 12 --notes ""`. The help text marks each one with `("" clears it)`. For any other field, send the blank value in the request body with `--set field=`. The server decides if it can clear that field.
+
+`payments create --expected-outstanding` needs an invoice, because it checks that invoice's balance.
 
 ## Reports
 

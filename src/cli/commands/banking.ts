@@ -1,7 +1,12 @@
 import { LONG_OPERATION_TIMEOUT_MS } from "../client";
 import type { CommandContext, CommandGroup, OptionSpec } from "../types";
 import { CliError, ExitCode } from "../types";
-import { endpointCommand, multipartUploadCommand, resourceCrudCommands } from "./crud";
+import {
+  endpointCommand,
+  multipartUploadCommand,
+  resourceCrudCommands,
+  resourceFilters,
+} from "./crud";
 
 const BANK_TX_LIST_OPTIONS: readonly OptionSpec[] = [
   {
@@ -149,6 +154,7 @@ export const bankingGroup: CommandGroup = {
           resource: "bankConnections",
           singular: "bank connection",
           plural: "bank connections",
+          listOptions: resourceFilters("status", "currency"),
           columns: [
             "sourceId",
             "institutionName",

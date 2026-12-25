@@ -218,7 +218,14 @@ function addSpecOption(cmd: Command, spec: OptionSpec): string {
 
   const opt = new Option(`${prefix}--${spec.name} <${valTag}>`, description);
   if (spec.required) opt.makeOptionMandatory(true);
-  if (spec.choices) opt.choices([...spec.choices]);
+  if (spec.choices) {
+    const { choices } = spec;
+    opt.choices([...choices]);
+    const check = opt.parseArg!;
+    opt.argParser((v: string) =>
+      check(choices.find((c) => c.toLowerCase() === v.toLowerCase()) ?? v, undefined),
+    );
+  }
 
   if (spec.type === "number") {
     opt.argParser((v) => parseNumberOption(v, spec));
