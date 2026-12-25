@@ -7,11 +7,15 @@ import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import {
   appendFileSync,
   truncateSync,
+  fstatSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -344,6 +348,92 @@ describe("CLI request deadline and retries", () => {
     } finally {
       server.closeAllConnections();
       server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uploads the file that it measured when another file takes its place", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-replaced-"));
+    const file = path.join(dir, "export.csv");
+    const bodies: string[] = [];
+    const client = new BosBooksClient({
+      baseUrl,
+      fetchImpl: async (_url, init) => {
+        writeFileSync(`${file}.new`, "a new and longer export\n");
+        renameSync(`${file}.new`, file);
+        bodies.push(await new Response(init?.body).text());
+        rmSync(file);
+        return Response.json({});
+      },
+    });
+    writeFileSync(file, "old export\n");
+    await client.uploadRaw("POST", "/api/projects/1/files", file);
+    writeFileSync(file, "old export\n");
+    await client.uploadMultipart("/api/files/upload", file);
+    expect(bodies[0]).toBe("old export\n");
+    expect(bodies[1]).toContain("\r\n\r\nold export\n\r\n--");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("blames the file, not the network, when a read fails during an upload", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-fault-"));
+    const file = path.join(dir, "export.csv");
+    writeFileSync(file, "a,b\n");
+    const probe = await open(file);
+    const eio = Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+    const read = vi.spyOn(Object.getPrototypeOf(probe), "read").mockRejectedValue(eio);
+    await probe.close();
+    const server = createServer((req) => req.on("error", () => undefined).resume());
+    await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+    const { port } = server.address() as AddressInfo;
+    const client = new BosBooksClient({ baseUrl: `http://localhost:${port}`, timeoutMs: 5_000 });
+    try {
+      for (const upload of [
+        () => client.uploadMultipart("/api/files/upload", file),
+        () => client.uploadRaw("POST", "/api/projects/1/files", file),
+      ]) {
+        await expect(upload()).rejects.toMatchObject({
+          exitCode: ExitCode.ERROR,
+          message: expect.stringMatching(/^Cannot read upload file .*export\.csv": EIO/),
+        });
+      }
+    } finally {
+      read.mockRestore();
+      server.closeAllConnections();
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("closes the file after every upload", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-closed-"));
+    const file = path.join(dir, "export.csv");
+    writeFileSync(file, Buffer.alloc(300_000));
+    const openCount = () =>
+      readdirSync("/dev/fd").filter((fd) => {
+        try {
+          return fstatSync(Number(fd)).size === 300_000;
+        } catch {
+          return false;
+        }
+      }).length;
+    const early = createServer((_req, res) => res.writeHead(413).end("{}"));
+    await new Promise<void>((resolve) => early.listen(0, "localhost", resolve));
+    const { port } = early.address() as AddressInfo;
+    try {
+      for (const [url, token] of [
+        [`http://localhost:${port}`, "t"],
+        ["http://localhost:9", "t"],
+        ["http://localhost:9", "caf\u00e9-\u20ac"],
+      ]) {
+        const client = new BosBooksClient({ baseUrl: url!, token, timeoutMs: 5_000 });
+        await expect(client.uploadMultipart("/api/files/upload", file)).rejects.toThrow();
+        await expect(client.uploadRaw("POST", "/api/projects/1/files", file)).rejects.toThrow();
+        await vi.waitFor(() => expect(openCount()).toBe(0));
+      }
+    } finally {
+      early.closeAllConnections();
+      early.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

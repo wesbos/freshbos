@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import diagnosticsChannel from "node:diagnostics_channel";
-import { accessSync, constants, createReadStream, statSync } from "node:fs";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
@@ -14,7 +15,7 @@ import {
   validateServerUrl,
   withRetryWarning,
 } from "./security";
-import type { BinaryPayload, HttpMethod } from "./types";
+import type { BinaryPayload, ExitCodeValue, HttpMethod } from "./types";
 import { CliError, ExitCode } from "./types";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -53,6 +54,7 @@ export const DEFAULT_TIMEOUT_MS = 30_000;
 export const LONG_OPERATION_TIMEOUT_MS = 300_000;
 const UNDICI_HEADERS_TIMEOUT_GUARD_MS = 290_000;
 const MAX_ERROR_READ_BYTES = 65_536;
+const UPLOAD_CHUNK_BYTES = 65_536;
 const MAX_ERROR_DETAILS_CHARS = 2_048;
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const UNKNOWN_OUTCOME_STATUSES = new Set([502, 504, 520, 524]);
@@ -173,34 +175,48 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function assertUploadFile(filePath: string): number {
-  try {
-    const st = statSync(filePath);
-    if (!st.isFile()) {
-      throw new CliError(`Upload path "${filePath}" is not a regular file`, ExitCode.USAGE);
-    }
-    accessSync(filePath, constants.R_OK);
-    return st.size;
-  } catch (err) {
-    if (err instanceof CliError) throw err;
-    throw new CliError(
-      `Cannot read upload file "${filePath}": ${(err as Error).message}`,
-      ExitCode.USAGE,
-    );
-  }
+type UploadFile = {
+  size: number;
+  read: () => AsyncGenerator<Buffer>;
+  close: () => void;
+};
+
+function unreadable(filePath: string, err: unknown, exitCode?: ExitCodeValue): CliError {
+  return new CliError(`Cannot read upload file "${filePath}": ${(err as Error).message}`, exitCode);
 }
 
-async function* readUploadFile(filePath: string, fileSize: number): AsyncGenerator<Buffer> {
-  let sent = 0;
-  if (fileSize > 0) {
-    for await (const chunk of createReadStream(filePath, { end: fileSize - 1 })) {
-      sent += (chunk as Buffer).byteLength;
-      yield chunk as Buffer;
+async function openUploadFile(filePath: string): Promise<UploadFile> {
+  const { O_RDONLY, O_NONBLOCK } = constants;
+  const usage = (err: unknown) => {
+    throw unreadable(filePath, err, ExitCode.USAGE);
+  };
+  const file = await open(filePath, O_RDONLY | O_NONBLOCK).catch(usage);
+  const close = () => void file.close().catch(() => undefined);
+  const st = await file.stat().catch((err: unknown) => {
+    close();
+    return usage(err);
+  });
+  if (!st.isFile()) {
+    close();
+    throw new CliError(`Upload path "${filePath}" is not a regular file`, ExitCode.USAGE);
+  }
+  const { size } = st;
+  async function* read(): AsyncGenerator<Buffer> {
+    for (let sent = 0; sent < size;) {
+      const chunk = Buffer.allocUnsafe(Math.min(UPLOAD_CHUNK_BYTES, size - sent));
+      const { bytesRead } = await file
+        .read(chunk, 0, chunk.byteLength, sent)
+        .catch((err: unknown) => {
+          throw unreadable(filePath, err);
+        });
+      if (bytesRead === 0) {
+        throw new CliError(`"${filePath}" got smaller while it was being uploaded`);
+      }
+      sent += bytesRead;
+      yield chunk.subarray(0, bytesRead);
     }
   }
-  if (sent < fileSize) {
-    throw new CliError(`"${filePath}" got smaller while it was being uploaded`);
-  }
+  return { size, read, close };
 }
 
 function escapeMultipartParam(value: string): string {
@@ -216,8 +232,7 @@ function escapeMultipartParam(value: string): string {
  * redirects, dropped connections, and early 413 responses, while keeping peak RAM constant.
  */
 function buildMultipartUpload(
-  filePath: string,
-  fileSize: number,
+  file: UploadFile,
   fieldName: string,
   filename: string,
   extraFields?: Record<string, string | number | boolean | undefined>,
@@ -242,11 +257,11 @@ function buildMultipartUpload(
   );
   const preamble = Buffer.concat([...parts, fileHeader]);
   const epilogue = Buffer.from(`\r\n--${boundary}--\r\n`, "utf-8");
-  const contentLength = preamble.byteLength + fileSize + epilogue.byteLength;
+  const contentLength = preamble.byteLength + file.size + epilogue.byteLength;
 
   async function* generateChunks(): AsyncGenerator<Buffer> {
     yield preamble;
-    yield* readUploadFile(filePath, fileSize);
+    yield* file.read();
     yield epilogue;
   }
 
@@ -873,33 +888,35 @@ export class BosBooksClient {
       } as T;
     }
 
-    const fileSize = assertUploadFile(filePath);
-    const { contentType, contentLength, stream } = buildMultipartUpload(
-      filePath,
-      fileSize,
-      opts?.fieldName ?? "file",
-      filename,
-      opts?.extraFields,
-    );
-    const headers = this.buildHeaders(
-      method,
-      { headers: { "Content-Length": String(contentLength) } },
-      contentType,
-    );
-    const init: RequestInit & { duplex: "half" } = {
-      method,
-      headers,
-      body: stream,
-      duplex: "half",
-    };
-
-    const res = await this.execute(
-      url,
-      init,
-      this.resolveTimeoutMs(opts?.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS),
-      { streamingBody: true, readOnly: opts?.readOnly },
-    );
-    return this.readJsonResponse<T>(res, url, method, opts);
+    const file = await openUploadFile(filePath);
+    try {
+      const { contentType, contentLength, stream } = buildMultipartUpload(
+        file,
+        opts?.fieldName ?? "file",
+        filename,
+        opts?.extraFields,
+      );
+      const headers = this.buildHeaders(
+        method,
+        { headers: { "Content-Length": String(contentLength) } },
+        contentType,
+      );
+      const init: RequestInit & { duplex: "half" } = {
+        method,
+        headers,
+        body: stream,
+        duplex: "half",
+      };
+      const res = await this.execute(
+        url,
+        init,
+        this.resolveTimeoutMs(opts?.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS),
+        { streamingBody: true, readOnly: opts?.readOnly },
+      );
+      return await this.readJsonResponse<T>(res, url, method, opts);
+    } finally {
+      file.close();
+    }
   }
 
   async uploadRaw<T = unknown>(
@@ -933,24 +950,24 @@ export class BosBooksClient {
       } as T;
     }
 
-    const fileSize = assertUploadFile(filePath);
-    headers["Content-Length"] = String(fileSize);
-    const stream = Readable.toWeb(
-      Readable.from(readUploadFile(filePath, fileSize)),
-    ) as ReadableStream<Uint8Array>;
-    const init: RequestInit & { duplex: "half" } = {
-      method,
-      headers,
-      body: stream,
-      duplex: "half",
-    };
-
-    const res = await this.execute(
-      url,
-      init,
-      this.resolveTimeoutMs(opts?.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS),
-      { streamingBody: true },
-    );
-    return this.readJsonResponse<T>(res, url, method);
+    const file = await openUploadFile(filePath);
+    try {
+      headers["Content-Length"] = String(file.size);
+      const init: RequestInit & { duplex: "half" } = {
+        method,
+        headers,
+        body: Readable.toWeb(Readable.from(file.read())) as ReadableStream<Uint8Array>,
+        duplex: "half",
+      };
+      const res = await this.execute(
+        url,
+        init,
+        this.resolveTimeoutMs(opts?.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS),
+        { streamingBody: true },
+      );
+      return await this.readJsonResponse<T>(res, url, method);
+    } finally {
+      file.close();
+    }
   }
 }
