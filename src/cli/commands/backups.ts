@@ -23,14 +23,26 @@ export const backupsGroup: CommandGroup = {
       path: "/api/backups/authorize",
       options: [
         {
+          name: "purpose",
+          type: "string",
+          choices: ["download", "restore"],
+          description: "What the grant is for (default: download)",
+        },
+        {
           name: "password",
           type: "string",
           description: "Owner password for re-authentication (prefer --password-stdin)",
         },
         { name: "password-stdin", type: "boolean", description: "Read owner password from stdin" },
+        {
+          name: "otp",
+          type: "string",
+          description: "Two-factor code or backup code, for accounts with two-factor sign-in",
+        },
       ],
-      bodyMap: { password: "password" },
+      bodyMap: { purpose: "purpose", password: "password", otp: "code" },
       async bodyTransform(ctx, body) {
+        if (body.purpose === undefined) body.purpose = "download";
         if (body.password === undefined && ctx.options["password-stdin"] === true) {
           const pw = (await ctx.io.stdinText()).replace(/\r?\n$/, "");
           if (!pw)

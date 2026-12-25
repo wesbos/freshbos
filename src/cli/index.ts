@@ -774,6 +774,7 @@ export function buildProgram(
       let healthError: string | null = null;
       let session: Record<string, unknown> | null = null;
       let sessionError: string | null = null;
+      let sessionExitCode: ExitCodeValue = ExitCode.AUTH;
 
       if (urlValid) {
         const client = new BosBooksClient({
@@ -796,16 +797,18 @@ export function buildProgram(
         if (conn.token || conn.cookie) {
           try {
             session = await client.requestJson<Record<string, unknown>>("GET", "/api/auth/session");
+            if (session.authenticated !== true) {
+              sessionError = `The server did not accept the ${conn.token ? "token" : "session cookie"} as a sign-in`;
+            }
           } catch (err) {
             sessionError = (err as Error).message;
+            if (err instanceof CliError) sessionExitCode = err.exitCode;
           }
         }
       }
 
       const authMethod = conn.token ? "bearer" : conn.cookie ? "cookie" : "none";
-      const ok = Boolean(
-        urlValid && health && !healthError && (!sessionError || authMethod === "none"),
-      );
+      const ok = Boolean(urlValid && health && !healthError && !sessionError);
 
       await renderResult(
         {
@@ -833,6 +836,7 @@ export function buildProgram(
         global,
         io,
       );
+      if (sessionError) throw new CliError(sessionError, sessionExitCode);
     });
 
   program

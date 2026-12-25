@@ -445,9 +445,9 @@ function capDetails(details: unknown): unknown {
 
 export class BosBooksClient {
   readonly baseUrl: string;
-  private readonly token?: string;
-  private readonly cookie?: string;
-  private readonly business?: string;
+  readonly token?: string;
+  readonly cookie?: string;
+  readonly business?: string;
   readonly dryRun: boolean;
   private readonly verbose: boolean;
   readonly allowInsecureHttp: boolean;
@@ -621,8 +621,7 @@ export class BosBooksClient {
         );
       }
 
-      const setCookie = extractCookies(res.headers);
-      if (setCookie) this.lastSetCookie = setCookie;
+      this.lastSetCookie = extractCookies(res.headers);
 
       if (!res.ok) {
         if (canRetry && RETRYABLE_STATUSES.has(res.status) && attempt < totalAttempts - 1) {

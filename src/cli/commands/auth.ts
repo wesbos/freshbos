@@ -1,4 +1,4 @@
-import { getProfile, resolveProfileName, updateConfig } from "../config";
+import { getProfile, loadConfig, resolveProfileName, updateConfig } from "../config";
 import type { CliProfile } from "../config";
 import { encodePathSegment, urlOrigin } from "../security";
 import type { CommandContext, CommandGroup } from "../types";
@@ -21,6 +21,29 @@ async function readSecretFromInput(
     if (val) return val;
   }
   return undefined;
+}
+
+async function verifySecondFactor(
+  ctx: CommandContext,
+  businessHeader: Record<string, string>,
+): Promise<Record<string, unknown>> {
+  const challengeCookie = ctx.client.lastSetCookie;
+  const entered =
+    (ctx.options.otp as string | undefined) ??
+    (ctx.io.isStdinTty ? await ctx.io.promptSecret?.("Two-factor code: ") : undefined);
+  const code = entered?.replaceAll(/\s/g, "");
+  if (!code || !challengeCookie) {
+    throw new CliError(
+      "This account uses two-factor sign-in. Run the command again with --otp <code>, or create a token in the web app and pipe it to `bosbooks config set token -`. The saved profile was not changed.",
+      ExitCode.AUTH,
+    );
+  }
+  const method = /^\d{6}$/.test(code) ? "verify-totp" : "verify-backup-code";
+  return ctx.client.requestJson("POST", `/api/auth/two-factor/${method}`, {
+    body: { code },
+    headers: { Cookie: challengeCookie, ...businessHeader },
+    skipAuth: true,
+  });
 }
 
 export const authGroup: CommandGroup = {
@@ -55,6 +78,11 @@ export const authGroup: CommandGroup = {
           description:
             "Also mint a personal access token with this name and log out the temporary session (recommended for scripts)",
         },
+        {
+          name: "otp",
+          type: "string",
+          description: "Two-factor code or backup code, for accounts with two-factor sign-in",
+        },
       ],
       endpoints: [{ method: "POST", path: "/api/auth/login" }],
       mutating: true,
@@ -78,13 +106,28 @@ export const authGroup: CommandGroup = {
           { body, skipAuth: true },
         );
 
-        if (ctx.global.dryRun || !ctx.client.lastSetCookie) {
-          return { data };
+        if (ctx.global.dryRun) return { data };
+
+        const business =
+          typeof data.switchBusiness === "string" ? data.switchBusiness : ctx.client.business;
+        const businessHeader: Record<string, string> = business
+          ? { "X-BosBooks-Business": business }
+          : {};
+        let verified: Record<string, unknown> | undefined;
+        if (data.twoFactorRequired === true) {
+          verified = await verifySecondFactor(ctx, businessHeader);
+        }
+        if (!ctx.client.lastSetCookie) {
+          throw new CliError(
+            "Sign-in failed: the server did not start a session. The saved profile was not changed.",
+            ExitCode.ERROR,
+          );
         }
 
         const mintName = ctx.options["mint-token"] as string | undefined;
         const shouldSave = ctx.options.save !== false;
         const tempCookie = ctx.client.lastSetCookie;
+        const sessionHeaders = { Cookie: tempCookie, ...businessHeader };
         let mintedToken: string | undefined;
 
         // Mint PAT even when --no-save is passed (F-35), and ALWAYS log out the temp session in `finally` (SEC-16, R2-10).
@@ -95,7 +138,7 @@ export const authGroup: CommandGroup = {
               "/api/auth/tokens",
               {
                 body: { name: mintName },
-                headers: { Cookie: tempCookie },
+                headers: sessionHeaders,
                 skipAuth: true,
               },
             );
@@ -106,10 +149,20 @@ export const authGroup: CommandGroup = {
             await ctx.client
               .requestJson("POST", "/api/auth/logout", {
                 body: {},
-                headers: { Cookie: tempCookie },
+                headers: sessionHeaders,
                 skipAuth: true,
               })
-              .catch(() => undefined);
+              .catch((err: unknown) => {
+                ctx.io.stderr(
+                  `Warning: could not sign out the temporary session, so it is still active: ${(err as Error).message}\n`,
+                );
+              });
+          }
+          if (typeof mintedToken !== "string" || !mintedToken) {
+            throw new CliError(
+              "The server did not return a token. The saved profile was not changed.",
+              ExitCode.ERROR,
+            );
           }
         }
 
@@ -133,15 +186,15 @@ export const authGroup: CommandGroup = {
               prof.cookie = tempCookie;
               delete prof.token;
             }
+            if (business) prof.business = business;
             cfg.profiles[resolved] = prof;
             return resolved;
           });
         }
 
+        const user = data.user ?? verified?.user;
         const userObj =
-          data.user && typeof data.user === "object"
-            ? (data.user as Record<string, unknown>)
-            : undefined;
+          user && typeof user === "object" ? (user as Record<string, unknown>) : undefined;
         const businessObj =
           data.business && typeof data.business === "object"
             ? (data.business as Record<string, unknown>)
@@ -159,27 +212,64 @@ export const authGroup: CommandGroup = {
             ...(typeof userObj?.email === "string" ? { user: userObj.email } : {}),
             ...(typeof data.role === "string" ? { role: data.role } : {}),
             ...(typeof businessObj?.name === "string" ? { business: businessObj.name } : {}),
-            ...(typeof data.businessId === "string" ? { businessId: data.businessId } : {}),
+            ...(business ? { businessId: business } : {}),
           },
         };
       },
     },
     {
       name: "logout",
-      summary: "Sign out of the current session and clear saved cookie",
+      summary: "Sign out the current session cookie and clear it (saved tokens stay valid)",
       endpoints: [{ method: "POST", path: "/api/auth/logout" }],
       mutating: true,
       async run(ctx) {
-        const data = await ctx.client.requestJson("POST", "/api/auth/logout", { body: {} });
-        if (!ctx.global.dryRun) {
-          updateConfig(ctx.configPath, (cfg) => {
-            const profileName = resolveProfileName(cfg, ctx.global, ctx.env);
-            if (Object.hasOwn(cfg.profiles, profileName)) {
-              delete cfg.profiles[profileName]!.cookie;
+        const { baseUrl, cookie, token } = ctx.client;
+        if (cookie) {
+          const data = await ctx.client.requestJson("POST", "/api/auth/logout", {
+            body: {},
+            headers: { Cookie: cookie },
+            skipAuth: true,
+          });
+          if (ctx.global.dryRun) return { data };
+        }
+
+        const origin = urlOrigin(baseUrl);
+        const cfg = loadConfig(ctx.configPath);
+        const profileName = resolveProfileName(cfg, ctx.global, ctx.env);
+        const profile = getProfile(cfg, profileName);
+        const isProfileOrigin = origin !== null && urlOrigin(profile.url) === origin;
+        if (cookie && isProfileOrigin && profile.cookie === cookie) {
+          updateConfig(ctx.configPath, (current) => {
+            if (getProfile(current, profileName).cookie === cookie) {
+              delete current.profiles[profileName]!.cookie;
             }
           });
         }
-        return { data };
+
+        const tokenSaved = Boolean(isProfileOrigin && profile.token);
+        const notes: string[] = [];
+        if (!cookie) notes.push("There was no session cookie for this server to sign out.");
+        if (tokenSaved) {
+          notes.push(
+            `The token saved in profile "${profileName}" is still saved and still works: sign-out does not revoke it. To remove it from this computer, run \`bosbooks config unset token --profile ${profileName}\`.`,
+          );
+        } else if (token) {
+          notes.push("Sign-out does not revoke the token from --token or BOSBOOKS_TOKEN.");
+        }
+        if (tokenSaved || token) {
+          notes.push(
+            "To revoke a token, sign in with `bosbooks auth login`, then run `bosbooks auth tokens list` and `bosbooks auth tokens revoke <tokenId>`.",
+          );
+        }
+        return {
+          data: {
+            ok: true,
+            signedOut: Boolean(cookie),
+            profile: profileName,
+            tokenSaved,
+            ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
+          },
+        };
       },
     },
     endpointCommand({
