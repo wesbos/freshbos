@@ -31,12 +31,11 @@ import {
   openSecret,
   sealSecret,
 } from "./security/secret-box";
-
-type Section = Record<string, unknown>;
 import { SETTINGS_SECTIONS } from "../shared/settings-sections";
 
 export { SETTINGS_SECTIONS };
 
+type Section = Record<string, unknown>;
 export type AllSettings = Record<string, unknown>;
 
 const SECTION_SET = new Set<string>(SETTINGS_SECTIONS);
