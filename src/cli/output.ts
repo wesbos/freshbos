@@ -677,6 +677,17 @@ export async function renderResult(
   io: IoStreams,
   changeMade = false,
 ): Promise<void> {
+  const write = (output: () => void) => {
+    try {
+      output();
+    } catch (err) {
+      if (!changeMade) throw err;
+      throw new CliError(
+        `${(err as Error).message}. The change was made. Don't run the command again.`,
+        ExitCode.ERROR,
+      );
+    }
+  };
   if (result.binary) {
     const fail = (err: unknown): never => {
       throw changeMade && err instanceof CliError
@@ -699,9 +710,9 @@ export async function renderResult(
       };
       if (format === "json" || format === "jsonl" || format === "raw") {
         const json = JSON.stringify(meta);
-        io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(json) : json}\n`);
+        write(() => io.stdout(`${io.isStdoutTty ? escapeControlCharsForTtyJson(json) : json}\n`));
       } else {
-        io.stdout(`Saved ${meta.bytes} bytes to ${sanitizeTerminalText(outPath)}\n`);
+        write(() => io.stdout(`Saved ${meta.bytes} bytes to ${sanitizeTerminalText(outPath)}\n`));
       }
       return;
     }
@@ -711,29 +722,19 @@ export async function renderResult(
     }
     const target = sanitizeDownloadFilename(result.binary.filename);
     const byteLength = await saveToFile(target, result.binary, { overwrite: false }).catch(fail);
-    io.stdout(`Saved ${byteLength} bytes to ${sanitizeTerminalText(target)}\n`);
+    write(() => io.stdout(`Saved ${byteLength} bytes to ${sanitizeTerminalText(target)}\n`));
     return;
   }
 
   if (result.data === undefined) {
     if (result.message) {
       const msg = io.isStdoutTty ? sanitizeTerminalText(result.message) : result.message;
-      io.stdout(`${msg}\n`);
+      write(() => io.stdout(`${msg}\n`));
     }
     return;
   }
 
-  const print = (target: IoStreams) => {
-    try {
-      renderData(result, format, global, target);
-    } catch (err) {
-      if (!changeMade) throw err;
-      throw new CliError(
-        `${(err as Error).message}. The change was made. Don't run the command again.`,
-        ExitCode.ERROR,
-      );
-    }
-  };
+  const print = (target: IoStreams) => write(() => renderData(result, format, global, target));
   const isDryRun = isPlainRecord(result.data) && result.data.dryRun === true;
   if (global.output && global.output !== "-" && !isDryRun) {
     let text = "";

@@ -234,6 +234,7 @@ describe("global flags", () => {
       ["clients", "create", "--organization", "Alpha", "--note", "--version"],
       ["-p", "-V", "clients", "list"],
       ["-p", "business", "clients", "create", "--organization", "-V8 Motors"],
+      ["clients", "create", "--organization", "Alpha", "--note", "-token was reset"],
     ]) {
       const res = await cli(argv);
       expect(res.code, argv.join(" ")).toBe(ExitCode.USAGE);
@@ -250,7 +251,14 @@ describe("global flags", () => {
 
   it("fails when a command name is missing", async () => {
     for (const argv of [["expenses"], ["expenses", "--data", "{}"], ["invoices", "attachments"]]) {
-      expect((await cli(argv)).code, argv.join(" ")).toBe(ExitCode.USAGE);
+      const piped = await cli(argv);
+      expect(piped.code, argv.join(" ")).toBe(ExitCode.USAGE);
+      expect(JSON.parse(piped.stderr).error).toMatch(
+        /^Unknown or missing command\. See "bosbooks \w/,
+      );
+      const terminal = await cli(argv, { tty: true });
+      expect(terminal.code).toBe(ExitCode.USAGE);
+      expect(terminal.stderr).toContain("Usage: bosbooks");
     }
     for (const argv of [[], ["--help"], ["help"], ["help", "expenses"], ["expenses", "--help"]]) {
       expect((await cli(argv)).code, argv.join(" ")).toBe(ExitCode.OK);
@@ -262,6 +270,8 @@ describe("global flags", () => {
     for (const argv of [
       ["clients", "list", "-q"],
       ["clients", "list", "-f", "ids"],
+      ["doctor", "-f", "raw"],
+      ["commands", "-q"],
       ["invoices", "pdf", "1"],
       ["clients", "statement", "1", "--pdf"],
       ["api", "request", "POST", "/api/x", "--binary"],
@@ -296,6 +306,18 @@ describe("global flags", () => {
     expect(read.code).toBe(ExitCode.ERROR);
     expect(read.stderr).toMatch(/Could not write all of the output: EBADF/);
     expect(read.stderr).not.toContain("change was made");
+    const saved = await run("r", [
+      "api",
+      "request",
+      "POST",
+      "/api/resources/clients",
+      "--binary",
+      "-o",
+      `${target}.2`,
+      "--data",
+      '{"organization":"Beta"}',
+    ]);
+    expect(saved.stderr).toContain("The change was made. Don't run the command again.");
     const write = await run("r", CREATE);
     expect(write.code).toBe(ExitCode.ERROR);
     expect(write.stderr).toContain("The change was made. Don't run the command again.");

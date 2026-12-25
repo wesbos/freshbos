@@ -551,6 +551,15 @@ compdef _bosbooks bosbooks freshbos
   return `${lines.join("\n")}\n`;
 }
 
+function assertFieldsUsable(global: GlobalOptions, format: OutputFormat): void {
+  if (!global.fields || (format !== "raw" && format !== "ids")) return;
+  const prints = format === "raw" ? "the whole response" : "only ids";
+  throw new CliError(
+    `--fields can't be used with --format ${format}${global.quiet ? " (-q)" : ""}, which prints ${prints}`,
+    ExitCode.USAGE,
+  );
+}
+
 function registerLeafCommand(
   parent: Command,
   def: CommandDef,
@@ -635,14 +644,7 @@ function registerLeafCommand(
     const conn = resolveConnection(runtime.configPath, global, runtime.env, {
       onWarn: (msg) => runtime.io.stderr(`${msg}\n`),
     });
-    const fixedFormat = resolveOutputFormat(global, conn.format, false);
-    if (global.fields && (fixedFormat === "raw" || fixedFormat === "ids")) {
-      const prints = fixedFormat === "raw" ? "the whole response" : "only ids";
-      throw new CliError(
-        `--fields can't be used with --format ${fixedFormat}${global.quiet ? " (-q)" : ""}, which prints ${prints}`,
-        ExitCode.USAGE,
-      );
-    }
+    assertFieldsUsable(global, resolveOutputFormat(global, conn.format, false));
 
     const client = new BosBooksClient({
       baseUrl: conn.url,
@@ -716,7 +718,7 @@ function registerGroup(
 
 export function buildProgram(
   deps: RunCliDeps = {},
-  opts?: { showHelpAfterError?: boolean; argv?: readonly string[] },
+  opts?: { showHelpAfterError?: boolean },
 ): Command {
   const env = deps.env ?? process.env;
   const io = deps.io ?? defaultIo();
@@ -728,9 +730,6 @@ export function buildProgram(
     .description(
       `BosBooks CLI v${CLI_VERSION} — complete command-line interface for BosBooks (formerly Freshbos)`,
     )
-    .on("option:version", () =>
-      assertNoSwallowedFlags(opts?.argv ?? [], program, namedCommand(opts?.argv ?? [], program)),
-    )
     .version(CLI_VERSION, "-V, --version", "Show BosBooks CLI version")
     .enablePositionalOptions(false)
     .showHelpAfterError(opts?.showHelpAfterError ?? false)
@@ -738,7 +737,9 @@ export function buildProgram(
     .exitOverride()
     .configureOutput({
       writeOut: (str) => io.stdout(str),
-      writeErr: (str) => io.stderr(str),
+      writeErr: (str) => {
+        if (opts?.showHelpAfterError) io.stderr(str);
+      },
       outputError: () => {
         // Formatted consistently by runCli's catch handler (JSON when piped, text on TTY).
       },
@@ -835,7 +836,6 @@ export function buildProgram(
     .addOption(new Option("--verbose", "Log HTTP method, URL and status to stderr"))
     .addOption(new Option("--no-color", "Disable ANSI color in output"))
     .addHelpText("after", EXIT_CODES_HELP)
-    .hook("preAction", (root, command) => assertNoSwallowedFlags(opts?.argv ?? [], root, command))
     .hook("preAction", assertGlobalOptions);
 
   for (const group of registry) {
@@ -852,6 +852,7 @@ export function buildProgram(
         assertNoBodyFlags(global, "commands");
         const conn = resolveConnection(configPath, global, env);
         const format = resolveOutputFormat(global, conn.format, io.isStdoutTty);
+        assertFieldsUsable(global, format);
 
         let selectedGroups: readonly CommandGroup[] = registry;
         if (groupFilter) {
@@ -894,6 +895,7 @@ export function buildProgram(
         onWarn: (msg) => warnings.push(msg),
       });
       const format = resolveOutputFormat(global, conn.format, io.isStdoutTty);
+      assertFieldsUsable(global, format);
 
       let configExists = false;
       let configMode: string | null = null;
@@ -1011,6 +1013,7 @@ export function buildProgram(
       }
       const global = extractGlobalOptions(cmd.optsWithGlobals<Record<string, unknown>>());
       assertNoBodyFlags(global, "completion");
+      if (global.fields) throw new CliError("completion does not take --fields", ExitCode.USAGE);
       const script = buildCompletionScript(lower, registry).trimEnd();
       await renderResult({ data: script }, "table", global, io);
     });
@@ -1054,13 +1057,14 @@ export async function runCli(
     stderr: (chunk) => baseIo.stderr(sanitizeTerminalText(chunk)),
   };
   const wantJsonErrors = isJsonErrorMode(argv, io.isStdoutTty);
-  const program = buildProgram({ ...deps, io }, { showHelpAfterError: !wantJsonErrors, argv });
+  const program = buildProgram({ ...deps, io }, { showHelpAfterError: !wantJsonErrors });
 
   try {
     if (argv.length === 0) {
       program.outputHelp();
       return ExitCode.OK;
     }
+    assertNoSwallowedFlags(argv, program, namedCommand(argv, program));
     assertTwoDashSecrets(argv);
     await program.parseAsync(["node", "bosbooks", ...argv]);
     return ExitCode.OK;
@@ -1071,7 +1075,14 @@ export async function runCli(
         err.code === "commander.help" ||
         err.code === "commander.version"
       ) {
-        return err.exitCode === 0 ? ExitCode.OK : ExitCode.USAGE;
+        if (err.exitCode === 0) return ExitCode.OK;
+        const words = [];
+        for (let c: Command | null = namedCommand(argv, program); c; c = c.parent) {
+          words.unshift(c.name());
+        }
+        const hint = `Unknown or missing command. See "${words.join(" ")} --help"`;
+        writeError(io, argv, hint, ExitCode.USAGE);
+        return ExitCode.USAGE;
       }
       const cleanMsg = cleanUsageMessage(err.message, argv, program);
       writeError(io, argv, cleanMsg, ExitCode.USAGE);
