@@ -56,8 +56,8 @@ Saved credentials are stored in `~/.config/bosbooks/config.json` with atomic `06
 | `-d, --data <json>`     | —                                | Request body JSON string, `@file.json`, or `@-` (stdin)                                             |
 | `--data-file <path>`    | —                                | Read JSON request body from file                                                                    |
 | `-s, --set <k=v>`       | —                                | Set a body field (dotted paths, array indices like `lines.0.unitCost=5`, JSON literals; repeatable) |
-| `--timeout <ms>`        | `BOSBOOKS_TIMEOUT`               | Request timeout in ms (default `30000`, `300000` for backups/uploads)                               |
-| `--no-retry`            | —                                | Disable bounded retries on transient `429`/`502`/`503`/`504` `GET` errors                           |
+| `--timeout <ms>`        | `BOSBOOKS_TIMEOUT`               | Limit per API call in ms (default `30000`; `300000` for file transfers and backups)                 |
+| `--no-retry`            | —                                | Do not retry `GET` requests                                                                         |
 | `--allow-insecure-http` | `BOSBOOKS_ALLOW_INSECURE_HTTP=1` | Allow non-loopback `http://`                                                                        |
 | `--verbose`             | —                                | Log redacted HTTP method, URL, and status to stderr                                                 |
 
@@ -113,6 +113,19 @@ bosbooks invoices mark-sent "$INV_ID"
 # Record a payment with an optimistic balance guard so retries cannot double-pay
 PAYMENT_ID=$(bosbooks payments create \
   --invoice "$INV_ID" \
+### Timeouts and retries
+
+`--timeout` is one limit for each API call. It covers every attempt, the waits between attempts and the response body. A command that makes several calls applies the limit to each one.
+
+The CLI tries a `GET` request up to three times after:
+
+- HTTP `429`, `502`, `503` or `504`
+- a connection that times out, resets or closes before the response starts
+
+It does not retry a refused connection, a failed DNS lookup or a response that stops part-way.
+
+If the server sends `Retry-After`, the CLI waits at least that long. If the wait would pass the time limit, the CLI stops and reports the last error. `POST`, `PUT`, `PATCH` and `DELETE` requests are sent once and never retried.
+
   --amount 2500 \
   --expected-outstanding 2500 \
   --date 2026-04-15 \

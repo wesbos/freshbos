@@ -1,0 +1,118 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vite-plus/test";
+import { BosBooksClient } from "./client";
+import type { ClientOptions } from "./client";
+import { ExitCode } from "./types";
+
+const baseUrl = "https://books.example.com";
+
+function busy(retryAfter?: string): Response {
+  return new Response(JSON.stringify({ error: "busy" }), {
+    status: 503,
+    headers: retryAfter ? { "Retry-After": retryAfter } : {},
+  });
+}
+
+async function failure(opts: Partial<ClientOptions>) {
+  const started = Date.now();
+  const error = await new BosBooksClient({ baseUrl, ...opts })
+    .requestJson("GET", "/api/health")
+    .then(
+      () => null,
+      (err: unknown) => err,
+    );
+  return { error, elapsed: Date.now() - started };
+}
+
+describe("CLI request deadline and retries", () => {
+  it("gives up with the server's error when Retry-After is longer than the time left", async () => {
+    let calls = 0;
+    const { error, elapsed } = await failure({
+      timeoutMs: 1_000,
+      fetchImpl: async () => {
+        calls++;
+        return busy("5");
+      },
+    });
+    expect(error).toMatchObject({ status: 503, message: "busy" });
+    expect(calls).toBe(1);
+    expect(elapsed).toBeLessThan(900);
+  });
+
+  it("waits the full Retry-After without shortening it", async () => {
+    const waits: Array<number | undefined> = [];
+    await failure({
+      retryDelayMs: (_attempt, retryAfterMs) => {
+        waits.push(retryAfterMs);
+        return 0;
+      },
+      fetchImpl: async () => busy("25"),
+    });
+    expect(waits).toEqual([25_000, 25_000]);
+  });
+
+  it("applies one deadline to all attempts and waits together", async () => {
+    let calls = 0;
+    const { error, elapsed } = await failure({
+      timeoutMs: 500,
+      retryDelayMs: () => 100,
+      fetchImpl: (_url, init) =>
+        new Promise((resolve, reject) => {
+          calls++;
+          const timer = setTimeout(() => resolve(busy()), 300);
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(init.signal!.reason);
+          });
+        }),
+    });
+    expect(error).toMatchObject({ exitCode: ExitCode.NETWORK });
+    expect(calls).toBe(2);
+    expect(elapsed).toBeLessThan(700);
+  });
+
+  it("stops with the last connection error when the next wait would pass the deadline", async () => {
+    let calls = 0;
+    const { error, elapsed } = await failure({
+      timeoutMs: 200,
+      retryDelayMs: () => 1_000,
+      fetchImpl: async () => {
+        calls++;
+        throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+      },
+    });
+    expect((error as Error).message).toContain("ECONNRESET");
+    expect(calls).toBe(1);
+    expect(elapsed).toBeLessThan(190);
+  });
+
+  it("reports a timeout when an upload's response body stalls", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-stall-"));
+    const file = path.join(dir, "receipt.txt");
+    writeFileSync(file, "receipt");
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.write('{"data":');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const client = new BosBooksClient({ baseUrl: `http://127.0.0.1:${port}`, timeoutMs: 300 });
+      await expect(client.uploadMultipart("/api/files/upload", file)).rejects.toMatchObject({
+        exitCode: ExitCode.NETWORK,
+        message: expect.stringContaining("timed out"),
+      });
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

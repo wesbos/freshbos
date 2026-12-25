@@ -672,11 +672,14 @@ export function buildProgram(
     .addOption(
       new Option(
         "--timeout <ms>",
-        "HTTP request timeout in milliseconds (env: BOSBOOKS_TIMEOUT; default 30000)",
+        "Time limit in milliseconds for each API call, with its retries and response body (env: BOSBOOKS_TIMEOUT; default 30000, 300000 for downloads, uploads and backups)",
       ).argParser((v) => parseTimeoutMs(v, "--timeout")),
     )
     .addOption(
-      new Option("--no-retry", "Disable automatic retries on transient 429/502/503/504 GET errors"),
+      new Option(
+        "--no-retry",
+        "Do not retry GET requests after HTTP 429/502/503/504 or a dropped connection",
+      ),
     )
     .addOption(
       new Option(

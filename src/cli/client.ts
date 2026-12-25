@@ -48,7 +48,6 @@ export type RequestOpts = {
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const LONG_OPERATION_TIMEOUT_MS = 300_000;
 const UNDICI_HEADERS_TIMEOUT_GUARD_MS = 290_000;
-const MAX_RETRY_AFTER_MS = 10_000;
 const MAX_ERROR_READ_BYTES = 65_536;
 const MAX_ERROR_DETAILS_CHARS = 2_048;
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
@@ -140,11 +139,11 @@ function parseRetryAfterMs(headerVal: string | null): number | undefined {
   if (!headerVal) return undefined;
   const trimmed = headerVal.trim();
   if (/^\d+(\.\d+)?$/.test(trimmed)) {
-    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, Math.ceil(Number(trimmed) * 1000)));
+    return Math.ceil(Number(trimmed) * 1000);
   }
   const ts = Date.parse(trimmed);
   if (Number.isFinite(ts)) {
-    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, ts - Date.now()));
+    return Math.max(0, ts - Date.now());
   }
   return undefined;
 }
@@ -255,6 +254,7 @@ function nodeHttpFetch(inputUrl: string, init: RequestInit = {}): Promise<Respon
     }
 
     let settled = false;
+    let response: http.IncomingMessage | undefined;
     const signal = init.signal ?? undefined;
     const finishReject = (err: unknown) => {
       if (settled) return;
@@ -277,6 +277,7 @@ function nodeHttpFetch(inputUrl: string, init: RequestInit = {}): Promise<Respon
           return;
         }
         settled = true;
+        response = res;
         const headers = new Headers();
         for (let i = 0; i < res.rawHeaders.length; i += 2) {
           const k = res.rawHeaders[i];
@@ -307,6 +308,7 @@ function nodeHttpFetch(inputUrl: string, init: RequestInit = {}): Promise<Respon
 
     const onAbort = () => {
       const reason = signal?.reason ?? new DOMException("Timed out", "TimeoutError");
+      response?.destroy(reason);
       req.destroy(reason instanceof Error ? reason : new Error(String(reason)));
       finishReject(reason);
     };
@@ -564,11 +566,14 @@ export class BosBooksClient {
         ? nodeHttpFetch
         : (input, reqInit) => fetch(input, reqInit);
 
+    const deadline = Date.now() + timeoutMs;
+    const signal = AbortSignal.timeout(timeoutMs);
+    const fitsDeadline = (delayMs: number) => Date.now() + delayMs < deadline;
+
     for (let attempt = 0; attempt < totalAttempts; attempt++) {
       const safeUrl = redactUrl(url);
       this.logLine(`> ${method} ${safeUrl}${attempt > 0 ? ` (retry ${attempt})` : ""}`);
 
-      const signal = AbortSignal.timeout(timeoutMs);
       let res: Response;
       try {
         res = await transport(url, {
@@ -583,8 +588,11 @@ export class BosBooksClient {
           isRetryableNetworkError(err) &&
           attempt < totalAttempts - 1
         ) {
-          await sleep(this.retryDelayMs(attempt));
-          continue;
+          const delayMs = this.retryDelayMs(attempt);
+          if (fitsDeadline(delayMs)) {
+            await sleep(delayMs);
+            continue;
+          }
         }
         throw new CliError(formatNetworkError(err, url), ExitCode.NETWORK);
       }
@@ -619,9 +627,12 @@ export class BosBooksClient {
       if (!res.ok) {
         if (canRetry && RETRYABLE_STATUSES.has(res.status) && attempt < totalAttempts - 1) {
           const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
-          await res.body?.cancel().catch(() => undefined);
-          await sleep(this.retryDelayMs(attempt, retryAfterMs));
-          continue;
+          const delayMs = this.retryDelayMs(attempt, retryAfterMs);
+          if (fitsDeadline(delayMs)) {
+            await res.body?.cancel().catch(() => undefined);
+            await sleep(delayMs);
+            continue;
+          }
         }
 
         const { text, truncated } = await readLimitedText(res, MAX_ERROR_READ_BYTES);
