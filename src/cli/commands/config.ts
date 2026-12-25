@@ -188,7 +188,7 @@ export const configGroup: CommandGroup = {
             const name = resolveProfileName(cfg, ctx.global, ctx.env);
             const prof: CliProfile = { ...getProfile(cfg, name) };
             delete (prof as Record<string, unknown>)[key];
-            // Unsetting url also clears saved credentials and business so a subsequent `set url B` never leaks them to B (R2-02, R3-04).
+            // Unsetting url also clears saved credentials and business so a subsequent `set url B` never leaks them to B.
             if (key === "url") {
               delete prof.token;
               delete prof.cookie;

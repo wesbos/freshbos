@@ -60,7 +60,7 @@ describe("CLI output formatters and security hardening", () => {
     ],
   };
 
-  it("strips rawJson by default and projects --fields on lists AND single {data:{...}} records (F-02)", async () => {
+  it("strips rawJson by default and projects --fields on lists AND single {data:{...}} records", async () => {
     expect(JSON.stringify(stripRawJson(sample))).not.toContain("rawJson");
     const projected = async (data: unknown, fields: string[]) => {
       const cap = makeIo();
@@ -85,7 +85,7 @@ describe("CLI output formatters and security hardening", () => {
     });
   });
 
-  it("neutralizes CSV formula injection while keeping negative numbers intact (SEC-09)", () => {
+  it("neutralizes CSV formula injection while keeping negative numbers intact", () => {
     const csv = formatCsv(
       [
         {
@@ -100,7 +100,7 @@ describe("CLI output formatters and security hardening", () => {
     expect(csv).toContain(`"'=HYPERLINK(""https://evil.example"")",-12.50,'+1+1,'@SUM(A1)`);
   });
 
-  it("strips ANSI/OSC/C1 terminal escape injection from tables and text (SEC-10)", () => {
+  it("strips ANSI/OSC/C1 terminal escape injection from tables and text", () => {
     const malicious = "\u001b]52;c;ZWFzdGVy\u0007\u001b[2JAcme\u009b31m Corp";
     expect(sanitizeTerminalText(malicious)).toBe("Acme31m Corp");
     const table = formatTable([{ organization: malicious }], ["organization"]);
@@ -109,7 +109,7 @@ describe("CLI output formatters and security hardening", () => {
     expect(table).toContain("Acme");
   });
 
-  it("formats RFC 4180 CSV, aligned tables, jsonl, and ids (including with --fields and wrapped responses, F-16)", async () => {
+  it("formats RFC 4180 CSV, aligned tables, jsonl, and ids (including with --fields and wrapped responses)", async () => {
     const csv = formatCsv(sample.data, ["sourceId", "invoiceNumber", "notes"]);
     expect(csv).toBe(
       'sourceId,invoiceNumber,notes\n1,INV-001,"Quote, with ""comma"""\n2,INV-002,Plain\n',
@@ -166,7 +166,7 @@ describe("CLI output formatters and security hardening", () => {
     expect(taxCsvCap.getOut()).toContain("tp-1,VAT,50.00");
   });
 
-  it("streams binary downloads to --output with 0600 permissions and blocks traversal/overwrite on TTY (SEC-01, SEC-12, P-09)", async () => {
+  it("streams binary downloads to --output with 0600 permissions and blocks traversal/overwrite on TTY", async () => {
     expect(sanitizeDownloadFilename("../../.bashrc")).toBe("bashrc");
     expect(sanitizeDownloadFilename(" . .zshenv")).toBe("zshenv");
     expect(sanitizeDownloadFilename(". . . . .zshenv")).toBe("zshenv");
@@ -235,14 +235,14 @@ describe("CLI output formatters and security hardening", () => {
     }
   });
 
-  it("handles 200,000+ table rows without stack overflow (P-11)", () => {
+  it("handles 200,000+ table rows without stack overflow", () => {
     const bigRows = Array.from({ length: 205_000 }, (_, i) => ({ id: String(i) }));
     const out = formatTable(bigRows, ["id"]);
     expect(out.startsWith("id")).toBe(true);
     expect(out.endsWith("204999\n")).toBe(true);
   });
 
-  it("projects nested wrappers inside data, keeps auth session fields intact, and unwraps candidates (R3-4, R3-11)", async () => {
+  it("projects nested wrappers inside data, keeps auth session fields intact, and unwraps candidates", async () => {
     // 1. Nested single wrapper: { data: { expense: {...} } }
     const expCap = makeIo();
     await renderResult(

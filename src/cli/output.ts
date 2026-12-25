@@ -25,7 +25,7 @@ import {
 import type { BinaryPayload, CommandResult, GlobalOptions, IoStreams, OutputFormat } from "./types";
 import { CliError, ExitCode } from "./types";
 
-/** Duplicated raw payloads stripped by default unless `--include-raw` is passed (N-21). */
+/** Duplicated raw payloads stripped by default unless `--include-raw` is passed. */
 const RAW_KEYS = new Set(["rawJson", "raw_json", "raw"]);
 
 const ROW_CONTAINER_KEYS = [
@@ -331,7 +331,7 @@ function wrapDownloadError(err: unknown, sourceUrl?: string): Error {
 
 async function writeBinaryToStdout(binary: BinaryPayload, io: IoStreams): Promise<void> {
   if (binary.stream) {
-    // Use real backpressure-aware Node pipeline when streaming to process.stdout (R2-02).
+    // Use real backpressure-aware Node pipeline when streaming to process.stdout.
     if (io.stdoutStream) {
       const nodeReadable = Readable.fromWeb(
         binary.stream as unknown as import("node:stream/web").ReadableStream,
@@ -421,7 +421,7 @@ async function writeBinaryFile(
   binary: BinaryPayload,
   opts: { overwrite: boolean },
 ): Promise<number> {
-  // Support non-regular targets like /dev/null or named pipes directly without temp+rename (R2-11, R2-14).
+  // Support non-regular targets like /dev/null or named pipes directly without temp+rename.
   if (opts.overwrite && isNonRegularTarget(rawTargetPath)) {
     const fd = openSync(rawTargetPath, constants.O_WRONLY);
     try {
@@ -435,7 +435,7 @@ async function writeBinaryFile(
     }
   }
 
-  // Follow symlinks when overwriting an explicit --output symlink (R2-14).
+  // Follow symlinks when overwriting an explicit --output symlink.
   let targetPath = rawTargetPath;
   if (opts.overwrite) {
     try {
@@ -459,7 +459,7 @@ async function writeBinaryFile(
     }
   }
 
-  // Always stream into a 0600 temp file in the target dir and clean up on SIGINT/SIGTERM/SIGHUP (R2-06, SEC-12).
+  // Always stream into a 0600 temp file in the target dir and clean up on SIGINT/SIGTERM/SIGHUP.
   const dir = path.dirname(path.resolve(targetPath));
   const tmpPath = path.join(dir, `.bosbooks.tmp.${process.pid}.${randomBytes(6).toString("hex")}`);
   let fd: number | undefined;
@@ -510,7 +510,7 @@ async function writeBinaryFile(
       renameSync(tmpPath, targetPath);
       committed = true;
     } else {
-      // Atomic no-overwrite commit via hard link; fall back to O_EXCL sentinel + rename on exFAT/non-link FS (R2-06, R3-05).
+      // Atomic no-overwrite commit via hard link; fall back to O_EXCL sentinel + rename on exFAT/non-link FS.
       try {
         linkSync(tmpPath, targetPath);
         committed = true;

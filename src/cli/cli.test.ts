@@ -188,7 +188,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
         sourceId: "pay-7",
       });
 
-      // 3. Report run with query flags including --percent-of-income -> percentOfIncome=show (F-22)
+      // 3. Report run with query flags including --percent-of-income -> percentOfIncome=show
       h.reset();
       expect(
         await runCli(
@@ -228,7 +228,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
       expect(Number(h.requests[0]!.headers["content-length"])).toBeGreaterThan(0);
       expect(h.getStdout().trim()).toBe("file-9");
 
-      // 5. Invoice PDF binary download sends ?download=1 (F-03)
+      // 5. Invoice PDF binary download sends ?download=1
       h.reset();
       const pdfOut = path.join(h.dir, "inv.pdf");
       expect(
@@ -337,7 +337,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
     }
   });
 
-  it("handles unknown options, invalid choices, --no-* negation, and does not let defaults clobber --data (F-09)", async () => {
+  it("handles unknown options, invalid choices, --no-* negation, and does not let defaults clobber --data", async () => {
     const h = makeHarness(() => jsonRes({ ok: true }));
     try {
       expect(
@@ -373,7 +373,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
           { configPath: h.configPath, fetchImpl: h.fetchImpl, io: h.io },
         ),
       ).toBe(ExitCode.OK);
-      // Explicit --data value MUST NOT be overwritten by default false (F-09).
+      // Explicit --data value MUST NOT be overwritten by default false.
       expect(JSON.parse(h.requests[0]!.bodyText!).sendClientNotification).toBe(true);
 
       h.reset();

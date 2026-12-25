@@ -111,7 +111,7 @@ describe("CLI ↔ API / GUI parity and architecture invariants", () => {
     const program = buildProgram();
     expect(program.commands.length).toBeGreaterThan(35);
 
-    // Assert ZERO local option name or short-alias collisions with global program options (N-8, N-9, N-20).
+    // Assert ZERO local option name or short-alias collisions with global program options.
     const globalLongs = new Set(
       program.options.map((o) => o.long).filter((x): x is string => Boolean(x)),
     );
@@ -132,7 +132,7 @@ describe("CLI ↔ API / GUI parity and architecture invariants", () => {
     expect(collisions).toEqual([]);
   });
 
-  it("never imports from src/server/ in any CLI runtime file (P-01 startup & bundle guard)", () => {
+  it("never imports from src/server/ in any CLI runtime file (startup & bundle guard)", () => {
     const cliFiles = walkTsFiles(CLI_ROOT);
     expect(cliFiles.length).toBeGreaterThan(10);
     const violations: string[] = [];
@@ -146,7 +146,7 @@ describe("CLI ↔ API / GUI parity and architecture invariants", () => {
     expect(violations).toEqual([]);
   });
 
-  it("matches every query param in CLI paged-list commands against the actual server route handler (F-01, F-31)", () => {
+  it("matches every query param in CLI paged-list commands against the actual server route handler", () => {
     const routeChecks: Array<{ routeFile: string; expectedParams: string[] }> = [
       {
         routeFile: "../routes/api/invoices/list.ts",

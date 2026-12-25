@@ -82,7 +82,7 @@ export function loadConfig(
   try {
     parsed = JSON.parse(rawText);
   } catch (err) {
-    // Never include JSON.parse's quoted snippet (which could echo saved tokens, R2-04).
+    // Never include JSON.parse's quoted snippet (which could echo saved tokens).
     throw new CliError(
       `${formatSafeJsonParseError(err, `CLI config file "${configPath}"`)}. Fix or remove this file before continuing.`,
       ExitCode.ERROR,
@@ -174,7 +174,7 @@ function resolveTargetConfigPath(configPath: string): string {
 export function saveConfig(configPath: string, config: CliConfigFile): void {
   const targetPath = resolveTargetConfigPath(configPath);
   const dir = path.dirname(targetPath);
-  // Only set mode 0700 on newly created directories; NEVER chmod an existing parent directory (R2-06).
+  // Only set mode 0700 on newly created directories; NEVER chmod an existing parent directory.
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
@@ -233,7 +233,7 @@ function sleepSync(ms: number): void {
 
 /**
  * Atomically read, mutate, and write the CLI config file under a short-lived lockfile so
- * concurrent `config set` or `auth login` invocations never lose updates (R2-15).
+ * concurrent `config set` or `auth login` invocations never lose updates.
  */
 export function updateConfig<T>(
   configPath: string,
@@ -262,7 +262,7 @@ export function updateConfig<T>(
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code !== "EEXIST") throw err;
-      // Always enforce the deadline BEFORE attempting stale-lock cleanup so unremovable locks never hang (R3-06).
+      // Always enforce the deadline BEFORE attempting stale-lock cleanup so unremovable locks never hang.
       if (Date.now() >= deadline) {
         throw new CliError(
           `Timed out waiting for config lock "${lockPath}". Remove it if no other bosbooks command is running.`,
@@ -368,7 +368,7 @@ export function resolveConnection(
   const rawUrl = global.url || env.BOSBOOKS_URL || env.FRESHBOS_URL || profile.url || "";
   const url = rawUrl.trim().replace(/\/+$/, "");
 
-  // Bind saved profile credentials strictly to the profile's own origin (SEC-02).
+  // Bind saved profile credentials strictly to the profile's own origin.
   const resolvedOrigin = urlOrigin(url);
   const profileOrigin = urlOrigin(profile.url);
   const sameOriginAsProfile = Boolean(
@@ -377,7 +377,7 @@ export function resolveConnection(
 
   const explicitToken = global.token || env.BOSBOOKS_TOKEN || env.FRESHBOS_TOKEN || undefined;
   const explicitCookie = global.cookie || env.BOSBOOKS_COOKIE || env.FRESHBOS_COOKIE || undefined;
-  // When any explicit credential is supplied, do not mix in saved profile credentials (R2-13).
+  // When any explicit credential is supplied, do not mix in saved profile credentials.
   const hasExplicitAuth = Boolean(explicitToken || explicitCookie);
 
   const token =

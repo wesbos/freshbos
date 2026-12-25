@@ -95,7 +95,7 @@ function parseFilename(disposition: string | null): string | undefined {
 
 /**
  * Extract active `name=value` pairs from Set-Cookie headers, ignoring cleared/expired cookies
- * (empty value, Max-Age<=0, or past Expires date; SEC-15 / R2-11).
+ * (empty value, Max-Age<=0, or past Expires date).
  */
 export function extractCookies(headers: Headers): string | undefined {
   const getSetCookie = (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
@@ -184,7 +184,7 @@ function escapeMultipartParam(value: string): string {
 }
 
 /**
- * Build a true streaming `multipart/form-data` body with exact `Content-Length` (Perf R3-01).
+ * Build a true streaming `multipart/form-data` body with exact `Content-Length`.
  * Avoids Node's `FormData` + `openAsBlob` + `redirect: "error"` `ERR_INVALID_STATE` crash on
  * redirects, dropped connections, and early 413 responses, while keeping peak RAM constant.
  */
@@ -240,7 +240,7 @@ function buildMultipartUpload(
 /**
  * Public Node stdlib `http`/`https` transport used for long-timeout (>290s) and streamed-upload
  * requests so Node undici's hardcoded 300s `headersTimeout` never defeats `--timeout 900000`
- * (Perf R3-02) and streamed uploads never buffer or crash on early responses (Perf R3-01).
+ * and streamed uploads never buffer or crash on early responses.
  */
 function nodeHttpFetch(inputUrl: string, init: RequestInit = {}): Promise<Response> {
   return new Promise<Response>((resolve, reject) => {
@@ -382,7 +382,7 @@ function formatNetworkError(err: unknown, url: string): string {
   return `Network error reaching ${safeUrl}: ${String(err)}`;
 }
 
-/** Read at most `maxBytes` from a Response error body so giant HTML error pages never spike RAM (R2-09). */
+/** Read at most `maxBytes` from a Response error body so giant HTML error pages never spike RAM. */
 async function readLimitedText(
   res: Response,
   maxBytes: number,
@@ -451,7 +451,7 @@ export class BosBooksClient {
   readonly dryRun: boolean;
   private readonly verbose: boolean;
   readonly allowInsecureHttp: boolean;
-  /** User's explicit --timeout / BOSBOOKS_TIMEOUT if set; undefined means use per-operation defaults (R2-03). */
+  /** User's explicit --timeout / BOSBOOKS_TIMEOUT if set; undefined means use per-operation defaults. */
   readonly userTimeoutMs?: number;
   private readonly retry: boolean;
   private readonly maxRetries: number;
@@ -558,8 +558,8 @@ export class BosBooksClient {
     const redirectMode: RequestRedirect = opts?.streamingBody ? "error" : "manual";
 
     // Use public Node stdlib http/https when no custom fetchImpl is injected AND either:
-    // - timeout exceeds undici's 300s headersTimeout (Perf R3-02), OR
-    // - body is a streamed upload (prevents undici FormData/stream buffering & crashes, Perf R3-01).
+    // - timeout exceeds undici's 300s headersTimeout, OR
+    // - body is a streamed upload (prevents undici FormData/stream buffering & crashes).
     const transport: FetchLike = this.customFetch
       ? this.customFetch
       : opts?.streamingBody || timeoutMs > UNDICI_HEADERS_TIMEOUT_GUARD_MS
@@ -599,7 +599,7 @@ export class BosBooksClient {
 
       this.logLine(`< ${res.status} ${res.statusText}`);
 
-      // Refuse to follow redirects automatically (prevents leaking credentials/passwords cross-origin, SEC-04).
+      // Refuse to follow redirects automatically (prevents leaking credentials/passwords cross-origin).
       if (res.status >= 300 && res.status < 400) {
         await res.body?.cancel().catch(() => undefined);
         const loc = res.headers.get("location");
@@ -607,7 +607,7 @@ export class BosBooksClient {
         if (loc) {
           try {
             const targetUrl = new URL(loc, url);
-            // Redact public share tokens & query secrets in redirect target too (R3-05).
+            // Redact public share tokens & query secrets in redirect target too.
             const safeTarget = new URL(redactUrl(targetUrl.toString()));
             targetHint = `${safeTarget.origin}${safeTarget.pathname}`;
           } catch {
@@ -642,7 +642,7 @@ export class BosBooksClient {
             const parsed = JSON.parse(text) as Record<string, unknown>;
             const errMsg = parsed.error ?? parsed.message;
             if (typeof errMsg === "string" && errMsg.trim()) {
-              // Cap server error message length too (Perf R3-07).
+              // Cap server error message length too.
               message = capString(errMsg.trim());
             }
             const extraKeys = Object.keys(parsed).filter(

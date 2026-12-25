@@ -182,12 +182,12 @@ export function sanitizeDownloadFilename(raw: string | undefined): string {
   if (!raw) return "output.bin";
   const parts = raw.split(/[\\/]+/).filter(Boolean);
   let base = (parts[parts.length - 1] ?? "").normalize("NFC");
-  // Strip C0, DEL, C1 controls, invisible formatting chars, and Unicode bidi characters (R2-16, R3-07).
+  // Strip C0, DEL, C1 controls, invisible formatting chars, and Unicode bidi characters.
   base = base.replaceAll(
     /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,
     "",
   );
-  // Strip all leading dots, joiners and whitespace together in one loop-free pass so `. .zshenv` cannot survive (R2-01).
+  // Strip all leading dots, joiners and whitespace together in one loop-free pass so `. .zshenv` cannot survive.
   base = base.replace(/^(?:[.\s]|\u200c|\u200d)+/, "").replace(/(?:\s|\u200c|\u200d)+$/, "");
   if (!base || base === "." || base === "..") return "output.bin";
   return truncateFilename(base);
@@ -212,7 +212,7 @@ export function sanitizeTerminalText(str: string): string {
   );
 }
 
-/** Escape DEL, C1 control characters and bidi controls inside JSON text destined for a TTY (R2-05). */
+/** Escape DEL, C1 control characters and bidi controls inside JSON text destined for a TTY. */
 export function escapeControlCharsForTtyJson(jsonText: string): string {
   return jsonText.replaceAll(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, (ch) => {
     const hex = ch.codePointAt(0)!.toString(16).padStart(4, "0");
@@ -231,7 +231,7 @@ export function validateHeaderValue(value: string, label: string): void {
 }
 
 /**
- * Format a JSON parse error without leaking quoted secret tokens/passwords from the input (R2-04).
+ * Format a JSON parse error without leaking quoted secret tokens/passwords from the input.
  */
 export function formatSafeJsonParseError(err: unknown, source: string): string {
   const raw = err instanceof Error ? err.message : "";
@@ -252,7 +252,7 @@ export function redactUrl(rawUrl: string): string {
       parsed.username = "REDACTED";
       parsed.password = "REDACTED";
     }
-    // Redact public document share tokens anywhere in path (works with base prefixes too, R2-12, R3-05).
+    // Redact public document share tokens anywhere in path (works with base prefixes too).
     parsed.pathname = parsed.pathname.replace(
       /(\/api\/public\/(?:invoices|estimates|agreements)\/)([^/]+)/i,
       "$1[REDACTED]",
@@ -264,7 +264,7 @@ export function redactUrl(rawUrl: string): string {
     }
     return parsed.toString();
   } catch {
-    // Safe fallback for malformed/non-http URLs: strip query and redact everything before the last `@` (R3-02).
+    // Safe fallback for malformed/non-http URLs: strip query and redact everything before the last `@`.
     const noQuery = rawUrl.split("?", 1)[0] ?? rawUrl;
     const lastAt = noQuery.lastIndexOf("@");
     if (lastAt !== -1) {
@@ -313,7 +313,7 @@ export function redactBody(value: unknown): unknown {
 
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 
-/** Validate a positive integer millisecond timeout within Node's 32-bit timer limit (R2-08). */
+/** Validate a positive integer millisecond timeout within Node's 32-bit timer limit. */
 export function parseTimeoutMs(raw: string, label: string): number {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) {

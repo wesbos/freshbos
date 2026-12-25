@@ -77,7 +77,7 @@ describe("CLI profile configuration, origin-binding and integrity", () => {
     }
   });
 
-  it("binds saved profile credentials strictly to the profile origin (SEC-02)", () => {
+  it("binds saved profile credentials strictly to the profile origin", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-origin-"));
     try {
       const cfgPath = path.join(dir, "config.json");
@@ -118,7 +118,7 @@ describe("CLI profile configuration, origin-binding and integrity", () => {
     }
   });
 
-  it("throws on corrupted config JSON instead of silently wiping it (SEC-08 / F-26)", () => {
+  it("throws on corrupted config JSON instead of silently wiping it", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-corrupt-"));
     try {
       const cfgPath = path.join(dir, "config.json");
@@ -134,7 +134,7 @@ describe("CLI profile configuration, origin-binding and integrity", () => {
     }
   });
 
-  it("warns when a config file containing secrets has overly broad permissions (SEC-07)", () => {
+  it("warns when a config file containing secrets has overly broad permissions", () => {
     if (process.platform === "win32") return;
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-perm-"));
     try {
@@ -156,7 +156,7 @@ describe("CLI profile configuration, origin-binding and integrity", () => {
     }
   });
 
-  it("rejects prototype-polluting profile names (SEC-14)", () => {
+  it("rejects prototype-polluting profile names", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-proto-"));
     try {
       const cfgPath = path.join(dir, "config.json");

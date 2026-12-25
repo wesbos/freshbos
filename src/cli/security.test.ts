@@ -40,7 +40,7 @@ const jsonRes = (body: unknown, status = 200, extraHeaders?: Record<string, stri
   });
 
 describe("CLI security and reliability hardening", () => {
-  it("blocks non-loopback cleartext HTTP, unsupported schemes, and URL userinfo without echoing secrets (SEC-03, SEC-13)", async () => {
+  it("blocks non-loopback cleartext HTTP, unsupported schemes, and URL userinfo without echoing secrets", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-sec-"));
     const cfgPath = path.join(dir, "config.json");
     let called = false;
@@ -110,7 +110,7 @@ describe("CLI security and reliability hardening", () => {
     }
   });
 
-  it("refuses 3xx redirects without forwarding passwords or headers cross-origin (SEC-04)", async () => {
+  it("refuses 3xx redirects without forwarding passwords or headers cross-origin", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-redir-"));
     const cfgPath = path.join(dir, "config.json");
     let seenRedirectOpt: string | undefined;
@@ -143,7 +143,7 @@ describe("CLI security and reliability hardening", () => {
     }
   });
 
-  it("redacts passwords, SimpleFIN access URLs, query tokens, and CRLF header values (SEC-06)", async () => {
+  it("redacts passwords, SimpleFIN access URLs, query tokens, and CRLF header values", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-redact-"));
     const cfgPath = path.join(dir, "config.json");
     try {
@@ -233,7 +233,7 @@ describe("CLI security and reliability hardening", () => {
     }
   });
 
-  it("blocks dot path-traversal segments in IDs and R2 object keys (SEC-11)", async () => {
+  it("blocks dot path-traversal segments in IDs and R2 object keys", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-dot-"));
     const cfgPath = path.join(dir, "config.json");
     const dummyFile = path.join(dir, "f.txt");
@@ -269,7 +269,7 @@ describe("CLI security and reliability hardening", () => {
     }
   });
 
-  it("supports stdin secret input for config set token -, --token-stdin, and logs out after --mint-token (SEC-05, SEC-16, F-35)", async () => {
+  it("supports stdin secret input for config set token -, --token-stdin, and logs out after --mint-token", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-stdin-"));
     const cfgPath = path.join(dir, "config.json");
     try {
@@ -287,7 +287,7 @@ describe("CLI security and reliability hardening", () => {
       const saved = JSON.parse(readFileSync(cfgPath, "utf-8"));
       expect(saved.profiles.default.token).toBe("stdin-pat-123");
 
-      // Changing URL origin via `config set url` clears old credentials (SEC-02)
+      // Changing URL origin via `config set url` clears old credentials
       expect(
         await runCli(["config", "set", "url", "https://other.example.com"], {
           configPath: cfgPath,
@@ -297,14 +297,14 @@ describe("CLI security and reliability hardening", () => {
       const afterOriginChange = JSON.parse(readFileSync(cfgPath, "utf-8"));
       expect(afterOriginChange.profiles.default.token).toBeUndefined();
 
-      // `config set url ""` clears url (F-32)
+      // `config set url ""` clears url
       expect(
         await runCli(["config", "set", "url", ""], { configPath: cfgPath, io: makeIo().io }),
       ).toBe(ExitCode.OK);
       const afterClear = JSON.parse(readFileSync(cfgPath, "utf-8"));
       expect(afterClear.profiles.default.url).toBeUndefined();
 
-      // `auth login --mint-token --no-save` still mints token and calls logout on temp session (SEC-16, F-35)
+      // `auth login --mint-token --no-save` still mints token and calls logout on temp session
       const calls: string[] = [];
       const fetchImpl: FetchLike = async (url, init) => {
         const pathname = new URL(url).pathname;
@@ -350,7 +350,7 @@ describe("CLI security and reliability hardening", () => {
     }
   });
 
-  it("ignores cleared/expired Set-Cookie headers (SEC-15)", () => {
+  it("ignores cleared/expired Set-Cookie headers", () => {
     const h = new Headers();
     h.append("Set-Cookie", "bosbooks_session=; Path=/; Max-Age=0");
     h.append("Set-Cookie", "fresh=keep123; Path=/; HttpOnly");
@@ -358,7 +358,7 @@ describe("CLI security and reliability hardening", () => {
     expect(extractCookies(h)).toBe("fresh=keep123");
   });
 
-  it("retries transient GET 429/503 with Retry-After, never retries POST, caps HTML error bodies, and enforces timeouts (P-04, P-06, P-07)", async () => {
+  it("retries transient GET 429/503 with Retry-After, never retries POST, caps HTML error bodies, and enforces timeouts", async () => {
     // 1. GET 429 -> 503 -> 200 succeeds on 3rd attempt
     let getAttempts = 0;
     const client = new BosBooksClient({
@@ -460,11 +460,11 @@ describe("CLI security and reliability hardening", () => {
     });
   });
 
-  it("handles piped JSON usage errors, commands [group], doctor, completion, api request ? merging, and missing upload ENOENT (F-28, F-33, F-34, F-36, P-08)", async () => {
+  it("handles piped JSON usage errors, commands [group], doctor, completion, api request ? merging, and missing upload ENOENT", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-ux-"));
     const cfgPath = path.join(dir, "config.json");
     try {
-      // Piped usage error outputs pure JSON on stderr (no help text mixed in, F-28)
+      // Piped usage error outputs pure JSON on stderr (no help text mixed in)
       const capErr = makeIo({ isStdoutTty: false });
       expect(
         await runCli(["clients", "list", "--bogus-flag"], { configPath: cfgPath, io: capErr.io }),
@@ -472,7 +472,7 @@ describe("CLI security and reliability hardening", () => {
       const parsedErr = JSON.parse(capErr.getStderr());
       expect(parsedErr).toMatchObject({ ok: false, exitCode: ExitCode.USAGE });
 
-      // `commands invoices` returns only the invoices group (P-08)
+      // `commands invoices` returns only the invoices group
       const capCat = makeIo();
       expect(
         await runCli(["commands", "invoices", "--format", "json"], {
@@ -484,14 +484,14 @@ describe("CLI security and reliability hardening", () => {
       expect(invCmds.length).toBeGreaterThan(10);
       expect(invCmds.every((c) => c.command.startsWith("invoices "))).toBe(true);
 
-      // `completion zsh` prints completion script (F-36)
+      // `completion zsh` prints completion script
       const capComp = makeIo();
       expect(await runCli(["completion", "zsh"], { configPath: cfgPath, io: capComp.io })).toBe(
         ExitCode.OK,
       );
       expect(capComp.getStdout()).toContain("#compdef bosbooks freshbos");
 
-      // `doctor` inspects config, health, and session (F-36)
+      // `doctor` inspects config, health, and session
       const capDoc = makeIo();
       const docFetch: FetchLike = async (url) => {
         if (url.endsWith("/api/health")) return jsonRes({ ok: true, version: "0.8.30" });
@@ -512,7 +512,7 @@ describe("CLI security and reliability hardening", () => {
         authenticated: true,
       });
 
-      // `api request` merges existing query string cleanly (F-34)
+      // `api request` merges existing query string cleanly
       let seenUrl = "";
       expect(
         await runCli(
@@ -540,7 +540,7 @@ describe("CLI security and reliability hardening", () => {
       ).toBe(ExitCode.OK);
       expect(seenUrl).toBe("https://books.example.com/api/invoices/list?view=active&limit=5");
 
-      // Missing upload file returns ExitCode.USAGE (F-33)
+      // Missing upload file returns ExitCode.USAGE
       expect(
         await runCli(
           [
@@ -560,7 +560,7 @@ describe("CLI security and reliability hardening", () => {
         ),
       ).toBe(ExitCode.USAGE);
 
-      // R2-02: config unset url clears saved token so subsequent set url B cannot leak it to B
+      // config unset url clears saved token so subsequent set url B cannot leak it to B
       expect(
         await runCli(["config", "set", "url", "https://a.example.com"], {
           configPath: cfgPath,
@@ -588,7 +588,7 @@ describe("CLI security and reliability hardening", () => {
       const savedAfterUnset = JSON.parse(readFileSync(cfgPath, "utf-8"));
       expect(savedAfterUnset.profiles.default.token).toBeUndefined();
 
-      // R2-03: suffix-based secret redaction & doctor URL redaction + R2-07 doctor --token-stdin
+      // suffix-based secret redaction & doctor URL redaction + doctor --token-stdin
       const capDrySecrets = makeIo();
       expect(
         await runCli(
@@ -652,7 +652,7 @@ describe("CLI security and reliability hardening", () => {
       ).toBe(ExitCode.OK);
       expect(seenDocAuth).toBe("Bearer STDIN_DOC_TOKEN");
 
-      // R2-04: JSON parse errors do NOT leak quoted secret input
+      // JSON parse errors do NOT leak quoted secret input
       const capBadJson = makeIo({ stdin: "hunter2-secret-pw" });
       expect(
         await runCli(["--url", "https://books.example.com", "auth", "login", "--data", "@-"], {
@@ -662,7 +662,7 @@ describe("CLI security and reliability hardening", () => {
       ).toBe(ExitCode.USAGE);
       expect(capBadJson.getStderr()).not.toContain("hunter2-secret-pw");
 
-      // R2-08 (perf): out-of-range --timeout rejected cleanly with ExitCode.USAGE
+      // out-of-range --timeout rejected cleanly with ExitCode.USAGE
       expect(
         await runCli(["--timeout", "3000000000", "setup", "health"], {
           configPath: cfgPath,
@@ -670,7 +670,7 @@ describe("CLI security and reliability hardening", () => {
         }),
       ).toBe(ExitCode.USAGE);
 
-      // R3-01: secretAccessKey redacted while accessKeyId stays visible
+      // secretAccessKey redacted while accessKeyId stays visible
       const capS3 = makeIo();
       expect(
         await runCli(
@@ -697,14 +697,14 @@ describe("CLI security and reliability hardening", () => {
       expect(s3Dry.accessKeyId).toBe("AKIAEXAMPLE123");
       expect(s3Dry.secretAccessKey).toBe("[REDACTED]");
 
-      // R3-02 & R3-05: malformed/non-http URLs with userinfo and base-path public tokens are redacted
+      // malformed/non-http URLs with userinfo and base-path public tokens are redacted
       expect(redactUrl("admin:hunter2@books.example.com")).not.toContain("hunter2");
       expect(redactUrl("https://admin:hun/ter2@books.example.com/api")).not.toContain("hun/ter2");
       expect(redactUrl("https://books.example.com/base/api/public/invoices/SHTOK99")).not.toContain(
         "SHTOK99",
       );
 
-      // R3-03: JSON stderr always escapes C1 control sequences (even when stdout is piped)
+      // JSON stderr always escapes C1 control sequences (even when stdout is piped)
       const capC1 = makeIo({ isStdoutTty: false });
       expect(
         await runCli(["--url", "https://books.example.com", "--token", "tok", "setup", "health"], {
@@ -716,7 +716,7 @@ describe("CLI security and reliability hardening", () => {
       expect(capC1.getStderr()).not.toContain("\u009b");
       expect(capC1.getStderr()).toContain(String.raw`\u009b`);
 
-      // R3-04: hand-edited scheme-less URL + origin change clears token, cookie, and business
+      // hand-edited scheme-less URL + origin change clears token, cookie, and business
       writeFileSync(
         cfgPath,
         JSON.stringify({
@@ -743,11 +743,11 @@ describe("CLI security and reliability hardening", () => {
       expect(afterOrigin.profiles.default.cookie).toBeUndefined();
       expect(afterOrigin.profiles.default.business).toBeUndefined();
 
-      // R3-07: sanitizeDownloadFilename strips HFS+/zero-width/bidi/C1 chars before leading-dot strip
+      // sanitizeDownloadFilename strips HFS+/zero-width/bidi/C1 chars before leading-dot strip
       expect(sanitizeDownloadFilename("\u200c.\u061czshenv")).toBe("zshenv");
       expect(sanitizeDownloadFilename("\ufeff . \u200b.env")).toBe("env");
 
-      // R3-08: malformed individual profile entry throws CliError and preserves config file
+      // malformed individual profile entry throws CliError and preserves config file
       const badProfileJson = JSON.stringify({
         activeProfile: "default",
         profiles: { default: "not-an-object" },
@@ -763,7 +763,7 @@ describe("CLI security and reliability hardening", () => {
         mode: 0o600,
       });
 
-      // R3-09: malformed --set, --query, and unknown option=value omit secret values
+      // malformed --set, --query, and unknown option=value omit secret values
       const capSetLeak = makeIo();
       expect(
         await runCli(
@@ -815,7 +815,7 @@ describe("CLI security and reliability hardening", () => {
     }
   });
 
-  it("streams multipart uploads safely across 200, 307 redirect, early 413, and dropped connections on loopback (Perf R3-01, R3-07)", async () => {
+  it("streams multipart uploads safely across 200, 307 redirect, early 413, and dropped connections on loopback", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-mp-"));
     const cfgPath = path.join(dir, "config.json");
     const uploadPath = path.join(dir, 'sample "quoted".bin');
@@ -889,7 +889,7 @@ describe("CLI security and reliability hardening", () => {
       expect(capRedir.getStderr()).toContain("Refusing to follow HTTP 307 redirect");
       expect(capRedir.getStderr()).not.toContain("SHTOK_LEAK");
 
-      // 3. Early 413 response caps huge server error string (Perf R3-07) without crashing
+      // 3. Early 413 response caps huge server error string without crashing
       mode = "413";
       const cap413 = makeIo();
       expect(

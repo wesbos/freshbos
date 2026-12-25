@@ -115,7 +115,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
       authMethod: "bearer",
     });
 
-    // 2. Clients + primary contact lookup with --client (F-24) + statement JSON/PDF (F-15)
+    // 2. Clients + primary contact lookup with --client + statement JSON/PDF
     const c1 = await runAgainstServer(app, cfg, [
       "clients",
       "create",
@@ -178,8 +178,8 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(stmtPdf.code).toBe(ExitCode.OK);
     expect(readFileSync(stmtPdfPath).subarray(0, 5).toString("ascii")).toBe("%PDF-");
 
-    // 3. Invoices: create for 2 clients, filter by --client (F-01), --fields on get (F-02),
-    // real binary PDF (F-03), share-link does NOT mutate draft (F-23)
+    // 3. Invoices: create for 2 clients, filter by --client, --fields on get,
+    // real binary PDF, share-link does NOT mutate draft
     const inv1 = await runAgainstServer(app, cfg, [
       "invoices",
       "create",
@@ -215,7 +215,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     ]);
     expect(inv2.code).toBe(ExitCode.OK);
 
-    // Filter strictly by client1Id (F-01)
+    // Filter strictly by client1Id
     const filteredInvs = await runAgainstServer(app, cfg, [
       "invoices",
       "list",
@@ -228,7 +228,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(invRows).toHaveLength(1);
     expect(invRows[0]!.clientSourceId).toBe(client1Id);
 
-    // Single-record --fields projection (F-02)
+    // Single-record --fields projection
     const invProj = await runAgainstServer(app, cfg, [
       "invoices",
       "get",
@@ -240,20 +240,20 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(JSON.parse(invProj.stdout).data).toMatchObject({ sourceId: inv1Id });
     expect(JSON.parse(invProj.stdout).data.amount).toBeTruthy();
 
-    // Real binary PDF download (F-03)
+    // Real binary PDF download
     const invPdfPath = path.join(tmpDir, "inv1.pdf");
     const invPdf = await runAgainstServer(app, cfg, ["invoices", "pdf", inv1Id, "-o", invPdfPath]);
     expect(invPdf.code).toBe(ExitCode.OK);
     expect(readFileSync(invPdfPath).subarray(0, 5).toString("ascii")).toBe("%PDF-");
 
-    // `share-link` fetches real share URL WITHOUT marking draft as sent (F-23)
+    // `share-link` fetches real share URL WITHOUT marking draft as sent
     const shareRes = await runAgainstServer(app, cfg, ["invoices", "share-link", inv1Id]);
     expect(shareRes.code).toBe(ExitCode.OK);
     expect(JSON.parse(shareRes.stdout).url).toContain("/view/invoice/");
     const stillDraft = await runAgainstServer(app, cfg, ["invoices", "get", inv1Id]);
     expect(JSON.parse(stillDraft.stdout).data.status).toBe("draft");
 
-    // Mark sent + record payment with --expected-outstanding idempotency guard (F-30)
+    // Mark sent + record payment with --expected-outstanding idempotency guard
     expect((await runAgainstServer(app, cfg, ["invoices", "mark-sent", inv1Id])).code).toBe(
       ExitCode.OK,
     );
@@ -276,7 +276,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(pay1.code).toBe(ExitCode.OK);
     const pay1Id = pay1.stdout.trim();
 
-    // Retrying with stale --expected-outstanding fails with 409 CONFLICT (F-30)
+    // Retrying with stale --expected-outstanding fails with 409 CONFLICT
     const payDup = await runAgainstServer(app, cfg, [
       "payments",
       "create",
@@ -294,7 +294,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     ]);
     expect(payDup.code).toBe(ExitCode.CONFLICT);
 
-    // 4. Projects: --fixed-price sets fixedPriceAmount (F-07) + non-ASCII file upload (F-27)
+    // 4. Projects: --fixed-price sets fixedPriceAmount + non-ASCII file upload
     const projRes = await runAgainstServer(app, cfg, [
       "projects",
       "create",
@@ -322,7 +322,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     ]);
     expect(projUpload.code, projUpload.stderr).toBe(ExitCode.OK);
 
-    // 5. Expenses: 1-step --receipt upload + expenses page filter (F-14)
+    // 5. Expenses: 1-step --receipt upload + expenses page filter
     const expCreate = await runAgainstServer(app, cfg, [
       "expenses",
       "create",
@@ -355,7 +355,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     const expParsed = JSON.parse(expPage.stdout);
     expect(expParsed.data?.rows ?? expParsed.rows).toHaveLength(1);
 
-    // 6. Agreements: bodyHtml and templateSourceId (F-05)
+    // 6. Agreements: bodyHtml and templateSourceId
     const tplRes = await runAgainstServer(app, cfg, [
       "agreements",
       "templates",
@@ -386,7 +386,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(agrData.bodyHtml).toContain("Pay on time");
     expect(agrData.templateSourceId).toBe(tplData.sourceId);
 
-    // 7. Tax payments: --note -> notes, list -q & csv (F-16, F-17)
+    // 7. Tax payments: --note -> notes, list -q & csv
     const taxPay = await runAgainstServer(app, cfg, [
       "taxes",
       "payments",
@@ -410,7 +410,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(taxIds.code).toBe(ExitCode.OK);
     expect(taxIds.stdout.trim()).toBeTruthy();
 
-    // 8. Webhooks: --no-active maps to active: false (F-08)
+    // 8. Webhooks: --no-active maps to active: false
     const whRes = await runAgainstServer(app, cfg, [
       "webhooks",
       "create",
@@ -424,7 +424,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     const whParsed = JSON.parse(whRes.stdout);
     expect((whParsed.webhook ?? whParsed.data ?? whParsed).active).toBe(false);
 
-    // 9. Banking: --in deposit sign, match to payment, start reconciliation (-q), clear, finish (F-06, F-09, F-16)
+    // 9. Banking: --in deposit sign, match to payment, start reconciliation (-q), clear, finish
     const connId = (
       await runAgainstServer(app, cfg, [
         "banking",
@@ -512,7 +512,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
       (await runAgainstServer(app, cfg, ["banking", "reconciliations", "finish", recId])).code,
     ).toBe(ExitCode.OK);
 
-    // 10. Reports: --percent-of-income -> show (F-22)
+    // 10. Reports: --percent-of-income -> show
     const pnl = await runAgainstServer(app, cfg, [
       "reports",
       "run",
@@ -528,7 +528,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(pnl.code, pnl.stderr).toBe(ExitCode.OK);
     expect(pnl.stdout).toContain("percentOfIncome");
 
-    // 11. Auth profile update --first-name / --last-name (F-20) & notifications --unread (F-21)
+    // 11. Auth profile update --first-name / --last-name & notifications --unread
     const profRes = await runAgainstServer(app, cfg, [
       "auth",
       "profile-update",
@@ -543,9 +543,9 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     const notifRes = await runAgainstServer(app, cfg, ["notifications", "list", "--unread"]);
     expect(notifRes.code, notifRes.stderr).toBe(ExitCode.OK);
 
-    // 12. Round 2 parity checks: bills vendors & payments (N-1, N-2), retainers hoursBudget (N-5),
-    // expense categories parentSourceId (N-14), team create --first-name/--last-name (N-16),
-    // invoices --numbers comma list (N-11), files list non-blank table columns (N-19)
+    // 12. Round 2 parity checks: bills vendors & payments, retainers hoursBudget,
+    // expense categories parentSourceId, team create --first-name/--last-name,
+    // invoices --numbers comma list, files list non-blank table columns
     const vendorRes = await runAgainstServer(app, cfg, [
       "bills",
       "vendors",
@@ -667,7 +667,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     const invByNumsJson = JSON.parse(invByNums.stdout);
     expect(invByNumsJson.data?.rows ?? invByNumsJson.rows).toHaveLength(1);
 
-    // Table rendering for files and bill vendors has real populated cells (N-19, R3-2)
+    // Table rendering for files and bill vendors has real populated cells
     const filesTable = await runAgainstServer(app, cfg, ["files", "list", "-f", "table"]);
     expect(filesTable.code, filesTable.stderr).toBe(ExitCode.OK);
     expect(filesTable.stdout).toContain("image/png");
@@ -683,12 +683,12 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(vendorsTable.stdout).toContain("Acme Hosting");
     expect(vendorsTable.stdout).not.toContain("currencyCode");
 
-    // R3-6: bills payments update is removed (server rejects edits with 400)
+    // bills payments update is removed (server rejects edits with 400)
     expect(
       (await runAgainstServer(app, cfg, ["bills", "payments", "update", "1", "--note", "x"])).code,
     ).toBe(ExitCode.USAGE);
 
-    // R3-4: expenses get --fields & -q unwrap nested { data: { expense } }, auth session preserves user & business
+    // expenses get --fields & -q unwrap nested { data: { expense } }, auth session preserves user & business
     const expCreate2 = await runAgainstServer(app, cfg, [
       "expenses",
       "create",
@@ -733,7 +733,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(sessJson["user.email"]).toBeTruthy();
     expect(sessJson["business.name"]).toBeTruthy();
 
-    // R3-1: agreements countersign requires explicit --signature & --consent, and transitions to completed
+    // agreements countersign requires explicit --signature & --consent, and transitions to completed
     const sentEmails: Array<{ to: string[]; text: string }> = [];
     configureEmailBinding({
       send: async (m) => {
@@ -811,7 +811,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(counterRes.code, counterRes.stderr).toBe(ExitCode.OK);
     expect(JSON.parse(counterRes.stdout).data.status).toBe("completed");
 
-    // R3-3 & R3-5: time unbilled-summary (--from/--to/--layout), time list --status, generate-invoice --preview --layout
+    // time unbilled-summary (--from/--to/--layout), time list --status, generate-invoice --preview --layout
     const teRes = await runAgainstServer(app, cfg, [
       "time",
       "create",
@@ -860,7 +860,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     ]);
     expect(timePreview.code, timePreview.stderr).toBe(ExitCode.OK);
 
-    // R3-5: banking create-income, transfer --counterpart, import-statement --statement-format csv, resources list --all
+    // banking create-income, transfer --counterpart, import-statement --statement-format csv, resources list --all
     const txInc = await runAgainstServer(app, cfg, [
       "banking",
       "transactions",
@@ -975,7 +975,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     expect(allExpenses.code, allExpenses.stderr).toBe(ExitCode.OK);
     expect(JSON.parse(allExpenses.stdout).data.length).toBeGreaterThanOrEqual(2);
 
-    // R3-2: emails list & notifications list & webhooks deliveries return expected columns without error
+    // emails list & notifications list & webhooks deliveries return expected columns without error
     const emailsTable = await runAgainstServer(app, cfg, ["emails", "list", "-f", "table"]);
     expect(emailsTable.code, emailsTable.stderr).toBe(ExitCode.OK);
     expect(emailsTable.stdout).toContain("toEmail");

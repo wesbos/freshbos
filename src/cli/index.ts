@@ -192,7 +192,7 @@ function extractGlobalOptions(raw: Record<string, unknown>): GlobalOptions {
   };
 }
 
-/** Shared helper so both leaf commands and `doctor` honor `--token-stdin` (R2-07). */
+/** Shared helper so both leaf commands and `doctor` honor `--token-stdin`. */
 async function applyTokenStdin(global: GlobalOptions, io: IoStreams): Promise<void> {
   if (global.tokenStdin && !global.token) {
     const tok = (await io.stdinText()).trim();
@@ -866,7 +866,7 @@ function writeError(
 ): void {
   const wantJson = isJsonErrorMode(argv, io.isStdoutTty);
   if (wantJson) {
-    // Always escape DEL/C1 controls in JSON stderr so piped stdout + TTY stderr stays terminal-safe (R3-03).
+    // Always escape DEL/C1 controls in JSON stderr so piped stdout + TTY stderr stays terminal-safe.
     const payload = escapeControlCharsForTtyJson(
       JSON.stringify({
         ok: false,
@@ -912,7 +912,7 @@ export async function runCli(
       const cleanMsg = err.message
         .replace(/^error:\s*/i, "")
         .replace(/^(unknown option ')(--[\w-]*|-.)[\s\S]*'/, "$1$2'")
-        // Strip inline `=value` from other option errors so mistyped `--tokn=SECRET` never echoes the value (R3-09).
+        // Strip inline `=value` from other option errors so mistyped `--tokn=SECRET` never echoes the value.
         .replaceAll(/(--?[A-Za-z0-9_-]+)=[^\s'"]+/g, "$1");
       writeError(io, argv, cleanMsg, ExitCode.USAGE);
       return ExitCode.USAGE;

@@ -55,7 +55,7 @@ describe("CLI request body assembly", () => {
     }
   });
 
-  it("supports array indexing in --set without clobbering arrays into objects (F-10)", async () => {
+  it("supports array indexing in --set without clobbering arrays into objects", async () => {
     const body = await buildRequestBody(
       makeGlobal({
         data: JSON.stringify({

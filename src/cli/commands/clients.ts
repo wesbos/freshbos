@@ -231,7 +231,7 @@ export const clientsGroup: CommandGroup = {
         singular: "client contact",
         plural: "client contacts",
         columns: ["sourceId", "clientSourceId", "firstName", "lastName", "email", "phone"],
-        // Pass --client on get/update/delete so `primary` contacts resolve cleanly (F-24).
+        // Pass --client on get/update/delete so `primary` contacts resolve cleanly.
         itemQueryOptions: [
           {
             name: "client",

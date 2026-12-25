@@ -130,7 +130,7 @@ export const authGroup: CommandGroup = {
         const sessionHeaders = { Cookie: tempCookie, ...businessHeader };
         let mintedToken: string | undefined;
 
-        // Mint PAT even when --no-save is passed (F-35), and ALWAYS log out the temp session in `finally` (SEC-16, R2-10).
+        // Mint PAT even when --no-save is passed, and ALWAYS log out the temp session in `finally`.
         if (mintName) {
           try {
             const minted = await ctx.client.requestJson<Record<string, unknown>>(

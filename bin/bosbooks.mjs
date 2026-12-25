@@ -69,7 +69,7 @@ if (isDistFresh()) {
 
   if (!existsSync(vpxScript)) {
     if (existsSync(distEntry)) {
-      // Production-only install with a stale bundle: warn, run without calling process.exit so large stdout flushes (R3-03).
+      // Production-only install with a stale bundle: warn, run without calling process.exit so large stdout flushes.
       process.stderr.write(
         'Warning: dist/cli.mjs is older than local source files and vite-plus is not installed; run "pnpm run build:cli".\n',
       );
