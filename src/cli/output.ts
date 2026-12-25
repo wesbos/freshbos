@@ -723,6 +723,17 @@ export async function renderResult(
     return;
   }
 
+  const print = (target: IoStreams) => {
+    try {
+      renderData(result, format, global, target);
+    } catch (err) {
+      if (!changeMade) throw err;
+      throw new CliError(
+        `${(err as Error).message}. The change was made. Don't run the command again.`,
+        ExitCode.ERROR,
+      );
+    }
+  };
   const isDryRun = isPlainRecord(result.data) && result.data.dryRun === true;
   if (global.output && global.output !== "-" && !isDryRun) {
     let text = "";
@@ -737,7 +748,7 @@ export async function renderResult(
       await saveToFile(global.output, { bytes }, { overwrite: true });
     } catch (err) {
       if (!changeMade) throw err;
-      renderData(result, format, global, { ...io, stderr: () => undefined });
+      print({ ...io, stderr: () => undefined });
       throw new CliError(
         `${(err as Error).message}. The change was made and its result is on stdout. Don't run the command again.`,
         ExitCode.ERROR,
@@ -746,7 +757,7 @@ export async function renderResult(
     io.stderr(`Saved ${bytes.byteLength} bytes to ${global.output}\n`);
     return;
   }
-  renderData(result, format, global, io);
+  print(io);
 }
 
 function renderData(

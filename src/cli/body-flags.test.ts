@@ -51,8 +51,26 @@ describe("CLI request body flags", () => {
         },
       );
       if (code === ExitCode.OK && !stdout.includes("zzProbe")) dropped.push(path.join(" "));
-      if (def.takesBody === false) expect(stderr).toContain("does not take --set");
+      const readsOrDeletes = def.endpoints?.every((e) => ["GET", "DELETE"].includes(e.method));
+      if (def.takesBody === false || (readsOrDeletes && !def.takesBody))
+        expect(stderr).toContain("does not take --set");
     }
     expect(dropped).toEqual([]);
+  });
+
+  it("refuses --data on the built-in commands", async () => {
+    for (const argv of [["doctor"], ["commands"], ["completion", "bash"]]) {
+      let stderr = "";
+      const io = {
+        stdout: () => undefined,
+        stderr: (chunk: string) => void (stderr += chunk),
+        stdinText: async () => "",
+        isStdoutTty: false,
+      };
+      const configPath = "/nonexistent/bosbooks.json";
+      const code = await runCli([...argv, "--data", "{}"], { configPath, env: {}, io });
+      expect(code).toBe(ExitCode.USAGE);
+      expect(stderr).toContain("does not take --set");
+    }
   });
 });

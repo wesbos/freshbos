@@ -38,6 +38,11 @@ export function assertNoBodyFlags(global: GlobalOptions, command: string): void 
   );
 }
 
+export function assertNoFields(global: GlobalOptions): void {
+  if (!global.fields) return;
+  throw new CliError("--fields can't be used with a file download", ExitCode.USAGE);
+}
+
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ARRAY_INDEX_RE = /^(0|[1-9]\d*)$/;
 

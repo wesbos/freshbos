@@ -1,3 +1,4 @@
+import { assertNoFields } from "../body";
 import { encodePathSegment } from "../security";
 import type {
   ArgSpec,
@@ -449,6 +450,7 @@ export function endpointCommand(spec: {
 
       const wantBinary = spec.isBinary ? spec.isBinary(ctx) : Boolean(spec.binary);
       if (wantBinary) {
+        assertNoFields(ctx.global);
         const binary = await ctx.client.requestBinary(spec.method, concretePath, {
           query,
           body,

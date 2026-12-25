@@ -961,8 +961,16 @@ describe("CLI security and reliability hardening", () => {
       [["BOSBOOKS_TOKEN=hunter2", "clients"], /^unknown command 'BOSBOOKS_TOKEN'$/],
       [["auth", "login", "--passwordhunter2"], /^unknown option '--password…'$/],
       [["auth", "login", "--otphunter2"], /^unknown option '--otp…'$/],
-      [["-password", "hunter2", "auth", "login"], /^unknown command after -password$/],
-      [["-otp", "hunter2", "auth", "login"], /^unknown command after -otp$/],
+      [["-password", "hunter2", "auth", "login"], /^Write --password with two dashes$/],
+      [["backups", "authorize", "-password=hunter2"], /^Write --password with two dashes$/],
+      [["admin", "set-password", "-passwordhunter2"], /^Write --password with two dashes$/],
+      [["-otp", "hunter2", "auth", "login"], /^Write --otp with two dashes$/],
+      ...["new-password", "reset-token", "secret-access-key", "access-key-id", "access-url"].map(
+        (name) =>
+          [["clients", "list", `--${name}hunter2`], /^unknown option '--[a-z-]+…'$/] as const,
+      ),
+      [["clients", "list", "--setup-codehunter2"], /^unknown option '--setup-code…'$/],
+      [["clients", "list", "--statuss"], /^unknown option '--statuss'$/],
       [["config", "set", "token=hunter2", "x"], /^Unknown config key "token"\. Expected/],
       [["config", "get", "token=hunter2"], /^Unknown config key "token"/],
       [["config", "unset", "token=hunter2"], /^Unknown config key "token"/],

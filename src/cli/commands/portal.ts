@@ -1,4 +1,4 @@
-import { assertNoBodyFlags } from "../body";
+import { assertNoBodyFlags, assertNoFields } from "../body";
 import { encodePathSegment } from "../security";
 import type { CommandDef, CommandGroup, HttpMethod } from "../types";
 import { CliError, ExitCode } from "../types";
@@ -567,6 +567,7 @@ export const apiGroup: CommandGroup = {
         const body = method === "GET" ? undefined : await ctx.resolveBody();
         const payload = body && Object.keys(body).length > 0 ? body : undefined;
         if (ctx.options.binary) {
+          assertNoFields(ctx.global);
           return {
             binary: await ctx.client.requestBinary(method, endpointPath, {
               query,

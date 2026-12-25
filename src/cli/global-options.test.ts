@@ -1,5 +1,7 @@
 import {
   chmodSync,
+  closeSync,
+  openSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +14,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../server/test-utils";
 import type { FetchLike } from "./client";
-import { runCli } from "./index";
+import { defaultIo, runCli } from "./index";
 import { ExitCode } from "./types";
 import type { IoStreams } from "./types";
 
@@ -244,6 +246,59 @@ describe("global flags", () => {
       expect(res.code, argv.join(" ")).toBe(ExitCode.OK);
       expect(res.stdout).toMatch(/^\d+\.\d+/);
     }
+  });
+
+  it("fails when a command name is missing", async () => {
+    for (const argv of [["expenses"], ["expenses", "--data", "{}"], ["invoices", "attachments"]]) {
+      expect((await cli(argv)).code, argv.join(" ")).toBe(ExitCode.USAGE);
+    }
+    for (const argv of [[], ["--help"], ["help"], ["help", "expenses"], ["expenses", "--help"]]) {
+      expect((await cli(argv)).code, argv.join(" ")).toBe(ExitCode.OK);
+    }
+  });
+
+  it("refuses --fields where it would have no effect", async () => {
+    const before = requests.length;
+    for (const argv of [
+      ["clients", "list", "-q"],
+      ["clients", "list", "-f", "ids"],
+      ["invoices", "pdf", "1"],
+      ["clients", "statement", "1", "--pdf"],
+      ["api", "request", "POST", "/api/x", "--binary"],
+    ]) {
+      const res = await cli([...argv, "--fields", "sourceId"]);
+      expect(res.code, argv.join(" ")).toBe(ExitCode.USAGE);
+      expect(res.stderr).toContain("--fields can't be used with");
+    }
+    expect(requests).toHaveLength(before);
+  });
+
+  it("fails when stdout is a file that cannot take the whole output", async () => {
+    const target = path.join(dir, "out.json");
+    const run = async (flags: "w" | "r", argv: string[]) => {
+      const fd = openSync(target, flags);
+      let stderr = "";
+      try {
+        const code = await runCli([...argv, "-f", "json"], {
+          configPath: path.join(dir, "config.json"),
+          fetchImpl: async (url, init) => server.app.request(url, init),
+          io: { ...defaultIo(fd), stderr: (chunk) => void (stderr += chunk), isStdoutTty: false },
+          env: {},
+        });
+        return { code, stderr };
+      } finally {
+        closeSync(fd);
+      }
+    };
+    expect(await run("w", ["clients", "list"])).toEqual({ code: ExitCode.OK, stderr: "" });
+    expect(JSON.parse(readFileSync(target, "utf-8"))).toBeTruthy();
+    const read = await run("r", ["clients", "list"]);
+    expect(read.code).toBe(ExitCode.ERROR);
+    expect(read.stderr).toMatch(/Could not write all of the output: EBADF/);
+    expect(read.stderr).not.toContain("change was made");
+    const write = await run("r", CREATE);
+    expect(write.code).toBe(ExitCode.ERROR);
+    expect(write.stderr).toContain("The change was made. Don't run the command again.");
   });
 
   it("downloads HTML only from the commands that promise it", async () => {

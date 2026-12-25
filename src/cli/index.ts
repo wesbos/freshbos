@@ -1,5 +1,6 @@
 import { Command, CommanderError, Option } from "commander";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, fstatSync, readFileSync, realpathSync, statSync, writeSync } from "node:fs";
+import { isatty } from "node:tty";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertNoBodyFlags, buildRequestBody } from "./body";
@@ -195,6 +196,17 @@ function namedCommand(argv: readonly string[], program: Command): Command {
   return command;
 }
 
+const SECRET_OPTION =
+  /^(unknown option '--(?:[a-z]+-)*?(?:token|cookie|password|otp|secret|access-key-id|access-url|setup-code|grant))[\s\S]*'/;
+
+function assertTwoDashSecrets(argv: readonly string[]): void {
+  for (const arg of argv) {
+    if (arg === "--") return;
+    const name = /^-(password|portal-token|token|cookie|otp(?==|$))/.exec(arg)?.[1];
+    if (name) throw new CliError(`Write --${name} with two dashes`, ExitCode.USAGE);
+  }
+}
+
 function isKnownFlag(arg: string, options: readonly Option[]): boolean {
   if (!/^-[^-]/.test(arg)) return options.some((o) => o.long === arg);
   for (const letter of arg.slice(1)) {
@@ -212,7 +224,7 @@ function cleanUsageMessage(message: string, argv: readonly string[], program: Co
     const before = argv.slice(Math.max(0, at - 2), at).map((arg) => arg.split("=")[0]!);
     const last = before.at(-1) ?? "";
     const flag =
-      before.find((arg) => /^(--(token|cookie)|-(token|cookie|password|otp))/.test(arg)) ??
+      before.find((arg) => /^--(token|cookie)/.test(arg)) ??
       (isKnownFlag(last, program.options) ? undefined : /^(--[\w-]+|-.)/.exec(last)?.[0]);
     return flag
       ? `unknown command after ${flag}${suggestion}`
@@ -220,7 +232,7 @@ function cleanUsageMessage(message: string, argv: readonly string[], program: Co
   }
   return message
     .replace(/^error:\s*/i, "")
-    .replace(/^(unknown option '--(?:token|cookie|password|otp))[\s\S]*'/, "$1…'")
+    .replace(SECRET_OPTION, "$1…'")
     .replace(/^(unknown option ')(--[\w-]*…?|-.)[\s\S]*'/, "$1$2'")
     .replace(/^(too many arguments[\s\S]*? but got \d+): [\s\S]*$/, "$1")
     .replaceAll(/(--?[A-Za-z0-9_-]+)=[^\s'"]+/g, "$1");
@@ -388,12 +400,32 @@ async function promptSecretTty(prompt: string): Promise<string> {
   });
 }
 
-function defaultIo(): IoStreams {
+function isFileOrDevice(fd: number): boolean {
+  try {
+    const st = fstatSync(fd);
+    return st.isFile() || (st.isCharacterDevice() && !isatty(fd));
+  } catch {
+    return false;
+  }
+}
+
+function writeFully(fd: number, chunk: string | Uint8Array): void {
+  let rest = Buffer.from(chunk as string);
+  try {
+    while (rest.byteLength > 0) rest = rest.subarray(writeSync(fd, rest));
+  } catch (err) {
+    throw new CliError(`Could not write all of the output: ${(err as Error).message}`);
+  }
+}
+
+export function defaultIo(fd: number = process.stdout.fd): IoStreams {
+  const direct = isFileOrDevice(fd);
   return {
     stdout: (chunk) => {
-      process.stdout.write(chunk);
+      if (direct) writeFully(fd, chunk);
+      else process.stdout.write(chunk);
     },
-    stdoutStream: process.stdout,
+    stdoutStream: direct ? undefined : process.stdout,
     stderr: (chunk) => {
       process.stderr.write(chunk);
     },
@@ -603,9 +635,11 @@ function registerLeafCommand(
     const conn = resolveConnection(runtime.configPath, global, runtime.env, {
       onWarn: (msg) => runtime.io.stderr(`${msg}\n`),
     });
-    if (global.fields && resolveOutputFormat(global, conn.format, false) === "raw") {
+    const fixedFormat = resolveOutputFormat(global, conn.format, false);
+    if (global.fields && (fixedFormat === "raw" || fixedFormat === "ids")) {
+      const prints = fixedFormat === "raw" ? "the whole response" : "only ids";
       throw new CliError(
-        "--fields can't be used with --format raw, which prints the whole response",
+        `--fields can't be used with --format ${fixedFormat}${global.quiet ? " (-q)" : ""}, which prints ${prints}`,
         ExitCode.USAGE,
       );
     }
@@ -624,7 +658,8 @@ function registerLeafCommand(
       onLog: (line) => runtime.io.stderr(`${line}\n`),
     });
 
-    const takesBody = def.takesBody ?? def.endpoints?.some((e) => e.method !== "GET");
+    const takesBody =
+      def.takesBody ?? def.endpoints?.some((e) => !["GET", "DELETE"].includes(e.method));
     if (!takesBody) assertNoBodyFlags(global, fullPath.join(" "));
 
     const result = await def.run({
@@ -814,6 +849,7 @@ export function buildProgram(
     .action(
       async (groupFilter: string | undefined, _opts: Record<string, unknown>, cmd: Command) => {
         const global = extractGlobalOptions(cmd.optsWithGlobals<Record<string, unknown>>());
+        assertNoBodyFlags(global, "commands");
         const conn = resolveConnection(configPath, global, env);
         const format = resolveOutputFormat(global, conn.format, io.isStdoutTty);
 
@@ -851,6 +887,7 @@ export function buildProgram(
     .description("Diagnose CLI configuration, permissions, server health, and authentication")
     .action(async (_opts: Record<string, unknown>, cmd: Command) => {
       const global = extractGlobalOptions(cmd.optsWithGlobals<Record<string, unknown>>());
+      assertNoBodyFlags(global, "doctor");
       await applyTokenStdin(global, io);
       const warnings: string[] = [];
       const conn = resolveConnection(configPath, global, env, {
@@ -973,6 +1010,7 @@ export function buildProgram(
         );
       }
       const global = extractGlobalOptions(cmd.optsWithGlobals<Record<string, unknown>>());
+      assertNoBodyFlags(global, "completion");
       const script = buildCompletionScript(lower, registry).trimEnd();
       await renderResult({ data: script }, "table", global, io);
     });
@@ -1018,12 +1056,12 @@ export async function runCli(
   const wantJsonErrors = isJsonErrorMode(argv, io.isStdoutTty);
   const program = buildProgram({ ...deps, io }, { showHelpAfterError: !wantJsonErrors, argv });
 
-  if (argv.length === 0) {
-    program.outputHelp();
-    return ExitCode.OK;
-  }
-
   try {
+    if (argv.length === 0) {
+      program.outputHelp();
+      return ExitCode.OK;
+    }
+    assertTwoDashSecrets(argv);
     await program.parseAsync(["node", "bosbooks", ...argv]);
     return ExitCode.OK;
   } catch (err) {
@@ -1033,7 +1071,7 @@ export async function runCli(
         err.code === "commander.help" ||
         err.code === "commander.version"
       ) {
-        return ExitCode.OK;
+        return err.exitCode === 0 ? ExitCode.OK : ExitCode.USAGE;
       }
       const cleanMsg = cleanUsageMessage(err.message, argv, program);
       writeError(io, argv, cleanMsg, ExitCode.USAGE);
