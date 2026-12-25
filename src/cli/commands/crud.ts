@@ -66,15 +66,7 @@ export function requireArg(ctx: CommandContext, name: string): string {
   return val.trim();
 }
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
 export function resourceListQuery(options: Record<string, unknown>): Query {
-  for (const name of ["from", "to"]) {
-    const value = options[name];
-    if (value !== undefined && !DATE_RE.test(String(value))) {
-      throw new CliError(`--${name} must be a date (YYYY-MM-DD), got "${value}"`, ExitCode.USAGE);
-    }
-  }
   return {
     q: options.query as string | undefined,
     status: options.status as string | undefined,

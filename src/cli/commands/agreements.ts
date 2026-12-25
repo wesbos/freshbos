@@ -89,7 +89,7 @@ export const agreementsGroup: CommandGroup = {
       args: [{ name: "sourceId", description: "Agreement sourceId", required: true }],
       options: [
         { name: "title", type: "string", description: "Agreement title" },
-        { name: "client", type: "string", description: "Client sourceId" },
+        { name: "client", type: "string", description: "Client sourceId", clearable: true },
         { name: "body", type: "string", description: "Agreement text / HTML body (bodyHtml)" },
         {
           name: "effective-date",

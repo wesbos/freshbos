@@ -173,6 +173,50 @@ describe("global flags", () => {
     expect(requests).toEqual([]);
   });
 
+  it("refuses a flag in the place of a missing value", async () => {
+    requests = [];
+    for (const [flags, long] of [
+      [["-o", "--dry-run"], "--output"],
+      [["-qo", "--dry-run"], "--output"],
+      [["--fields", "--dry-run"], "--fields"],
+      [["-o", "--business=other"], "--output"],
+      [["-d", "--dry-run"], "--data"],
+      [["--data-file", "--dry-run"], "--data-file"],
+      [["-s", "--dry-run"], "--set"],
+      [["-b", "--dry-run"], "--business"],
+      [["-p", "-q"], "--profile"],
+      [["--token", "--dry-run"], "--token"],
+      [["--email", "--phone"], "--email"],
+      [["--email", "-o", path.join(dir, "out.json"), "--phone"], "--email"],
+    ] as const) {
+      for (const argv of [
+        [...CREATE, ...flags],
+        [...flags, ...CREATE],
+      ]) {
+        const res = await cli(argv);
+        expect(res.code, argv.join(" ")).toBe(ExitCode.USAGE);
+        if (argv[0] === "clients" && !res.stderr.includes("argument missing")) {
+          expect(JSON.parse(res.stderr).error).toContain(`${long} has no value`);
+        }
+      }
+    }
+    expect(requests).toEqual([]);
+    expect(await clientCount()).toBe(0);
+
+    for (const flags of [
+      ["-o", "-"],
+      ["-o", "./--odd"],
+      ["--output=--odd"],
+      ["--email=-x@example.com"],
+      ["--phone", "-5"],
+      ["-s", "note=-x"],
+    ]) {
+      const res = await cli([...CREATE, "--dry-run", ...flags]);
+      expect(res.code, `${flags.join(" ")} ${res.stderr}`).toBe(ExitCode.OK);
+      expect(JSON.parse(res.stdout).dryRun).toBe(true);
+    }
+  });
+
   it("keeps server text from controlling the terminal through stderr", async () => {
     const hostile = "next\u001b]0;title\u0007\u001b[2J\u009b31m\u202e\rpage";
     const reply = (body: unknown, status = 200) =>

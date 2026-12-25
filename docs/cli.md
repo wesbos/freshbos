@@ -109,6 +109,8 @@ bosbooks backups download --grant "$GRANT" -o backup.sql
 
 A blank value for a global flag is an error (exit code `2`), so an unset shell variable can't send a change to the wrong business or server. A blank environment variable counts as unset.
 
+A flag in the place of a value is an error too. For example, `-o $FILE --dry-run` with an unset `FILE` exits with code `2` and sends nothing. If a value starts with `-`, write it with `=`: `--description="-stock item"`. A single `-`, `@-` and negative numbers work without `=`.
+
 ### Save the output to a file
 
 `-o` works with every command that prints data, in any format. The CLI checks the path before it sends a request. If the folder does not exist or is not writable, or if the path is a folder, the CLI exits with code `2` and changes nothing.
@@ -134,7 +136,7 @@ If one of those requests times out or its connection drops, the server may still
 
 Legacy `FRESHBOS_*` environment variables are also accepted as fallbacks.
 
-Tip: if a flag value starts with `-` (for example `--description "-stock item"`), pass it with `=`: `--description="-stock item"`.
+Legacy `FRESHBOS_*` environment variables are also accepted as fallbacks.
 
 ## Lists, filters and fields
 
@@ -152,11 +154,15 @@ These rules hold for every list command:
 - On a single record, `--fields` also finds fields outside the record itself, such as `version`, and prints nothing else.
 - `clients statement` prints rows in one currency in `table`, `csv` and `jsonl`. If the client has other currencies, stderr names them. Use `--currency` to see each one.
 
+## Dates
+
+A date flag takes a real calendar date as `YYYY-MM-DD`. Any other value, such as `2026-02-30`, is an error (exit code `2`).
+
 ## Blank values
 
 A flag with a blank value is an error (exit code `2`), so an unset shell variable can't widen a list or change a record by accident.
 
-Some `update` flags accept `""` to clear a field, for example `bosbooks invoices update 12 --notes ""`. The help text marks each one with `("" clears it)`. For any other field, send the blank value in the request body with `--set field=`. The server decides if it can clear that field.
+Some `update` flags accept `""` to clear a field, for example `bosbooks invoices update 12 --notes ""`. The help text marks each one with `("" clears it)`, and `bosbooks commands --format json` marks it with `clearable`. For any other field, send the blank value in the request body with `--set field=`. The server decides if it can clear that field.
 
 `payments create --expected-outstanding` needs an invoice, because it checks that invoice's balance.
 

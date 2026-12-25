@@ -244,7 +244,7 @@ export const expensesGroup: CommandGroup = {
         { name: "category", type: "string", description: "Category sourceId", clearable: true },
         { name: "notes", type: "string", description: "Notes", clearable: true },
         { name: "client", type: "string", description: "Client sourceId", clearable: true },
-        { name: "project", type: "string", description: "Project sourceId" },
+        { name: "project", type: "string", description: "Project sourceId", clearable: true },
         { name: "billable", type: "boolean", description: "Billable flag" },
         { name: "personal", type: "boolean", description: "Personal expense flag" },
         { name: "receipt-file", type: "string", description: "Uploaded receipt fileSourceId" },

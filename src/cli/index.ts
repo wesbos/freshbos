@@ -7,6 +7,7 @@ import type { FetchLike } from "./client";
 import { BosBooksClient, MISSING_URL_MESSAGE } from "./client";
 import { COMMAND_REGISTRY } from "./commands";
 import { defaultConfigPath, loadConfig, resolveConnection } from "./config";
+import { isRealIsoDate } from "../shared/iso-date";
 import { assertOutputWritable, renderResult, resolveOutputFormat } from "./output";
 import {
   escapeControlCharsForTtyJson,
@@ -62,6 +63,7 @@ export type CommandCatalogEntry = {
     alias?: string;
     type: string;
     required: boolean;
+    clearable?: boolean;
     choices?: readonly string[];
     description: string;
   }[];
@@ -91,6 +93,7 @@ export function collectCommandCatalog(
           alias: o.alias,
           type: o.type,
           required: Boolean(o.required),
+          clearable: o.clearable,
           choices: o.choices,
           description: o.description,
         })),
@@ -136,16 +139,43 @@ function parseNumberOption(raw: string, spec: OptionSpec): number {
   return n;
 }
 
-function assertNoBlankOptions(
+function assertOptionValues(
   def: CommandDef,
   options: Record<string, unknown>,
   explicitOptions: ReadonlySet<string>,
 ): void {
   for (const spec of def.options ?? []) {
-    if (!explicitOptions.has(spec.name) || spec.clearable) continue;
+    if (!explicitOptions.has(spec.name)) continue;
     const values = [options[spec.name]].flat();
     if (values.some((v) => typeof v === "string" && !v.trim())) {
+      if (spec.clearable) continue;
       throw new CliError(`--${spec.name} is blank. Pass a value or leave it out`, ExitCode.USAGE);
+    }
+    if (spec.description.includes("YYYY-MM-DD") && !values.every(isRealIsoDate)) {
+      throw new CliError(
+        `--${spec.name} must be a real date (YYYY-MM-DD), got "${values.join(", ")}"`,
+        ExitCode.USAGE,
+      );
+    }
+  }
+}
+
+function assertNoSwallowedFlags(argv: readonly string[], program: Command, command: Command): void {
+  const options = [...program.options, ...command.options];
+  for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
+    const arg = argv[i]!;
+    const shorts = /^-[^-]/.test(arg) ? Array.from(arg.slice(1), (letter) => `-${letter}`) : [];
+    const taker = shorts.findIndex((short) => options.find((o) => o.short === short)?.required);
+    if (shorts.length > 0 && taker !== shorts.length - 1) continue;
+    const flag = shorts.at(-1) ?? arg;
+    const option = options.find((o) => o.long === flag || o.short === flag);
+    if (!option?.required) continue;
+    const value = argv[++i];
+    if (value !== undefined && /^-[-A-Za-z]/.test(value)) {
+      throw new CliError(
+        `${option.long} has no value: the next argument looks like a flag. If the value starts with "-", write ${option.long}=<value>`,
+        ExitCode.USAGE,
+      );
     }
   }
 }
@@ -502,7 +532,7 @@ function registerLeafCommand(
       }
     }
 
-    assertNoBlankOptions(def, options, explicitOptions);
+    assertOptionValues(def, options, explicitOptions);
 
     const args: Record<string, string | string[] | undefined> = {};
     const positionals: string[] = [];
@@ -602,7 +632,7 @@ function registerGroup(
 
 export function buildProgram(
   deps: RunCliDeps = {},
-  opts?: { showHelpAfterError?: boolean },
+  opts?: { showHelpAfterError?: boolean; argv?: readonly string[] },
 ): Command {
   const env = deps.env ?? process.env;
   const io = deps.io ?? defaultIo();
@@ -669,7 +699,7 @@ export function buildProgram(
     .addOption(
       new Option(
         "--include-raw",
-        "Keep what is left out by default: rawJson blobs, and extra blocks around a list such as recent",
+        "Keep what is left out by default: rawJson blobs, list columns whose name ends in Json, and extra blocks around a list such as recent",
       ),
     )
     .addOption(
@@ -718,6 +748,7 @@ export function buildProgram(
     .addOption(new Option("--verbose", "Log HTTP method, URL and status to stderr"))
     .addOption(new Option("--no-color", "Disable ANSI color in output"))
     .addHelpText("after", EXIT_CODES_HELP)
+    .hook("preAction", (root, command) => assertNoSwallowedFlags(opts?.argv ?? [], root, command))
     .hook("preAction", assertGlobalOptions);
 
   for (const group of registry) {
@@ -933,7 +964,7 @@ export async function runCli(
     stderr: (chunk) => baseIo.stderr(sanitizeTerminalText(chunk)),
   };
   const wantJsonErrors = isJsonErrorMode(argv, io.isStdoutTty);
-  const program = buildProgram({ ...deps, io }, { showHelpAfterError: !wantJsonErrors });
+  const program = buildProgram({ ...deps, io }, { showHelpAfterError: !wantJsonErrors, argv });
 
   if (argv.length === 0) {
     program.outputHelp();

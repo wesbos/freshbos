@@ -755,6 +755,7 @@ describe("list commands", () => {
       "contactsJson",
     );
     expect((await json("invoices", "get", invoice)).data).toHaveProperty("contactsJson");
+    expect((await ok("--help")).stdout).toMatch(/--include-raw [^-]*name\s+ends\s+in\s+Json/);
   });
 
   it("prints expenses with camelCase keys and filled columns", async () => {
@@ -824,6 +825,37 @@ describe("flag values", () => {
     expect(accepted.filter((name) => !/ (profile-)?update(-profile)? --/.test(name))).toEqual([]);
   }, 60_000);
 
+  it("shows in the catalog which options accept a blank value", async () => {
+    const shown = (await json("commands")).flatMap(
+      (entry: { command: string; options: { name: string; clearable?: boolean }[] }) =>
+        entry.options.flatMap((o) => (o.clearable ? [`${entry.command} --${o.name}`] : [])),
+    );
+    expect(shown).toContain("expenses update --project");
+    expect(shown).toContain("agreements update --client");
+    expect(shown.filter((name: string) => !/ (profile-)?update(-profile)? --/.test(name))).toEqual(
+      [],
+    );
+  });
+
+  it("refuses a date that doesn't exist, on every command", async () => {
+    let checked = 0;
+    for (const { words, def } of allCommands(COMMAND_REGISTRY)) {
+      for (const option of def.options ?? []) {
+        if (!option.description.includes("YYYY-MM-DD")) continue;
+        const args = (def.args ?? []).map(() => "1");
+        const required = (def.options ?? []).flatMap((o) =>
+          o.required && o !== option ? [`--${o.name}`, "1"] : [],
+        );
+        for (const date of ["2026-02-30", "2027-02-29", "2026-13-01", "04/01/2026"]) {
+          await refused("real date", ...words, ...args, ...required, `--${option.name}`, date);
+        }
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(50);
+    await ok("invoices", "list", "--from", "2028-02-29");
+  }, 30_000);
+
   it("clears a field on the server for every flag that takes a blank value", async () => {
     const client = await seedClient("Alpha Studio");
     await ok("clients", "update", client, "--email", "sam@example.com");
@@ -844,6 +876,8 @@ describe("flag values", () => {
     const values: Record<string, string> = {
       "projects update --client": client,
       "expenses update --client": client,
+      "expenses update --project": project,
+      "agreements update --client": client,
       "expenses update --category": category,
       "expenses categories update --parent-id": category,
       "time update --project": project,
@@ -1228,7 +1262,7 @@ describe("output", () => {
     writeFileSync(file, "%PDF-1.4\n%%EOF\n");
     const create = ["expenses", "create", "--vendor", "Shop", "--amount", "5", "--receipt", file];
 
-    const res = await cli(...create, "--date", "nope");
+    const res = await cli(...create, "--set", "date=nope");
     expect(res.code).toBe(ExitCode.USAGE);
     expect(res.stderr).toContain("the uploaded receipt was removed");
     expect((await json("files", "list")).data).toEqual([]);
