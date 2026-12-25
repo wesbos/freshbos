@@ -90,6 +90,34 @@ describe("CLI request deadline and retries", () => {
     expect(elapsed).toBeLessThan(190);
   });
 
+  it("says that a change may have been made when its outcome is unknown", async () => {
+    const warning = "The change may have been made. Check before you retry.";
+    const dropped = (code: string) => async () => {
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+    };
+    const timedOut: ClientOptions["fetchImpl"] = (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+      });
+    const gateway = async () => new Response("<html>", { status: 504 });
+    const refused = async () => new Response('{"error":"Not allowed"}', { status: 502 });
+    for (const [fetchImpl, unknown] of [
+      [timedOut, true],
+      [dropped("ECONNRESET"), true],
+      [dropped("UND_ERR_SOCKET"), true],
+      [gateway, true],
+      [refused, false],
+      [dropped("ECONNREFUSED"), false],
+      [dropped("ENOTFOUND"), false],
+    ] as const) {
+      const client = new BosBooksClient({ baseUrl, timeoutMs: 50, retry: false, fetchImpl });
+      for (const method of ["POST", "PUT", "PATCH", "DELETE", "GET"] as const) {
+        const err = await client.requestJson(method, "/api/clients").catch((e: Error) => e);
+        expect((err as Error).message.endsWith(warning)).toBe(unknown && method !== "GET");
+      }
+    }
+  });
+
   it("reports a timeout when an upload's response body stalls", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-stall-"));
     const file = path.join(dir, "receipt.txt");
@@ -107,7 +135,7 @@ describe("CLI request deadline and retries", () => {
       const client = new BosBooksClient({ baseUrl: `http://127.0.0.1:${port}`, timeoutMs: 300 });
       await expect(client.uploadMultipart("/api/files/upload", file)).rejects.toMatchObject({
         exitCode: ExitCode.NETWORK,
-        message: expect.stringContaining("timed out"),
+        message: expect.stringMatching(/timed out.*The change may have been made/),
       });
     } finally {
       server.closeAllConnections();

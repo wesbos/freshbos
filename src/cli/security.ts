@@ -220,13 +220,22 @@ export function escapeControlCharsForTtyJson(jsonText: string): string {
   });
 }
 
-/** Pre-validate header values against CR/LF/NUL so errors never echo secret tokens or cookies. */
+export function hasControlChars(value: string): boolean {
+  return /[\u0000-\u001f\u007f-\u009f]/.test(value);
+}
+
+export function shellQuote(value: string): string {
+  return /^[\w.-]+$/.test(value) ? value : `'${value.replaceAll("'", String.raw`'\''`)}'`;
+}
+
+export function withRetryWarning(message: string): string {
+  return `${message.replace(/\.$/, "")}. The change may have been made. Check before you retry.`;
+}
+
+/** Pre-validate header values against control characters so errors never echo secret tokens or cookies. */
 export function validateHeaderValue(value: string, label: string): void {
-  if (/[\r\n\0]/.test(value)) {
-    throw new CliError(
-      `Invalid ${label}: must not contain CR, LF, or NUL control characters`,
-      ExitCode.USAGE,
-    );
+  if (hasControlChars(value)) {
+    throw new CliError(`Invalid ${label}: must not contain control characters`, ExitCode.USAGE);
   }
 }
 
