@@ -80,6 +80,7 @@ export const clientsGroup: CommandGroup = {
       listPath: "/api/clients/list",
       listOptions: CLIENT_LIST_OPTIONS,
       listQueryMap: CLIENT_LIST_QUERY_MAP,
+      listEvery: { query: { full: 1 } },
       listBulkKeys: ["recent", "invoiceCounts"],
       columns: ["sourceId", "organization", "firstName", "lastName", "email", "currencyCode"],
       createOptions: CLIENT_FIELDS,

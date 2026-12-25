@@ -8,10 +8,11 @@ import {
   buildMappedQuery,
   COMMON_LIST_OPTIONS,
   endpointCommand,
+  getOrNull,
   onlyLookup,
   resourceCrudCommands,
 } from "./crud";
-import type { Query } from "./paging";
+import type { Query, Row } from "./paging";
 
 const PAYMENT_LIST_OPTIONS: readonly OptionSpec[] = [
   ...COMMON_LIST_OPTIONS,
@@ -41,22 +42,6 @@ const PAYMENT_LIST_QUERY_MAP: Record<string, string> = {
   sort: "sort",
   dir: "dir",
 };
-
-type Row = Record<string, unknown>;
-
-async function getOrNull<T>(ctx: CommandContext, path: string, query?: Query): Promise<T | null> {
-  try {
-    return (await ctx.client.requestJson<{ data: T }>("GET", path, { query })).data;
-  } catch (err) {
-    if (
-      err instanceof CliError &&
-      (err.exitCode === ExitCode.NOT_FOUND || err.exitCode === ExitCode.FORBIDDEN)
-    ) {
-      return null;
-    }
-    throw err;
-  }
-}
 
 async function paymentSearchText(ctx: CommandContext): Promise<string | undefined> {
   const { invoice, client } = ctx.options as Record<string, string | undefined>;
@@ -160,12 +145,11 @@ export const paymentsGroup: CommandGroup = {
       listPath: "/api/payments/list",
       listOptions: PAYMENT_LIST_OPTIONS,
       listQueryBuilder: paymentListQuery,
-      listKeep: ({ client, invoice }) =>
-        client === undefined && invoice === undefined
-          ? undefined
-          : (row) =>
-              (client === undefined || row.clientSourceId === client) &&
-              (invoice === undefined || row.invoiceSourceId === invoice),
+      listEvery: { resource: "payments", fields: ["clientName", "invoiceNumber"] },
+      listOnly: ({ client, invoice }) => ({
+        clientSourceId: client as string | undefined,
+        invoiceSourceId: invoice as string | undefined,
+      }),
       columns: [
         "sourceId",
         "invoiceSourceId",
@@ -272,7 +256,7 @@ export const paymentsGroup: CommandGroup = {
       method: "GET",
       path: "/api/online-payments/list",
       options: ONLINE_PAYMENT_LIST_OPTIONS,
-      paging: { kind: "total" },
+      paging: { kind: "total", every: "ids" },
       queryMap: ONLINE_PAYMENT_QUERY_MAP,
       booleanQueryStyle: "1",
     }),
@@ -290,6 +274,7 @@ export const creditNotesGroup: CommandGroup = {
     listPath: "/api/credit-notes/list",
     listOptions: INCOME_TAB_LIST_OPTIONS,
     listQueryBuilder: incomeTabQuery,
+    listEvery: {},
     columns: [
       "sourceId",
       "creditNumber",
@@ -340,6 +325,7 @@ export const otherIncomeGroup: CommandGroup = {
     listPath: "/api/other-income/list",
     listOptions: INCOME_TAB_LIST_OPTIONS,
     listQueryBuilder: incomeTabQuery,
+    listEvery: {},
     listBulkKeys: ["past"],
     columns: ["sourceId", "date", "sourceName", "categoryName", "currencyCode", "amount"],
     createOptions: [

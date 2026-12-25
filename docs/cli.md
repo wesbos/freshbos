@@ -114,8 +114,8 @@ Tip: if a flag value starts with `-` (for example `--description "-stock item"`)
 These rules hold for every list command:
 
 - A list returns 30 rows unless you ask for more. When more rows match, one line on stderr says so: `Showing 30 of 94. Use --all for every row.`
-- `--limit` sets the number of rows. `--offset` skips rows. `--page` and `--page-size` do the same by page.
-- `--all` returns every matching row, with the same fields as the normal list. It can't be used with the paging flags. If rows change while the CLI reads them, it starts again once, then fails with exit code `6`.
+- `--limit` sets the number of rows, with no upper limit. `--offset` skips rows. `--page` and `--page-size` do the same by page.
+- `--all` returns every matching row, with the same fields as the normal list. It can't be used with the paging flags. If the CLI sees that rows changed while it read them, it starts again once, then fails with exit code `6`.
 - Short fixed lists, such as `team list` and `webhooks list`, have no paging flags and always return everything.
 - A filter flag with a blank value is an error (exit code `2`), so an unset shell variable can't widen a list. On an update, a blank value clears a text field.
 - `payments list --client <id>` and `--invoice <id>` match that exact ID. `--client-or-invoice <text>` searches names and numbers.

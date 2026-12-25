@@ -63,6 +63,7 @@ export const estimatesGroup: CommandGroup = {
       listPath: "/api/estimates/list",
       listOptions: ESTIMATE_LIST_OPTIONS,
       listQueryMap: ESTIMATE_LIST_QUERY_MAP,
+      listEvery: { resource: "estimates" },
       listBulkKeys: ["recent"],
       columns: [
         "sourceId",

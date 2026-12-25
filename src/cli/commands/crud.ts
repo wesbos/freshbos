@@ -9,7 +9,7 @@ import type {
 } from "../types";
 import { CliError, ExitCode } from "../types";
 import { fetchList, PAGING_OPTIONS } from "./paging";
-import type { ListPaging, Query } from "./paging";
+import type { EveryRow, ListPaging, Query } from "./paging";
 
 export const RESOURCE_LIST_OPTIONS: readonly OptionSpec[] = [
   { name: "query", alias: "Q", type: "string", description: "Free-text search query (q)" },
@@ -76,6 +76,25 @@ export function resourceListQuery(options: Record<string, unknown>): Query {
   };
 }
 
+export async function getOrNull<T>(
+  ctx: CommandContext,
+  path: string,
+  query?: Query,
+  timeoutMs?: number,
+): Promise<T | null> {
+  try {
+    return (await ctx.client.requestJson<{ data: T }>("GET", path, { query, timeoutMs })).data;
+  } catch (err) {
+    if (
+      err instanceof CliError &&
+      (err.exitCode === ExitCode.NOT_FOUND || err.exitCode === ExitCode.FORBIDDEN)
+    ) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 export function onlyLookup(
   options: Record<string, unknown>,
   lookup: string,
@@ -131,9 +150,8 @@ export function resourceCrudCommands(cfg: {
   listOptions?: readonly OptionSpec[];
   listQueryMap?: Record<string, string>;
   listQueryBuilder?: (ctx: CommandContext) => Query | Promise<Query>;
-  listKeep?: (
-    options: Record<string, unknown>,
-  ) => ((row: Record<string, unknown>) => boolean) | undefined;
+  listOnly?: (options: Record<string, unknown>) => Query;
+  listEvery?: EveryRow;
   listColumns?: (options: Record<string, unknown>) => string[] | undefined;
   listBulkKeys?: readonly string[];
   itemQueryOptions?: readonly OptionSpec[];
@@ -188,8 +206,8 @@ export function resourceCrudCommands(cfg: {
           ctx,
           listEndpoint,
           query,
-          { kind: cfg.listPath ? "total" : "whole" },
-          cfg.listKeep?.(ctx.options),
+          cfg.listPath ? { kind: "total", every: cfg.listEvery } : { kind: "whole" },
+          cfg.listOnly?.(ctx.options),
         );
         return { data, columns: cfg.listColumns?.(ctx.options) };
       },

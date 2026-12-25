@@ -171,7 +171,7 @@ export const expensesGroup: CommandGroup = {
         }
         return query;
       },
-      paging: { kind: "total" },
+      paging: { kind: "total", every: "ids" },
       responseTransform: camelizeKeys,
       columns: EXPENSE_COLUMNS,
       bulkKeys: ["recent", "merchants", "categoryUsage"],

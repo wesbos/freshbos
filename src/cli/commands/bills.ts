@@ -75,6 +75,7 @@ export const billsGroup: CommandGroup = {
         onlyInActiveView(ctx.options, ["aging"]);
         return buildMappedQuery(ctx.options, BILL_LIST_QUERY_MAP);
       },
+      listEvery: "ids",
       listBulkKeys: ["review"],
       columns: [
         "sourceId",

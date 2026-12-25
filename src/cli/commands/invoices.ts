@@ -166,6 +166,7 @@ export const invoicesGroup: CommandGroup = {
       listPath: "/api/invoices/list",
       listOptions: INVOICE_LIST_OPTIONS,
       listQueryBuilder: invoiceListQuery,
+      listEvery: { resource: "invoices", fields: ["clientName"] },
       listColumns: (options) => (options.numbers === undefined ? undefined : NUMBERS_COLUMNS),
       listBulkKeys: ["recent"],
       columns: [

@@ -1,6 +1,14 @@
 import { encodePathSegment } from "../security";
-import type { CommandGroup, OptionSpec } from "../types";
-import { archiveLifecycleActions, endpointCommand, requireArg, resourceCrudCommands } from "./crud";
+import { LONG_OPERATION_TIMEOUT_MS } from "../client";
+import type { CommandContext, CommandGroup, OptionSpec } from "../types";
+import {
+  archiveLifecycleActions,
+  endpointCommand,
+  getOrNull,
+  requireArg,
+  resourceCrudCommands,
+} from "./crud";
+import type { Row } from "./paging";
 
 const TIME_LIST_OPTIONS: readonly OptionSpec[] = [
   { name: "member", type: "string", description: "Filter by team member sourceId" },
@@ -28,6 +36,26 @@ const TIME_LIST_QUERY_MAP: Record<string, string> = {
   sort: "sort",
   dir: "dir",
 };
+
+async function withInvoiceNumbers(ctx: CommandContext, entries: Row[]): Promise<Row[] | undefined> {
+  const numbers = new Map<unknown, unknown>();
+  if (entries.some((entry) => entry.invoiceSourceId)) {
+    for (const view of ["active", "archived", "deleted"]) {
+      const list = await getOrNull<{ rows: Row[] }>(
+        ctx,
+        "/api/invoices/list",
+        { view, all: 1 },
+        LONG_OPERATION_TIMEOUT_MS,
+      );
+      for (const row of list?.rows ?? []) numbers.set(row.sourceId, row.invoiceNumber);
+    }
+  }
+  if (entries.some((e) => e.invoiceSourceId && !numbers.has(e.invoiceSourceId))) return undefined;
+  return entries.map((entry) => ({
+    ...entry,
+    invoiceNumber: numbers.get(entry.invoiceSourceId) ?? null,
+  }));
+}
 
 export const projectsGroup: CommandGroup = {
   name: "projects",
@@ -213,6 +241,7 @@ export const timeGroup: CommandGroup = {
       listPath: "/api/time-entries/list",
       listOptions: TIME_LIST_OPTIONS,
       listQueryMap: TIME_LIST_QUERY_MAP,
+      listEvery: { resource: "timeEntries", complete: withInvoiceNumbers },
       columns: [
         "sourceId",
         "startedAt",
