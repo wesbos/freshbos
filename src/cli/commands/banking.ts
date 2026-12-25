@@ -39,8 +39,13 @@ const BANK_TX_FIELDS: readonly OptionSpec[] = [
     description: "Raw signed amount (negative = money in/deposit, positive = money out/expense)",
   },
   { name: "currency", type: "string", description: "3-letter currency code" },
-  { name: "merchant", type: "string", description: "Merchant / counterparty" },
-  { name: "description", type: "string", description: "Statement line description" },
+  { name: "merchant", type: "string", description: "Merchant / counterparty", clearable: true },
+  {
+    name: "description",
+    type: "string",
+    description: "Statement line description",
+    clearable: true,
+  },
 ];
 
 function bankTransactionAmount(ctx: CommandContext, body: Record<string, unknown>) {
@@ -157,7 +162,12 @@ export const bankingGroup: CommandGroup = {
           createOptions: [
             { name: "institution", type: "string", description: "Institution / bank name" },
             { name: "account-name", type: "string", description: "Account display name" },
-            { name: "mask", type: "string", description: "Last 4 digits / account mask" },
+            {
+              name: "mask",
+              type: "string",
+              description: "Last 4 digits / account mask",
+              clearable: true,
+            },
             {
               name: "account-type",
               type: "string",
@@ -566,6 +576,7 @@ export const bankingGroup: CommandGroup = {
               name: "statement-start",
               type: "string",
               description: "Statement start date (YYYY-MM-DD)",
+              clearable: true,
             },
           ],
           bodyMap: {

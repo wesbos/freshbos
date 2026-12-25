@@ -69,9 +69,14 @@ export const projectsGroup: CommandGroup = {
       columns: ["sourceId", "title", "clientSourceId", "projectType", "status", "fixedPriceAmount"],
       createOptions: [
         { name: "title", type: "string", description: "Project title" },
-        { name: "client", type: "string", description: "Client sourceId" },
+        { name: "client", type: "string", description: "Client sourceId", clearable: true },
         { name: "type", type: "string", description: "Project type (hourly_rate, fixed_price)" },
-        { name: "description", type: "string", description: "Project description" },
+        {
+          name: "description",
+          type: "string",
+          description: "Project description",
+          clearable: true,
+        },
         {
           name: "rate",
           type: "number",
@@ -254,11 +259,11 @@ export const timeGroup: CommandGroup = {
       ],
       createOptions: [
         { name: "client", type: "string", description: "Client sourceId" },
-        { name: "project", type: "string", description: "Project sourceId" },
-        { name: "service", type: "string", description: "Service sourceId" },
+        { name: "project", type: "string", description: "Project sourceId", clearable: true },
+        { name: "service", type: "string", description: "Service sourceId", clearable: true },
         { name: "duration", type: "number", description: "Duration in seconds" },
         { name: "started-at", type: "string", description: "Start timestamp (ISO 8601)" },
-        { name: "note", type: "string", description: "Work description / note" },
+        { name: "note", type: "string", description: "Work description / note", clearable: true },
         { name: "billable", type: "boolean", description: "Whether time is billable" },
       ],
       createOptionMap: {
@@ -297,13 +302,11 @@ export const timeGroup: CommandGroup = {
               name: "from",
               type: "string",
               description: "Start date filter (YYYY-MM-DD, dateFrom)",
-              rejectBlank: true,
             },
             {
               name: "to",
               type: "string",
               description: "End date filter (YYYY-MM-DD, dateTo)",
-              rejectBlank: true,
             },
             {
               name: "layout",
@@ -325,13 +328,11 @@ export const timeGroup: CommandGroup = {
               name: "client",
               type: "string",
               description: "Client sourceId",
-              rejectBlank: true,
             },
             {
               name: "project",
               type: "string",
               description: "Project sourceId",
-              rejectBlank: true,
             },
             { name: "preview", type: "boolean", description: "Preview without creating invoice" },
             {
@@ -359,13 +360,11 @@ export const timeGroup: CommandGroup = {
               name: "week-start",
               type: "string",
               description: "Target week start date (YYYY-MM-DD, mapped to weekStart)",
-              rejectBlank: true,
             },
             {
               name: "member",
               type: "string",
               description: "Optional team member identitySourceId",
-              rejectBlank: true,
             },
           ],
           optionMap: { "week-start": "weekStart", member: "identitySourceId" },

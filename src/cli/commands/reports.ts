@@ -413,7 +413,7 @@ function withReportTable(cmd: CommandDef): CommandDef {
 
 const SEND_QUERY_OPTIONS = REPORT_QUERY_OPTIONS.filter((o) =>
   ["start", "end", "as-of", "currency", "method"].includes(o.name),
-).map((o) => ({ ...o, rejectBlank: true }));
+).map((o) => ({ ...o }));
 
 export const reportsGroup: CommandGroup = {
   name: "reports",
@@ -478,7 +478,6 @@ export const reportsGroup: CommandGroup = {
           name: "to",
           type: "string",
           description: "Recipient email address",
-          rejectBlank: true,
         },
         { name: "cc", type: "string", description: "CC email address" },
         { name: "subject", type: "string", description: "Email subject" },

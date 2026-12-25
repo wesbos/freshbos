@@ -28,8 +28,8 @@ export const recurringGroup: CommandGroup = {
       },
       { name: "next-issue-date", type: "string", description: "Next issue date (YYYY-MM-DD)" },
       { name: "currency", type: "string", description: "3-letter currency code" },
-      { name: "notes", type: "string", description: "Invoice notes" },
-      { name: "terms", type: "string", description: "Payment terms" },
+      { name: "notes", type: "string", description: "Invoice notes", clearable: true },
+      { name: "terms", type: "string", description: "Payment terms", clearable: true },
       { name: "lines", type: "json", description: "Line items as JSON array" },
     ],
     createOptionMap: {

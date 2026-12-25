@@ -402,11 +402,11 @@ export const authGroup: CommandGroup = {
       options: [
         { name: "first-name", type: "string", description: "First name" },
         { name: "last-name", type: "string", description: "Last name" },
-        { name: "phone", type: "string", description: "Phone number" },
+        { name: "phone", type: "string", description: "Phone number", clearable: true },
         { name: "timezone", type: "string", description: "IANA time zone (e.g. Europe/London)" },
         { name: "language", type: "string", description: "Language code (e.g. en-GB)" },
         { name: "username", type: "string", description: "Username" },
-        { name: "job-title", type: "string", description: "Job title" },
+        { name: "job-title", type: "string", description: "Job title", clearable: true },
         {
           name: "email",
           type: "string",

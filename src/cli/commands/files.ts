@@ -83,7 +83,6 @@ export const emailsGroup: CommandGroup = {
           name: "to",
           type: "string",
           description: "Recipient email address",
-          rejectBlank: true,
         },
         { name: "subject", type: "string", description: "Email subject" },
         { name: "body", type: "string", description: "Email message body" },

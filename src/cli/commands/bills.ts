@@ -45,7 +45,7 @@ const BILL_OPTIONS: readonly OptionSpec[] = [
   { name: "due-date", type: "string", description: "Due date (YYYY-MM-DD)" },
   { name: "currency", type: "string", description: "3-letter currency code" },
   { name: "amount", type: "number", description: "Bill total amount" },
-  { name: "notes", type: "string", description: "Bill notes" },
+  { name: "notes", type: "string", description: "Bill notes", clearable: true },
   { name: "lines", type: "json", description: "Bill line items as JSON array" },
 ];
 
@@ -222,8 +222,8 @@ export const billsGroup: CommandGroup = {
         columns: ["sourceId", "name", "email", "phone"],
         createOptions: [
           { name: "name", type: "string", description: "Vendor name" },
-          { name: "email", type: "string", description: "Vendor email" },
-          { name: "phone", type: "string", description: "Vendor phone" },
+          { name: "email", type: "string", description: "Vendor email", clearable: true },
+          { name: "phone", type: "string", description: "Vendor phone", clearable: true },
           { name: "currency", type: "string", description: "Currency code" },
         ],
         createOptionMap: {

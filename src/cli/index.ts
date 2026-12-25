@@ -142,7 +142,7 @@ function assertNoBlankOptions(
   explicitOptions: ReadonlySet<string>,
 ): void {
   for (const spec of def.options ?? []) {
-    if (!explicitOptions.has(spec.name) || (def.mutating && !spec.rejectBlank)) continue;
+    if (!explicitOptions.has(spec.name) || spec.clearable) continue;
     const values = [options[spec.name]].flat();
     if (values.some((v) => typeof v === "string" && !v.trim())) {
       throw new CliError(`--${spec.name} is blank. Pass a value or leave it out`, ExitCode.USAGE);
@@ -204,6 +204,7 @@ async function applyTokenStdin(global: GlobalOptions, io: IoStreams): Promise<vo
 }
 
 function addSpecOption(cmd: Command, spec: OptionSpec): string {
+  const description = spec.clearable ? `${spec.description} ("" clears it)` : spec.description;
   const prefix = spec.alias ? `-${spec.alias}, ` : "";
   const valTag = spec.valueName ?? (spec.choices ? spec.choices.join("|") : spec.type);
 
@@ -215,7 +216,7 @@ function addSpecOption(cmd: Command, spec: OptionSpec): string {
     return pos.attributeName();
   }
 
-  const opt = new Option(`${prefix}--${spec.name} <${valTag}>`, spec.description);
+  const opt = new Option(`${prefix}--${spec.name} <${valTag}>`, description);
   if (spec.required) opt.makeOptionMandatory(true);
   if (spec.choices) opt.choices([...spec.choices]);
 

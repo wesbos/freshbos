@@ -89,8 +89,18 @@ export const agreementsGroup: CommandGroup = {
         { name: "title", type: "string", description: "Agreement title" },
         { name: "client", type: "string", description: "Client sourceId" },
         { name: "body", type: "string", description: "Agreement text / HTML body (bodyHtml)" },
-        { name: "effective-date", type: "string", description: "Effective date (YYYY-MM-DD)" },
-        { name: "expires-on", type: "string", description: "Expiration date (YYYY-MM-DD)" },
+        {
+          name: "effective-date",
+          type: "string",
+          description: "Effective date (YYYY-MM-DD)",
+          clearable: true,
+        },
+        {
+          name: "expires-on",
+          type: "string",
+          description: "Expiration date (YYYY-MM-DD)",
+          clearable: true,
+        },
         { name: "signers", type: "json", description: "Signers JSON array" },
       ],
       bodyMap: {

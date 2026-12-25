@@ -139,7 +139,12 @@ export const webhooksGroup: CommandGroup = {
       args: [{ name: "id", description: "Webhook ID", required: true }],
       options: [
         { name: "target-url", type: "string", description: "Webhook receiver HTTPS URL" },
-        { name: "description", type: "string", description: "Optional webhook description" },
+        {
+          name: "description",
+          type: "string",
+          description: "Optional webhook description",
+          clearable: true,
+        },
         { name: "events", type: "array", description: "Event name to subscribe to (repeatable)" },
         { name: "active", type: "boolean", description: "Enable or pause webhook (--no-active)" },
       ],

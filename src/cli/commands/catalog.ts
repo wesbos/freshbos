@@ -1,16 +1,36 @@
 import type { CommandGroup, OptionSpec } from "../types";
-import { archiveLifecycleActions, endpointCommand, resourceCrudCommands } from "./crud";
+import {
+  archiveLifecycleActions,
+  endpointCommand,
+  resourceCrudCommands,
+  withoutClearing,
+} from "./crud";
 
 const TAX_PAYMENT_OPTIONS: readonly OptionSpec[] = [
   { name: "tax", type: "string", description: "Tax name" },
   { name: "amount", type: "number", description: "Amount paid (negative for refund)" },
   { name: "date", type: "string", description: "Payment date (YYYY-MM-DD)" },
   { name: "currency", type: "string", description: "3-letter currency code" },
-  { name: "period-start", type: "string", description: "Tax period start date (YYYY-MM-DD)" },
-  { name: "period-end", type: "string", description: "Tax period end date (YYYY-MM-DD)" },
-  { name: "due-date", type: "string", description: "Tax due date (YYYY-MM-DD)" },
-  { name: "reference", type: "string", description: "Filing / remittance reference" },
-  { name: "note", type: "string", description: "Notes (mapped to notes)" },
+  {
+    name: "period-start",
+    type: "string",
+    description: "Tax period start date (YYYY-MM-DD)",
+    clearable: true,
+  },
+  {
+    name: "period-end",
+    type: "string",
+    description: "Tax period end date (YYYY-MM-DD)",
+    clearable: true,
+  },
+  { name: "due-date", type: "string", description: "Tax due date (YYYY-MM-DD)", clearable: true },
+  {
+    name: "reference",
+    type: "string",
+    description: "Filing / remittance reference",
+    clearable: true,
+  },
+  { name: "note", type: "string", description: "Notes (mapped to notes)", clearable: true },
 ];
 
 const TAX_PAYMENT_MAP: Record<string, string> = {
@@ -43,7 +63,7 @@ export const itemsGroup: CommandGroup = {
     ],
     createOptions: [
       { name: "name", type: "string", description: "Item name" },
-      { name: "description", type: "string", description: "Item description" },
+      { name: "description", type: "string", description: "Item description", clearable: true },
       { name: "unit-cost", type: "number", description: "Unit cost" },
       { name: "currency", type: "string", description: "3-letter currency code" },
       { name: "qty", type: "number", description: "Default quantity" },
@@ -72,7 +92,7 @@ export const taxesGroup: CommandGroup = {
     createOptions: [
       { name: "name", type: "string", description: "Tax name (e.g. VAT, GST, HST)" },
       { name: "rate", type: "number", description: "Tax rate percentage" },
-      { name: "number", type: "string", description: "Tax registration number" },
+      { name: "number", type: "string", description: "Tax registration number", clearable: true },
     ],
     createOptionMap: { name: "name", rate: "amount", number: "number" },
     includeHistory: true,
@@ -101,7 +121,7 @@ export const taxesGroup: CommandGroup = {
           summary: "Record a sales tax payment",
           method: "POST",
           path: "/api/tax-payments",
-          options: TAX_PAYMENT_OPTIONS,
+          options: withoutClearing(TAX_PAYMENT_OPTIONS),
           bodyMap: TAX_PAYMENT_MAP,
         }),
         endpointCommand({

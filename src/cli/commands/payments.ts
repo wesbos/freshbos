@@ -119,7 +119,7 @@ const PAYMENT_FIELDS: readonly OptionSpec[] = [
     description: "Payment method (e.g. Bank Transfer, Cash, Credit Card)",
   },
   { name: "currency", type: "string", description: "3-letter currency code" },
-  { name: "note", type: "string", description: "Payment note" },
+  { name: "note", type: "string", description: "Payment note", clearable: true },
 ];
 
 const IDS_MAX = 500;
@@ -131,6 +131,17 @@ function incomeTabQuery({ options }: CommandContext): Query {
     throw new CliError(`--ids takes up to ${IDS_MAX} sourceIds, got ${count}`, ExitCode.USAGE);
   }
   return buildMappedQuery(options, INCOME_TAB_QUERY_MAP);
+}
+
+function withInvoiceForGuard(_ctx: CommandContext, body: Record<string, unknown>) {
+  const expected = body.expectedOutstanding ?? body.expected_outstanding;
+  if (expected !== undefined && !(body.invoiceSourceId ?? body.invoiceid)) {
+    throw new CliError(
+      "--expected-outstanding needs --invoice: without an invoice there is no balance to check",
+      ExitCode.USAGE,
+    );
+  }
+  return body;
 }
 
 export const paymentsGroup: CommandGroup = {
@@ -186,6 +197,7 @@ export const paymentsGroup: CommandGroup = {
         "expected-outstanding": "expectedOutstanding",
         "send-notification": "sendClientNotification",
       },
+      bodyTransform: withInvoiceForGuard,
       includeHistory: true,
       actions: archiveLifecycleActions("payment"),
     }),
@@ -243,7 +255,7 @@ export const paymentsGroup: CommandGroup = {
       path: "/api/payments/:sourceId/thank-you",
       args: [{ name: "sourceId", description: "Payment sourceId", required: true }],
       options: [
-        { name: "to", type: "string", description: "Recipient email", rejectBlank: true },
+        { name: "to", type: "string", description: "Recipient email" },
         { name: "subject", type: "string", description: "Email subject" },
         { name: "message", type: "string", description: "Email body" },
       ],
@@ -333,9 +345,9 @@ export const otherIncomeGroup: CommandGroup = {
       { name: "amount", type: "number", description: "Amount" },
       { name: "date", type: "string", description: "Date (YYYY-MM-DD)" },
       { name: "currency", type: "string", description: "3-letter currency code" },
-      { name: "category", type: "string", description: "Income category name" },
-      { name: "payment-type", type: "string", description: "Payment method" },
-      { name: "note", type: "string", description: "Notes" },
+      { name: "category", type: "string", description: "Income category name", clearable: true },
+      { name: "payment-type", type: "string", description: "Payment method", clearable: true },
+      { name: "note", type: "string", description: "Notes", clearable: true },
     ],
     createOptionMap: {
       source: "source",

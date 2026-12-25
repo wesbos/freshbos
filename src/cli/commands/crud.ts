@@ -141,6 +141,9 @@ export function optStrings(
   return out;
 }
 
+export const withoutClearing = (options: readonly OptionSpec[]): OptionSpec[] =>
+  options.map((o) => ({ ...o, clearable: false }));
+
 export function resourceCrudCommands(cfg: {
   resource: string;
   singular: string;
@@ -229,7 +232,7 @@ export function resourceCrudCommands(cfg: {
     {
       name: "create",
       summary: `Create a new ${cfg.singular}`,
-      options: cfg.createOptions,
+      options: cfg.createOptions && withoutClearing(cfg.createOptions),
       endpoints: [{ method: "POST", path: "/api/resources/:resource" }],
       mutating: true,
       async run(ctx) {

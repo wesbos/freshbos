@@ -35,20 +35,30 @@ const CLIENT_LIST_QUERY_MAP: Record<string, string> = {
 };
 
 const CLIENT_FIELDS: readonly OptionSpec[] = [
-  { name: "organization", type: "string", description: "Client organization / company name" },
-  { name: "first-name", type: "string", description: "Primary contact first name" },
-  { name: "last-name", type: "string", description: "Primary contact last name" },
-  { name: "email", type: "string", description: "Primary contact email" },
+  {
+    name: "organization",
+    type: "string",
+    description: "Client organization / company name",
+    clearable: true,
+  },
+  {
+    name: "first-name",
+    type: "string",
+    description: "Primary contact first name",
+    clearable: true,
+  },
+  { name: "last-name", type: "string", description: "Primary contact last name", clearable: true },
+  { name: "email", type: "string", description: "Primary contact email", clearable: true },
   { name: "phone", type: "string", description: "Business phone number" },
   { name: "currency", type: "string", description: "3-letter currency code (e.g. USD, GBP, ZAR)" },
   { name: "language", type: "string", description: "BCP 47 language code" },
-  { name: "street", type: "string", description: "Street address line 1" },
-  { name: "street2", type: "string", description: "Street address line 2" },
-  { name: "city", type: "string", description: "City" },
-  { name: "province", type: "string", description: "Province / state" },
-  { name: "postal-code", type: "string", description: "Postal / ZIP code" },
-  { name: "country", type: "string", description: "Country" },
-  { name: "note", type: "string", description: "Internal client note" },
+  { name: "street", type: "string", description: "Street address line 1", clearable: true },
+  { name: "street2", type: "string", description: "Street address line 2", clearable: true },
+  { name: "city", type: "string", description: "City", clearable: true },
+  { name: "province", type: "string", description: "Province / state", clearable: true },
+  { name: "postal-code", type: "string", description: "Postal / ZIP code", clearable: true },
+  { name: "country", type: "string", description: "Country", clearable: true },
+  { name: "note", type: "string", description: "Internal client note", clearable: true },
 ];
 
 const CLIENT_MAP: Record<string, string> = {
@@ -243,10 +253,10 @@ export const clientsGroup: CommandGroup = {
         itemQueryMap: { client: "clientSourceId" },
         createOptions: [
           { name: "client", type: "string", description: "Client sourceId" },
-          { name: "first-name", type: "string", description: "First name" },
-          { name: "last-name", type: "string", description: "Last name" },
-          { name: "email", type: "string", description: "Email address" },
-          { name: "phone", type: "string", description: "Phone number" },
+          { name: "first-name", type: "string", description: "First name", clearable: true },
+          { name: "last-name", type: "string", description: "Last name", clearable: true },
+          { name: "email", type: "string", description: "Email address", clearable: true },
+          { name: "phone", type: "string", description: "Phone number", clearable: true },
         ],
         createOptionMap: {
           client: "clientSourceId",

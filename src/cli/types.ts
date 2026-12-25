@@ -51,7 +51,7 @@ export type OptionSpec = {
   valueName?: string;
   integer?: boolean;
   min?: number;
-  rejectBlank?: boolean;
+  clearable?: boolean;
 };
 
 export type ArgSpec = {

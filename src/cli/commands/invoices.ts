@@ -135,9 +135,14 @@ const INVOICE_OPTIONS: readonly OptionSpec[] = [
   { name: "due-date", type: "string", description: "Due date (YYYY-MM-DD)" },
   { name: "currency", type: "string", description: "3-letter currency code" },
   { name: "status", type: "string", description: "Initial status (draft, sent)" },
-  { name: "po-number", type: "string", description: "Purchase order number" },
-  { name: "notes", type: "string", description: "Invoice notes" },
-  { name: "terms", type: "string", description: "Payment terms / bank instructions" },
+  { name: "po-number", type: "string", description: "Purchase order number", clearable: true },
+  { name: "notes", type: "string", description: "Invoice notes", clearable: true },
+  {
+    name: "terms",
+    type: "string",
+    description: "Payment terms / bank instructions",
+    clearable: true,
+  },
   { name: "lines", type: "json", description: "Line items as JSON array" },
 ];
 
@@ -198,7 +203,6 @@ export const invoicesGroup: CommandGroup = {
               name: "to",
               type: "string",
               description: "Recipient email address",
-              rejectBlank: true,
             },
             { name: "subject", type: "string", description: "Email subject" },
             { name: "message", type: "string", description: "Email message body" },

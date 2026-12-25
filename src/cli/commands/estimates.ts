@@ -36,8 +36,8 @@ const ESTIMATE_OPTIONS: readonly OptionSpec[] = [
   { name: "estimate-number", type: "string", description: "Estimate / proposal number" },
   { name: "create-date", type: "string", description: "Issue date (YYYY-MM-DD)" },
   { name: "currency", type: "string", description: "3-letter currency code" },
-  { name: "notes", type: "string", description: "Notes" },
-  { name: "terms", type: "string", description: "Terms" },
+  { name: "notes", type: "string", description: "Notes", clearable: true },
+  { name: "terms", type: "string", description: "Terms", clearable: true },
   { name: "lines", type: "json", description: "Line items as JSON array" },
 ];
 
@@ -92,7 +92,6 @@ export const estimatesGroup: CommandGroup = {
               name: "to",
               type: "string",
               description: "Recipient email address",
-              rejectBlank: true,
             },
             { name: "subject", type: "string", description: "Email subject" },
             { name: "message", type: "string", description: "Email message body" },

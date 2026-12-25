@@ -64,7 +64,7 @@ export const accountingGroup: CommandGroup = {
         },
         updateOptions: [
           { name: "name", type: "string", description: "Sub-account name" },
-          { name: "number", type: "string", description: "Sub-account number" },
+          { name: "number", type: "string", description: "Sub-account number", clearable: true },
         ],
       }),
     },
@@ -81,7 +81,12 @@ export const accountingGroup: CommandGroup = {
           { name: "name", type: "string", description: "Journal entry title / name" },
           { name: "date", type: "string", description: "Entry date (YYYY-MM-DD)" },
           { name: "currency", type: "string", description: "3-letter currency code" },
-          { name: "description", type: "string", description: "Description / memo" },
+          {
+            name: "description",
+            type: "string",
+            description: "Description / memo",
+            clearable: true,
+          },
           {
             name: "details",
             type: "json",

@@ -503,19 +503,207 @@ describe("flag values", () => {
     }
   });
 
-  it("refuses a blank filter, but lets an update clear a text field", async () => {
-    for (const argv of [
-      ["invoices", "list", "--client", ""],
-      ["payments", "list", "--invoice", ""],
-      ["expenses", "list", "--vendor", " "],
-      ["resources", "list", "clients", "--query", ""],
-      ["reports", "run", "profit-loss", "--start", ""],
-    ]) {
-      await refused("is blank", ...argv);
+  it("refuses a blank value for every flag that can't be cleared", async () => {
+    const accepted: string[] = [];
+    for (const { words, def } of allCommands(COMMAND_REGISTRY)) {
+      const args = (def.args ?? []).map(() => "1");
+      for (const option of def.options ?? []) {
+        if (option.type !== "string") continue;
+        const required = (def.options ?? []).flatMap((o) =>
+          o.required && o !== option ? [`--${o.name}`, "1"] : [],
+        );
+        requests = [];
+        const res = await cli(...words, ...args, ...required, `--${option.name}`, " ", "--dry-run");
+        const name = `${words.join(" ")} --${option.name}`;
+        if (res.code === ExitCode.USAGE && requests.length === 0) continue;
+        expect(option.clearable, `${name}\n${res.stdout}${res.stderr}`).toBe(true);
+        accepted.push(name);
+      }
     }
-    const expense = await seedExpense("Shop", "--notes", "Old note");
-    await ok("expenses", "update", expense, "--notes", "");
-    expect((await json("expenses", "get", expense)).data.expense.notes).toBeNull();
+    expect(accepted.length).toBeGreaterThan(50);
+    expect(accepted.filter((name) => !/ (profile-)?update(-profile)? --/.test(name))).toEqual([]);
+  }, 60_000);
+
+  it("clears a field on the server for every flag that takes a blank value", async () => {
+    const client = await seedClient("Alpha Studio");
+    await ok("clients", "update", client, "--email", "sam@example.com");
+    const of = ["--client", client];
+    const usd = ["--currency", "USD"];
+    const april = ["--date", "2026-04-01"];
+    const invoice = await seedInvoice(client, 10);
+    const vendor = await id("bills", "vendors", "create", "--name", "Paper Shop");
+    const project = await id("projects", "create", "--title", "Website", ...of);
+    const category = await id("expenses", "categories", "create", "--name", "Site visits");
+    const bank = await id("banking", "connections", "create", "--institution", "Example", ...usd);
+    const [cash, sales] = (await json("accounting", "accounts", "list", "--all")).data;
+    const details = JSON.stringify([
+      { accountSourceId: cash.sourceId, debit: 5 },
+      { accountSourceId: sales.sourceId, credit: 5 },
+    ]);
+    const lines = ["--lines", '[{"name":"Work","qty":1,"unitCost":5}]'];
+    const values: Record<string, string> = {
+      "projects update --client": client,
+      "expenses update --client": client,
+      "expenses update --category": category,
+      "expenses categories update --parent-id": category,
+      "time update --project": project,
+      "time update --service": await id("projects", "services", "create", "--name", "Design"),
+      "business update-profile --country": "ZA",
+    };
+    const made = async (
+      group: string,
+      create: string,
+      ...flags: string[]
+    ): Promise<[string, string, string[]]> => {
+      const words = group.split(" ");
+      return [`${group} update`, await id(...words, create, ...flags), [...words, "get"]];
+    };
+    const records: [string, string | undefined, string[]][] = [
+      ["clients update", client, ["clients", "get"]],
+      ["invoices update", invoice, ["invoices", "get"]],
+      ["projects update", project, ["projects", "get"]],
+      ["bills vendors update", vendor, ["bills", "vendors", "get"]],
+      ["payments update", await seedPayment(invoice, 5), ["payments", "get"]],
+      ["expenses update", await seedExpense("Shop"), ["expenses", "get"]],
+      ["business update-profile", undefined, ["business", "profile"]],
+      ["auth profile-update", undefined, ["auth", "session"]],
+      await made("estimates", "create", ...of),
+      await made("time", "create", ...of, "--duration", "60"),
+      await made("items", "create", "--name", "Work"),
+      await made("taxes", "create", "--name", "VAT", "--rate", "20"),
+      await made("taxes payments", "create", "--tax", "VAT", "--amount", "5", ...april, ...usd),
+      await made("clients contacts", "create", ...of, "--first-name", "Sam", "--last-name", "Doe"),
+      await made("expenses categories", "create", "--name", "Tool hire"),
+      await made("other-income", "create", "--source", "Bank", "--amount", "5", ...april, ...usd),
+      await made(
+        "bills",
+        "create",
+        "--vendor",
+        vendor,
+        "--amount",
+        "20",
+        "--issue-date",
+        "2026-04-01",
+        "--due-date",
+        "2026-05-01",
+      ),
+      await made(
+        "recurring",
+        "create",
+        ...of,
+        ...usd,
+        ...lines,
+        "--frequency",
+        "monthly",
+        "--next-issue-date",
+        "2099-01-01",
+      ),
+      await made("accounting sub-accounts", "create", "--parent", cash.sourceId, "--name", "Petty"),
+      await made(
+        "accounting journal-entries",
+        "create",
+        "--name",
+        "Opening",
+        ...april,
+        ...usd,
+        "--details",
+        details,
+      ),
+      await made(
+        "banking transactions",
+        "create",
+        "--connection",
+        bank,
+        "--in",
+        "5",
+        ...april,
+        ...usd,
+      ),
+      await made(
+        "banking reconciliations",
+        "start",
+        "--connection",
+        bank,
+        "--statement-end",
+        "2026-04-30",
+        "--ending-balance",
+        "5",
+      ),
+      await made("agreements", "create", ...of, "--title", "Terms", "--body", "Text"),
+      ["banking connections update", bank, ["resources", "get", "bankConnections"]],
+      [
+        "webhooks update",
+        (
+          await json(
+            "webhooks",
+            "create",
+            "--target-url",
+            "https://hooks.example.com/x",
+            "--events",
+            "invoice.create",
+          )
+        ).data.id,
+        ["webhooks", "list"],
+      ],
+    ];
+    const clearable = allCommands(COMMAND_REGISTRY).filter(({ def }) =>
+      def.options?.some((o) => o.clearable),
+    );
+    expect(records.map(([command]) => command).sort()).toEqual(
+      clearable.map(({ words }) => words.join(" ")).sort(),
+    );
+
+    const pairs: Record<string, string> = {
+      "--period-start": "--period-end",
+      "--period-end": "--period-start",
+    };
+    const volatile = new Set(["updatedAt", "version", "events", "trail"]);
+    for (const [command, record, read] of records) {
+      const { words, def } = clearable.find((c) => c.words.join(" ") === command)!;
+      const target = record === undefined ? [] : [record];
+      for (const option of def.options!.filter((o) => o.clearable)) {
+        const flag = `--${option.name}`;
+        const label = `${command} ${flag}`;
+        const guess = /YYYY-MM-DD/.test(option.description) ? "2026-04-02" : `zz-${option.name}`;
+        const value = values[label] ?? (option.name === "email" ? "zz-email@example.com" : guess);
+        const set = async (to: string) => {
+          await ok(...words, ...target, flag, to, ...(pairs[flag] ? [pairs[flag], to] : []));
+          const { stdout } = await ok(...read, ...(read.at(-1) === "list" ? [] : target));
+          return JSON.parse(stdout, (key, v) => (volatile.has(key) ? undefined : v)) as unknown;
+        };
+        const blank = await set("");
+        const filled = await set(value);
+        expect(JSON.stringify(filled), label).toContain(value);
+        expect(filled, label).not.toEqual(blank);
+        expect(await set(""), label).toEqual(blank);
+        await set(value);
+      }
+    }
+  }, 60_000);
+
+  it("refuses a balance guard on a payment without an invoice", async () => {
+    const client = await seedClient("Alpha Studio");
+    const payment = ["payments", "create", "--client", client, "--amount", "5"];
+    await refused("needs --invoice", ...payment, "--expected-outstanding", "5");
+    await refused(
+      "needs --invoice",
+      ...payment,
+      "--data",
+      '{"invoiceSourceId":"","expectedOutstanding":5}',
+    );
+    expect((await json("payments", "list")).data.total).toBe(0);
+    await ok(...payment);
+    const invoice = await seedInvoice(client, 10);
+    await ok(
+      "payments",
+      "create",
+      "--expected-outstanding",
+      "10",
+      "--amount",
+      "10",
+      "--data",
+      JSON.stringify({ invoiceSourceId: invoice }),
+    );
   });
 
   it("names an unknown profile", async () => {
@@ -577,6 +765,7 @@ describe("flag values", () => {
       "invoices list --any-status": ["--numbers", "1"],
       "banking transactions list": ["--connection", "zz"],
       "expenses page": ["--merchant", "zz"],
+      "payments create --expected-outstanding": ["--invoice", "zz"],
     };
     const valueOf = (option: OptionSpec) => {
       if (option.choices) return option.choices.at(-1)!;
