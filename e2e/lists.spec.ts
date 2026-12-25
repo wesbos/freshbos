@@ -30,6 +30,13 @@ test("changing a filter clears Select all, and unticking one row keeps the other
   await expect(page.locator(".pagination")).toContainText("of 20");
 
   await page.getByRole("checkbox", { name: "Select all rows on page" }).check();
+  // Select all matching sits before the menu and can push it past the right edge.
+  await page.setViewportSize({ width: 450, height: 800 });
+  await page.getByRole("button", { name: "Bulk Actions" }).click();
+  const menu = page.getByRole("menu", { name: "Bulk Actions" });
+  await expect(menu).toBeVisible();
+  expect(await menu.evaluate((el) => el.getBoundingClientRect().right)).toBeLessThanOrEqual(450);
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Select all 20 matching" }).click();
   await expect(bulkCount(page)).toContainText("Selected: 20");
 
@@ -97,7 +104,8 @@ test("Select all in the deleted view selects deleted invoices, and Restore resto
   await page.getByRole("checkbox", { name: "Select all rows on page" }).check();
   await page.getByRole("button", { name: "Select all 16 matching" }).click();
   await expect(bulkCount(page)).toContainText("Selected: 16");
-  await page.locator(".ui-bulk-bar").getByRole("button", { name: "Restore" }).click();
+  await page.getByRole("button", { name: "Bulk Actions" }).click();
+  await page.getByRole("menuitem", { name: "Restore" }).click();
   await expect(page.getByText("Restored 16 invoices")).toBeVisible();
   const deleted = await api<{ data: { total: number } }>(
     page,
@@ -130,18 +138,10 @@ test("the selection bar never offers Edit or Duplicate: each row has its own", a
     await page.goto(path);
     const box = page.getByRole("checkbox", { name: "Select row 1", exact: true });
     await box.check();
-    await expect(
-      bar
-        .getByRole("button", { name: "More" })
-        .or(bar.getByRole("button", { name: "Archive" }))
-        .first(),
-      path,
-    ).toBeVisible();
-    const more = bar.getByRole("button", { name: "More" });
-    if (await more.count()) {
-      await more.click();
-      await expect(page.getByRole("menu"), path).toBeVisible();
-    }
+    // One Bulk Actions menu on every list (#1390), and Clear.
+    await expect(bar.getByRole("button"), path).toHaveText(["Bulk Actions", "Clear"]);
+    await bar.getByRole("button", { name: "Bulk Actions" }).click();
+    await expect(page.getByRole("menu"), path).toBeVisible();
     await expect(bar.getByText(/^(Edit|Duplicate)$/), path).toHaveCount(0);
     await expect(page.getByRole("menuitem", { name: /^(Edit|Duplicate)$/ }), path).toHaveCount(0);
     const row = page.locator("tbody tr").filter({ has: box });
@@ -187,13 +187,21 @@ test("a manager can open rows without checkboxes for unavailable actions", async
     await p.goto(path);
     const row = p.locator("tbody tr").first();
     await expect(row).toBeVisible();
-    await expect(row.getByRole("checkbox")).toHaveCount(0);
+    // A manager can archive templates, but can't delete them.
+    await expect(row.getByRole("checkbox")).toHaveCount(path === "/recurring-templates" ? 1 : 0);
     await expect(row.getByTitle("Delete", { exact: true })).toHaveCount(0);
     await row.getByRole("button", { name: /^Open/ }).press("Enter");
     if (path === "/recurring-templates")
       await expect(p.getByRole("button", { name: "Save Recurring Template" })).toBeVisible();
     else await expect(p.getByRole("dialog")).toBeVisible();
   }
+
+  await p.goto("/recurring-templates");
+  await p.locator("tbody tr").first().getByRole("checkbox").check();
+  await p.getByRole("button", { name: "Bulk Actions" }).click();
+  await expect(p.getByRole("menuitem")).toHaveText(["Archive"]);
+  await p.getByRole("menuitem", { name: "Archive" }).click();
+  await expect(p.getByText("Archived 1 recurring template")).toBeVisible();
   await manager.context.close();
 });
 
@@ -233,4 +241,26 @@ test("Invoices, Estimates, Expenses and Sent Emails open sorted by date, newest 
   const client = await createClient(page);
   await page.goto(`/clients/${client.sourceId}`);
   await sortedBy(/^Issued Date/);
+});
+
+test("Agreements sort newest first by sent date or the draft's creation date", async ({ page }) => {
+  // The API lists by creation date. The oldest agreement was sent after the second draft.
+  const data = [
+    { title: "New draft", createdAt: "2026-06-09", sentAt: null },
+    { title: "Older draft", createdAt: "2026-06-02", sentAt: null },
+    { title: "Sent later", createdAt: "2026-06-01", sentAt: "2026-06-05" },
+  ].map((row, i) => ({
+    ...row,
+    sourceId: String(i + 1),
+    agreementNumber: `A-${i + 1}`,
+    status: row.sentAt ? "sent" : "draft",
+  }));
+  await page.route(/\/api\/agreements(\?.*)?$/, (route) => route.fulfill({ json: { data } }));
+  await page.goto("/agreements");
+  const sent = page.getByRole("columnheader", { name: "Sent" });
+  const titles = page.locator("tbody tr td:nth-child(2)");
+  await expect(sent).toHaveAttribute("aria-sort", "descending");
+  await expect(titles).toHaveText(["New draft", "Sent later", "Older draft"]);
+  await sent.getByRole("button").click();
+  await expect(titles).toHaveText(["Older draft", "Sent later", "New draft"]);
 });

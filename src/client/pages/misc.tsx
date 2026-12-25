@@ -7,8 +7,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   ChevronDown,
+  CircleDollarSign,
   Download,
   FileSpreadsheet,
+  FolderPlus,
+  Landmark,
   Plus,
   RotateCcw,
   Send,
@@ -52,6 +55,7 @@ import { planItemImport, unknownItemCsvHeaders } from "../lib/item-csv";
 import type { ImportedItem } from "../lib/item-csv";
 import { defaultCurrency, defaultLocale, initials, money } from "../lib/format";
 import { useBusinessProfile } from "../lib/business";
+import { useIncomeAccountOptions } from "./reporting/chart-of-accounts";
 import { useSession } from "../lib/session";
 import { fromMinor, toMinor } from "../../shared/business";
 import { hourlyRateProblem, parseLocalizedAmount, storedMoney } from "../../shared/money";
@@ -170,12 +174,18 @@ type ItemRecord = GenericRow & {
   unitCostCurrencyCode?: string | null;
   tax1SourceId?: string | null;
   tax2SourceId?: string | null;
+  /** The income account its new invoice lines post to; null is the default, Sales. */
+  accountSourceId?: string | null;
   visibilityState?: number | null;
 };
 
 type ServiceRecord = GenericRow & {
   name?: string | null;
   billable?: boolean | number | null;
+  /** New projects start with it (the same list as Settings → Time Tracking → Project Services). */
+  addToProjects?: boolean;
+  /** The income account its new invoice lines post to; null is the default, Sales. */
+  accountSourceId?: string | null;
   visibilityState?: number | null;
 };
 
@@ -195,6 +205,25 @@ export function ItemsPage() {
     currentCurrency?: string;
     rateSourceId?: string;
   } | null>(null);
+  /** The ticked services, and which of their settings is being changed. */
+  const [serviceBulkEdit, setServiceBulkEdit] = useState<{
+    field: keyof typeof SERVICE_BULK_EDITS;
+    rows: ServiceRecord[];
+    clear: () => void;
+  } | null>(null);
+
+  /** The ticked items or services whose income account is being changed. */
+  const [accountBulkEdit, setAccountBulkEdit] = useState<{
+    noun: "item" | "service";
+    rows: Array<{ sourceId: string; accountSourceId?: string | null }>;
+    clear: () => void;
+  } | null>(null);
+  // Empty for someone who can't see the chart of accounts: no column, field or action then.
+  const incomeAccounts = useIncomeAccountOptions();
+  const incomeAccountName = (id: string | null | undefined) => {
+    const label = incomeAccounts.find((o) => o.value === (id ?? ""))?.label ?? "";
+    return (/^Default \((.*)\)$/.exec(label)?.[1] ?? label).trim();
+  };
 
   // Archived and deleted rows too: the Archived / Deleted views filter them here.
   const itemsQuery = useResourceList<ItemRecord>("items", undefined, {
@@ -212,6 +241,13 @@ export function ItemsPage() {
 
   const createService = useCreateResource("services");
   const updateService = useUpdateResource("services");
+  const qc = useQueryClient();
+  /** New Project and Settings read the services every new project starts with from these. */
+  const refreshProjectDefaults = () => {
+    void qc.invalidateQueries({ queryKey: ["business-profile"] });
+    // Settings initializes its form only once, so it must not open with a stale checklist.
+    qc.removeQueries({ queryKey: ["settings"], exact: true });
+  };
   const deleteService = useDeleteResource("services");
 
   // Map tax sourceId -> formatted tax label (e.g. "1" -> "VAT (20%)")
@@ -458,6 +494,7 @@ export function ItemsPage() {
         qty: info.stock === "—" ? "1" : info.stock,
         tax1: row.tax1SourceId ?? null,
         tax2: row.tax2SourceId ?? null,
+        ...(incomeAccounts.length > 0 ? { accountSourceId: row.accountSourceId ?? null } : {}),
         amount: moneyString(info.rate, info.currency),
         currencyCode: info.currency,
         vis_state: VIS_ACTIVE,
@@ -511,12 +548,15 @@ export function ItemsPage() {
         title: copyName,
         description: info.description,
         billable: info.billable,
+        addToProjects: row.addToProjects,
+        ...(incomeAccounts.length > 0 ? { accountSourceId: row.accountSourceId ?? null } : {}),
         tax1: info.tax1,
         tax2: info.tax2,
         rate: moneyString(info.rate, info.currency),
         currencyCode: info.currency,
       });
       toast(`Duplicated service "${info.name}"`, "success");
+      if (row.addToProjects) refreshProjectDefaults();
     } catch (e) {
       toast(`Couldn't duplicate "${info.name}": ${errMsg(e)}`, "error");
     }
@@ -537,6 +577,20 @@ export function ItemsPage() {
       toast(`Couldn't delete "${info.name}": ${errMsg(e)}`, "error");
     }
   };
+
+  const incomeAccountColumn = <T extends { accountSourceId?: string | null }>(): ListColumn<T>[] =>
+    incomeAccounts.length === 0
+      ? []
+      : [
+          {
+            key: "incomeAccount",
+            header: "Income Account",
+            sortable: true,
+            width: "16%",
+            sortValue: (r) => incomeAccountName(r.accountSourceId).toLowerCase(),
+            render: (r) => incomeAccountName(r.accountSourceId),
+          },
+        ];
 
   const itemColumns: ListColumn<ItemRecord>[] = [
     {
@@ -579,6 +633,7 @@ export function ItemsPage() {
         );
       },
     },
+    ...incomeAccountColumn<ItemRecord>(),
     {
       key: "stock",
       header: "Current Stock",
@@ -654,7 +709,7 @@ export function ItemsPage() {
       key: "name",
       header: "Name",
       sortable: true,
-      width: "28%",
+      width: "26%",
       sortValue: (s) => extractService(s).name.toLowerCase(),
       render: (s) => {
         const info = extractService(s);
@@ -674,7 +729,7 @@ export function ItemsPage() {
       key: "description",
       header: "Description",
       sortable: true,
-      width: "28%",
+      width: "20%",
       sortValue: (s) => extractService(s).description.toLowerCase(),
       render: (s) => {
         const info = extractService(s);
@@ -685,11 +740,12 @@ export function ItemsPage() {
         );
       },
     },
+    ...incomeAccountColumn<ServiceRecord>(),
     {
       key: "billable",
       header: "Billable",
       sortable: true,
-      width: "14%",
+      width: "13%",
       sortValue: (s) => (extractService(s).billable ? 1 : 0),
       render: (s) => {
         const { billable } = extractService(s);
@@ -697,9 +753,17 @@ export function ItemsPage() {
       },
     },
     {
+      key: "addToProjects",
+      header: "Add to Projects",
+      sortable: true,
+      width: "14%",
+      sortValue: (s) => (s.addToProjects ? 1 : 0),
+      render: (s) => (s.addToProjects ? "Always" : <span className="faint">—</span>),
+    },
+    {
       key: "taxes",
       header: "Taxes",
-      width: "14%",
+      width: "11%",
       render: (s) => {
         const { taxesText } = extractService(s);
         return taxesText === "—" ? (
@@ -729,7 +793,9 @@ export function ItemsPage() {
             >
               {money(rate, currency)}
             </span>
-            <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>/ hr</span>
+            <span style={{ fontSize: 11.5, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+              / hr
+            </span>
           </div>
         );
       },
@@ -789,11 +855,41 @@ export function ItemsPage() {
   const itemBulkActions = buildBulkActions<ItemRecord>("item", setItemVisibility, (id) =>
     deleteItem.mutateAsync(id),
   );
-  const serviceBulkActions = buildBulkActions<ServiceRecord>(
-    "service",
-    setServiceVisibility,
-    (id) => deleteService.mutateAsync(id),
-  );
+  const serviceBulkActions: BulkAction<ServiceRecord>[] = [
+    ...buildBulkActions<ServiceRecord>("service", setServiceVisibility, (id) =>
+      deleteService.mutateAsync(id),
+    ),
+  ];
+  // FreshBooks: More → Change Billable, Change Add to Projects.
+  if (statusFilter !== "deleted")
+    serviceBulkActions.unshift(
+      {
+        label: "Change Billable",
+        icon: <CircleDollarSign size={13} />,
+        onClick: (rows, clear) => setServiceBulkEdit({ field: "billable", rows, clear }),
+      },
+      {
+        label: "Change Add to Projects",
+        icon: <FolderPlus size={13} />,
+        onClick: (rows, clear) => setServiceBulkEdit({ field: "addToProjects", rows, clear }),
+      },
+    );
+
+  // FreshBooks: More → Change Income Account, on both lists.
+  if (statusFilter !== "deleted" && incomeAccounts.length > 0) {
+    const change = {
+      label: "Change Income Account",
+      icon: <Landmark size={13} />,
+    };
+    itemBulkActions.unshift({
+      ...change,
+      onClick: (rows, clear) => setAccountBulkEdit({ noun: "item", rows, clear }),
+    });
+    serviceBulkActions.unshift({
+      ...change,
+      onClick: (rows, clear) => setAccountBulkEdit({ noun: "service", rows, clear }),
+    });
+  }
 
   const handleExportCsv = () => {
     if (tab === "items") {
@@ -1202,6 +1298,66 @@ export function ItemsPage() {
         />
       )}
 
+      {serviceBulkEdit && (
+        <ServiceBulkEditModal
+          field={serviceBulkEdit.field}
+          count={serviceBulkEdit.rows.length}
+          initial={
+            serviceBulkEdit.field === "billable"
+              ? extractService(serviceBulkEdit.rows[0]).billable
+              : Boolean(serviceBulkEdit.rows[0].addToProjects)
+          }
+          onClose={() => setServiceBulkEdit(null)}
+          onSave={async (on) => {
+            const { field, rows, clear } = serviceBulkEdit;
+            const res = await forEachRow(rows, (s) =>
+              updateService.mutateAsync({ sourceId: s.sourceId, body: { [field]: on } }),
+            );
+            if (res.ok) toast(SERVICE_BULK_EDITS[field].done(res.ok, on), "success");
+            if (res.ok && field === "addToProjects") refreshProjectDefaults();
+            if (res.failed)
+              toast(
+                `${res.failed} service(s) couldn't be changed: ${res.firstError ?? "unknown error"}`,
+                "error",
+              );
+            if (res.ok) clear();
+            setServiceBulkEdit(null);
+          }}
+        />
+      )}
+
+      {accountBulkEdit && (
+        <IncomeAccountBulkEditModal
+          noun={accountBulkEdit.noun}
+          count={accountBulkEdit.rows.length}
+          initial={accountBulkEdit.rows[0].accountSourceId ?? ""}
+          options={incomeAccounts}
+          onClose={() => setAccountBulkEdit(null)}
+          onSave={async (accountSourceId) => {
+            const { noun, rows, clear } = accountBulkEdit;
+            const update = noun === "item" ? updateItem : updateService;
+            const res = await forEachRow(rows, (r) =>
+              update.mutateAsync({
+                sourceId: r.sourceId,
+                body: { accountSourceId: accountSourceId || null },
+              }),
+            );
+            if (res.ok)
+              toast(
+                `Changed the income account of ${res.ok} ${noun}(s) to ${incomeAccountName(accountSourceId)}`,
+                "success",
+              );
+            if (res.failed)
+              toast(
+                `${res.failed} ${noun}(s) couldn't be changed: ${res.firstError ?? "unknown error"}`,
+                "error",
+              );
+            if (res.ok) clear();
+            setAccountBulkEdit(null);
+          }}
+        />
+      )}
+
       {/* New / Edit Service Modal (persists to /api/resources/services AND /api/resources/serviceRates) */}
       {serviceModalState && (
         <ServiceFormModal
@@ -1210,6 +1366,7 @@ export function ItemsPage() {
           initialRate={serviceModalState.currentRate}
           initialCurrency={serviceModalState.currentCurrency}
           rateSourceId={serviceModalState.rateSourceId}
+          incomeAccounts={incomeAccounts}
           taxOptions={(taxesQuery.data ?? []).map((t) => {
             const raw = (t.rawJson ?? {}) as Raw;
             const name = String((t as any).name ?? raw.name ?? t.title ?? t.sourceId);
@@ -1227,6 +1384,8 @@ export function ItemsPage() {
                   title: values.name,
                   description: values.description,
                   billable: values.billable,
+                  addToProjects: values.addToProjects,
+                  ...(values.accountSourceId ? { accountSourceId: values.accountSourceId } : {}),
                   tax1: values.tax1,
                   tax2: values.tax2,
                   rate,
@@ -1248,6 +1407,7 @@ export function ItemsPage() {
                 });
                 toast(`Service "${values.name}" updated`, "success");
               }
+              if (values.addToProjects !== opened.addToProjects) refreshProjectDefaults();
               setServiceModalState(null);
             } catch (e) {
               toast(`Couldn't save service: ${errMsg(e)}`, "error");
@@ -1259,12 +1419,135 @@ export function ItemsPage() {
   );
 }
 
+/** The service settings that Bulk Actions change for every ticked service. */
+const SERVICE_BULK_EDITS = {
+  billable: {
+    title: "Change Billable",
+    label: (these: string) => `Mark hours tracked against ${these} as billable to clients`,
+    note: "This applies to new time. Hours already logged don't change.",
+    done: (n: number, on: boolean) =>
+      `Marked ${n} service(s) as ${on ? "Billable" : "Non-Billable"}`,
+  },
+  addToProjects: {
+    title: "Change Add to Projects",
+    label: (these: string) => `Automatically add ${these} to all new projects`,
+    note: "This applies to new projects. Projects you already have don't change.",
+    done: (n: number, on: boolean) =>
+      on ? `New projects will start with ${n} service(s)` : `Took ${n} service(s) off new projects`,
+  },
+};
+
+function ServiceBulkEditModal({
+  field,
+  count,
+  initial,
+  onClose,
+  onSave,
+}: {
+  field: keyof typeof SERVICE_BULK_EDITS;
+  count: number;
+  initial: boolean;
+  onClose: () => void;
+  onSave: (on: boolean) => Promise<void>;
+}) {
+  const [on, setOn] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const text = SERVICE_BULK_EDITS[field];
+  return (
+    <Modal
+      title={text.title}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving}
+            onClick={() => {
+              setSaving(true);
+              void onSave(on);
+            }}
+          >
+            {saving ? "Saving…" : `Update ${count} ${count === 1 ? "Service" : "Services"}`}
+          </button>
+        </>
+      }
+    >
+      <Toggle
+        checked={on}
+        onChange={setOn}
+        label={text.label(count === 1 ? "this service" : "these services")}
+      />
+      <p className="muted" style={{ marginBottom: 0 }}>
+        {text.note}
+      </p>
+    </Modal>
+  );
+}
+
+/** Bulk Actions → Change Income Account, for items and services. */
+function IncomeAccountBulkEditModal({
+  noun,
+  count,
+  initial,
+  options,
+  onClose,
+  onSave,
+}: {
+  noun: "item" | "service";
+  count: number;
+  initial: string;
+  options: Option[];
+  onClose: () => void;
+  onSave: (accountSourceId: string) => Promise<void>;
+}) {
+  const [value, setValue] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const label = noun === "item" ? "Item" : "Service";
+  return (
+    <Modal
+      title="Change Income Account"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving}
+            onClick={() => {
+              setSaving(true);
+              void onSave(value);
+            }}
+          >
+            {saving ? "Saving…" : `Update ${count} ${count === 1 ? label : `${label}s`}`}
+          </button>
+        </>
+      }
+    >
+      <Field label="Income Account">
+        <Select value={value} options={options} onChange={setValue} />
+      </Field>
+      <p className="muted" style={{ marginBottom: 0 }}>
+        This applies to new invoice lines. Invoices you already have don't change.
+      </p>
+    </Modal>
+  );
+}
+
 type ServiceValues = {
   name: string;
   description: string;
   rate: string;
   currency: string;
   billable: boolean;
+  addToProjects: boolean;
+  accountSourceId: string;
   tax1: string;
   tax2: string;
 };
@@ -1275,6 +1558,7 @@ function ServiceFormModal({
   initialRate = "0.00",
   initialCurrency = defaultCurrency(),
   taxOptions,
+  incomeAccounts,
   onClose,
   onSave,
 }: {
@@ -1284,6 +1568,7 @@ function ServiceFormModal({
   initialCurrency?: string;
   rateSourceId?: string;
   taxOptions: Option[];
+  incomeAccounts: Option[];
   onClose: () => void;
   onSave: (values: ServiceValues, opened: ServiceValues) => Promise<void>;
 }) {
@@ -1302,6 +1587,8 @@ function ServiceFormModal({
         ? Boolean(raw.billable)
         : true,
   );
+  const [addToProjects, setAddToProjects] = useState(Boolean(service?.addToProjects));
+  const [accountSourceId, setAccountSourceId] = useState(service?.accountSourceId ?? "");
   const initialTax1 = String((service as any)?.tax1 ?? raw.tax1 ?? "");
   const initialTax2 = String((service as any)?.tax2 ?? raw.tax2 ?? "");
   const [tax1, setTax1] = useState(initialTax1 && initialTax1 !== "0" ? initialTax1 : "");
@@ -1325,6 +1612,8 @@ function ServiceFormModal({
     rate: rate || "0.00",
     currency,
     billable,
+    addToProjects,
+    accountSourceId,
     tax1,
     tax2,
   };
@@ -1416,11 +1705,27 @@ function ServiceFormModal({
               }}
             />
           </Field>
+          {incomeAccounts.length > 0 && (
+            <Field label="Income Account" full>
+              <Select
+                value={accountSourceId}
+                options={incomeAccounts}
+                onChange={setAccountSourceId}
+              />
+            </Field>
+          )}
           <Field label="Billable Service" full>
             <Toggle
               checked={billable}
               onChange={setBillable}
               label="Mark hours tracked against this service as billable to clients"
+            />
+          </Field>
+          <Field label="Add to Projects" full>
+            <Toggle
+              checked={addToProjects}
+              onChange={setAddToProjects}
+              label="Automatically add this service to all new projects"
             />
           </Field>
         </div>

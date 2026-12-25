@@ -240,6 +240,17 @@ function assertNewServiceAllowed(ctx: OpContext, body: Record<string, unknown>):
     );
 }
 
+/** An item's or service's income account is a posting rule too (see the expense categories below). */
+function assertIncomeAccountAllowed(
+  ctx: OpContext,
+  body: Record<string, unknown>,
+  existing?: Record<string, unknown>,
+): void {
+  const sent = body.accountSourceId !== undefined ? body.accountSourceId : body.account_source_id;
+  if (sent !== undefined && (stringOrNull(sent) || null) !== (existing?.accountSourceId ?? null))
+    requirePermission(ctx, "POST", "/api/resources/journalEntryAccounts");
+}
+
 /**
  * An expense category's ledger account and its Cost of Goods Sold flag decide where its expenses
  * post, for the whole business: changing either needs the chart of accounts, as a bank account's
@@ -1092,6 +1103,7 @@ async function createResource(ctx: OpContext, input: z.infer<typeof CreateResour
   if (resource === "expenses") assertReceiptAllowed(ctx, body);
   if (resource === "services") assertNewServiceAllowed(ctx, body);
   if (resource === "expenseCategories") assertExpenseCategoryPostingAllowed(ctx, body);
+  if (resource === "items" || resource === "services") assertIncomeAccountAllowed(ctx, body);
   const sendClientInvite = resource === "projects" && takeSendClientInvite(body, ctx);
   // Duplicate Project (#615): the copy keeps the source's settings, team and team rates.
   const duplicateOf = resource === "projects" ? takeDuplicateOf(ctx, body) : null;
@@ -1260,6 +1272,8 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
   if (resource === "expenses") assertReceiptAllowed(ctx, body);
   if (resource === "expenseCategories")
     assertExpenseCategoryPostingAllowed(ctx, body, existing as Record<string, unknown>);
+  if (resource === "items" || resource === "services")
+    assertIncomeAccountAllowed(ctx, body, existing as Record<string, unknown>);
   if (resource === "projects") {
     assertProjectClientExists(db, body, existing as Record<string, unknown>);
     checkProjectManager(ctx, body, existing as Record<string, unknown>);
@@ -1715,7 +1729,7 @@ export const ACTION_RESOURCES: Record<string, readonly string[]> = {
   // Documents the app emails, as POST /api/emails/send does for them.
   send_by_email: ["invoices", "estimates", "creditNotes"],
   share_link: ["invoices", "estimates"],
-  mark_sent: ["invoices", "estimates"],
+  mark_sent: ["invoices", "estimates", "creditNotes"],
   accept: ["estimates"],
   decline: ["estimates"],
   convert_to_invoice: ["estimates"],
@@ -1736,6 +1750,7 @@ export const ACTION_RESOURCES: Record<string, readonly string[]> = {
   generate_now: ["recurringProfiles"],
   invoice_excess: ["retainers"],
   mark_unbilled: ["timeEntries"],
+  apply_to_retainer: ["timeEntries"],
   copy_previous_week: ["timeEntries"],
   send_reminder: ["invoices"],
   link_bill: ["billPayments"],
@@ -1776,6 +1791,7 @@ export const KNOWN_ACTIONS = new Set([
   "generate_now",
   "invoice_excess",
   "mark_unbilled",
+  "apply_to_retainer",
   // Time Tracking → Week → Copy Previous Week (src/server/repositories/time-copy.ts).
   "copy_previous_week",
   // A one-off late-payment reminder (src/server/reminders).
@@ -1941,7 +1957,8 @@ export const action = defineOp({
     if (
       (input.action === "mark_billed" ||
         input.action === "generate_invoice" ||
-        input.action === "mark_unbilled") &&
+        input.action === "mark_unbilled" ||
+        input.action === "apply_to_retainer") &&
       Array.isArray(body.timeEntryIds ?? body.sourceIds)
     ) {
       // Time entry ids, whichever record the action is on (a project's generate_invoice too).
@@ -2112,12 +2129,17 @@ export const action = defineOp({
         (input.action === "resolve_duplicate" &&
           Boolean(body.archive ?? body.resolution === "archive"))) &&
       Number((existing as Record<string, unknown> | undefined)?.visibilityState ?? 0) === 1;
+    // Imported credits can have a display status different from the ledger's v3Status.
+    const doc = existing as Parameters<typeof isDraftInvoice>[0];
+    const postsDraft =
+      (resource === "invoices" && isDraftInvoice(doc)) ||
+      (resource === "creditNotes" &&
+        (doc.v3Status?.toLowerCase() === "draft" || doc.status?.toLowerCase() === "draft"));
+    const creditSent = resource === "creditNotes" && input.action === "mark_sent";
     if (
-      LOCKED_PERIOD_ACTIONS.has(input.action) ||
+      (LOCKED_PERIOD_ACTIONS.has(input.action) && !(creditSent && !postsDraft)) ||
       archivesDeleted ||
-      (DRAFT_POSTING_ACTIONS.has(input.action) &&
-        resource === "invoices" &&
-        isDraftInvoice(existing as Parameters<typeof isDraftInvoice>[0]))
+      (DRAFT_POSTING_ACTIONS.has(input.action) && postsDraft)
     )
       assertTransactionUnlocked(ctx.db, resource, input.sourceId);
     // The document's attachments go with the email, like FreshBooks includes them with the PDF.
