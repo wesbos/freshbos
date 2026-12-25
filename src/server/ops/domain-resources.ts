@@ -1730,7 +1730,7 @@ export const ACTION_RESOURCES: Record<string, readonly string[]> = {
   // Documents the app emails, as POST /api/emails/send does for them.
   send_by_email: ["invoices", "estimates", "creditNotes"],
   share_link: ["invoices", "estimates"],
-  mark_sent: ["invoices", "estimates"],
+  mark_sent: ["invoices", "estimates", "creditNotes"],
   accept: ["estimates"],
   decline: ["estimates"],
   convert_to_invoice: ["estimates"],
@@ -1751,6 +1751,7 @@ export const ACTION_RESOURCES: Record<string, readonly string[]> = {
   generate_now: ["recurringProfiles"],
   invoice_excess: ["retainers"],
   mark_unbilled: ["timeEntries"],
+  apply_to_retainer: ["timeEntries"],
   copy_previous_week: ["timeEntries"],
   send_reminder: ["invoices"],
   link_bill: ["billPayments"],
@@ -1791,6 +1792,7 @@ export const KNOWN_ACTIONS = new Set([
   "generate_now",
   "invoice_excess",
   "mark_unbilled",
+  "apply_to_retainer",
   // Time Tracking → Week → Copy Previous Week (src/server/repositories/time-copy.ts).
   "copy_previous_week",
   // A one-off late-payment reminder (src/server/reminders).
@@ -1956,7 +1958,8 @@ export const action = defineOp({
     if (
       (input.action === "mark_billed" ||
         input.action === "generate_invoice" ||
-        input.action === "mark_unbilled") &&
+        input.action === "mark_unbilled" ||
+        input.action === "apply_to_retainer") &&
       Array.isArray(body.timeEntryIds ?? body.sourceIds)
     ) {
       // Time entry ids, whichever record the action is on (a project's generate_invoice too).
@@ -2127,12 +2130,17 @@ export const action = defineOp({
         (input.action === "resolve_duplicate" &&
           Boolean(body.archive ?? body.resolution === "archive"))) &&
       Number((existing as Record<string, unknown> | undefined)?.visibilityState ?? 0) === 1;
+    // Imported credits can have a display status different from the ledger's v3Status.
+    const doc = existing as Parameters<typeof isDraftInvoice>[0];
+    const postsDraft =
+      (resource === "invoices" && isDraftInvoice(doc)) ||
+      (resource === "creditNotes" &&
+        (doc.v3Status?.toLowerCase() === "draft" || doc.status?.toLowerCase() === "draft"));
+    const creditSent = resource === "creditNotes" && input.action === "mark_sent";
     if (
-      LOCKED_PERIOD_ACTIONS.has(input.action) ||
+      (LOCKED_PERIOD_ACTIONS.has(input.action) && !(creditSent && !postsDraft)) ||
       archivesDeleted ||
-      (DRAFT_POSTING_ACTIONS.has(input.action) &&
-        resource === "invoices" &&
-        isDraftInvoice(existing as Parameters<typeof isDraftInvoice>[0]))
+      (DRAFT_POSTING_ACTIONS.has(input.action) && postsDraft)
     )
       assertTransactionUnlocked(ctx.db, resource, input.sourceId);
     // The document's attachments go with the email, like FreshBooks includes them with the PDF.

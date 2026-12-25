@@ -54,7 +54,8 @@ import {
 } from "../lib/format";
 import { useBusinessProfile, useToday } from "../lib/business";
 import { FeedbackModal } from "../components/feedback-modal";
-import { projectsForClient } from "./ops/projects";
+import { entryIsLocked, entryOnRetainer, projectsForClient } from "./ops/projects";
+import { useTimeEntryBulkActions } from "./ops/time-entry-bulk-actions";
 import { GenerateInvoiceModal } from "./ops/generate-invoice-modal";
 import { useCanRequest } from "../lib/can";
 import {
@@ -78,7 +79,7 @@ import {
   startEndToEntry,
 } from "../../shared/time-entry-times";
 import { isFlatRateProject } from "../../shared/time-rates";
-import { noServiceLabel, servicesForProject } from "./ops/project-services";
+import { noServiceLabel, serviceIsBillable, servicesForProject } from "./ops/project-services";
 import { CalendarButton, DatePicker } from "../components/date-input";
 import { rangePresetOptions, TIME_RANGE_PRESETS } from "../../shared/report-presets";
 
@@ -133,18 +134,6 @@ function entryIdentityId(e: GenericRow): string {
 function entryIsBilled(e: GenericRow): boolean {
   const r = entryRaw(e);
   return Boolean(entryCols(e).billed ?? r.billed) || e.status === "billed";
-}
-
-/** Time applied to a retainer: billed by the retainer's fee, not on an invoice, so still editable. */
-function entryOnRetainer(e: GenericRow): boolean {
-  const r = entryRaw(e);
-  const row = e as Raw;
-  return Boolean(row.retainerId ?? r.retainer_id) && !(row.invoiceSourceId ?? r.invoice_id);
-}
-
-/** Billed on an invoice (or by hand): locked against edits and deletes. */
-function entryIsLocked(e: GenericRow): boolean {
-  return entryIsBilled(e) && !entryOnRetainer(e);
 }
 
 /** Billed on an invoice: service and note stay editable while billed fields stay locked. */
@@ -554,8 +543,6 @@ export function TimeTrackingPage() {
     () =>
       canInvoiceAtOpen && (generateParam === 1 || generateParam === "1" || generateParam === true),
   );
-  /** Entries picked in the All view: the modal bills exactly these. */
-  const [genSelectedIds, setGenSelectedIds] = useState<string[] | null>(null);
   const [copyingWeek, setCopyingWeek] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
 
@@ -657,9 +644,11 @@ export function TimeTrackingPage() {
 
   /**
    * FreshBooks: time for an internal client (none) or on a flat-rate project starts Non-Billable;
-   * client time on an hourly project starts Billable. The checkbox can still change it.
+   * client time on an hourly project starts Billable, unless its service is Non-Billable. The
+   * checkbox can still change it.
    */
-  const defaultBillable = (clientId: string, projectId: string): boolean => {
+  const defaultBillable = (clientId: string, projectId: string, serviceId: string): boolean => {
+    if (!serviceIsBillable(servicesQuery.data, serviceId)) return false;
     const proj = projectId ? projectMap.get(projectId) : undefined;
     if (
       proj &&
@@ -899,13 +888,14 @@ export function TimeTrackingPage() {
   const timerFromEntry = (e: GenericRow, resume: boolean) => {
     setPlayMenuFor(null);
     const projectId = entryProjectId(e);
+    const serviceId = entryServiceId(e);
     const preset = {
       // The project's client now, if it moved since this time was logged (#682).
       clientSourceId: (projectId && projectClientId(projectId)) || entryClientId(e),
       projectSourceId: projectId,
-      serviceSourceId: entryServiceId(e),
+      serviceSourceId: serviceId,
       note: entryNote(e),
-      billable: entryIsBillable(e),
+      billable: entryIsBillable(e) && (resume || serviceIsBillable(servicesQuery.data, serviceId)),
     };
     openFloatingTimer(
       true,
@@ -1116,7 +1106,9 @@ export function TimeTrackingPage() {
                 const keepProject = !(cid && newProjectId && projectClientId(newProjectId) !== cid);
                 if (!keepProject) setNewProjectId("");
                 if (!billableByHand)
-                  setNewBillable(defaultBillable(cid, keepProject ? newProjectId : ""));
+                  setNewBillable(
+                    defaultBillable(cid, keepProject ? newProjectId : "", newServiceId),
+                  );
               }}
             />
           </div>
@@ -1129,7 +1121,8 @@ export function TimeTrackingPage() {
               disabled={billedLocked}
               onChange={(e) => {
                 setNewProjectId(e.target.value);
-                if (!billableByHand) setNewBillable(defaultBillable(newClientId, e.target.value));
+                if (!billableByHand)
+                  setNewBillable(defaultBillable(newClientId, e.target.value, newServiceId));
               }}
             >
               <option value="">No project</option>
@@ -1146,7 +1139,11 @@ export function TimeTrackingPage() {
               id="time-entry-service"
               className="select"
               value={newServiceId}
-              onChange={(e) => setNewServiceId(e.target.value)}
+              onChange={(e) => {
+                setNewServiceId(e.target.value);
+                if (!billableByHand && !billedLocked)
+                  setNewBillable(defaultBillable(newClientId, newProjectId, e.target.value));
+              }}
             >
               <option value="">{noServiceLabel(servicesQuery)}</option>
               {servicesForProject(
@@ -1455,11 +1452,11 @@ export function TimeTrackingPage() {
           projectSourceId: row.projectId || null,
           serviceSourceId: row.serviceId || null,
           duration: newSec,
-          // A row's new day follows its other days (a Non-Billable row stays Non-Billable). A new
-          // row: client work is billable; internal time (no client) and flat-rate projects are not.
+          // Follow the row's other days unless the service is now Non-Billable.
           billable: rowEntries.length
-            ? rowEntries.some(entryIsBillable)
-            : defaultBillable(row.clientId, row.projectId),
+            ? serviceIsBillable(servicesQuery.data, row.serviceId) &&
+              rowEntries.some(entryIsBillable)
+            : defaultBillable(row.clientId, row.projectId, row.serviceId),
           billed: false,
           isLogged: true,
           note: "",
@@ -1706,7 +1703,7 @@ export function TimeTrackingPage() {
   // unbilled time and expenses. Creating an invoice needs the Invoices module (employees and
   // contractors don't have it).
   const canInvoice = useSession().state?.permissions.modules.invoices === true;
-  const openGenerateModal = (selectedIds?: string[]) => {
+  const openGenerateModal = () => {
     if (!canInvoice) {
       toast(
         "Your role can't create invoices. Ask an owner or admin to invoice this time.",
@@ -1714,9 +1711,12 @@ export function TimeTrackingPage() {
       );
       return;
     }
-    setGenSelectedIds(selectedIds && selectedIds.length > 0 ? selectedIds : null);
     setShowGenerateModal(true);
   };
+  const { bulkActions, bulkDialogs } = useTimeEntryBulkActions(
+    entriesQuery.dataUpdatedAt,
+    generateClientId,
+  );
 
   return (
     <>
@@ -3084,128 +3084,7 @@ export function TimeTrackingPage() {
               match: (e, val) => entryProjectId(e) === val,
             },
           ]}
-          bulkActions={[
-            {
-              label: "Mark as Billed",
-              icon: <CheckCircle2 size={13} />,
-              onClick: async (selected, clear) => {
-                const ids = selected.filter((e) => !entryIsBilled(e)).map((e) => e.sourceId);
-                if (!ids.length) {
-                  toast("The selected entries are already billed", "error");
-                  return;
-                }
-                // One request: the server marks all of them or none (Non-Billable time can't be).
-                try {
-                  const res = await apiSend<{ ok: boolean; error?: string }>(
-                    `/api/resources/timeEntries/${encodeURIComponent(ids[0])}/actions/mark_billed`,
-                    "POST",
-                    { timeEntryIds: ids },
-                  );
-                  if (!res.ok) throw new Error(res.error || "Couldn't mark the entries as billed");
-                  toast(
-                    `Marked ${ids.length} time ${ids.length === 1 ? "entry" : "entries"} as Billed`,
-                    "success",
-                  );
-                } catch (err) {
-                  toast(err instanceof Error ? err.message : String(err), "error");
-                } finally {
-                  await qc.invalidateQueries({ queryKey: ["resources"] });
-                  await invalidateFinancialViews(qc);
-                  clear();
-                }
-              },
-            },
-            {
-              // Undo "Mark as Billed". Time on an invoice is released by removing it from the invoice.
-              label: "Mark as Unbilled",
-              icon: <CheckCircle2 size={13} />,
-              onClick: async (selected, clear) => {
-                const ids = selected.filter((e) => entryIsBilled(e)).map((e) => e.sourceId);
-                if (!ids.length) {
-                  toast("None of the selected entries are billed", "error");
-                  return;
-                }
-                try {
-                  const res = await apiSend<{ ok: boolean; error?: string }>(
-                    `/api/resources/timeEntries/${encodeURIComponent(ids[0])}/actions/mark_unbilled`,
-                    "POST",
-                    { timeEntryIds: ids },
-                  );
-                  if (!res.ok)
-                    throw new Error(res.error || "Couldn't mark the entries as unbilled");
-                  toast(
-                    `Marked ${ids.length} time ${ids.length === 1 ? "entry" : "entries"} as Unbilled`,
-                    "success",
-                  );
-                } catch (err) {
-                  toast(err instanceof Error ? err.message : String(err), "error");
-                } finally {
-                  await qc.invalidateQueries({ queryKey: ["resources"] });
-                  await invalidateFinancialViews(qc);
-                  clear();
-                }
-              },
-            },
-            {
-              label: "Generate Invoice",
-              icon: <FilePlus size={13} />,
-              onClick: (selected, clear) => {
-                // Bill exactly the selected entries.
-                clear();
-                openGenerateModal(selected.map((e) => e.sourceId));
-              },
-            },
-            ...(can("DELETE", "/api/resources/timeEntries/_")
-              ? [
-                  {
-                    label: "Delete",
-                    icon: <Trash2 size={13} />,
-                    danger: true,
-                    onClick: async (selected: GenericRow[], clear: () => void) => {
-                      const billed = selected.filter((e) => entryIsLocked(e)).length;
-                      const others = selected.filter(
-                        (e) => !entryIsLocked(e) && !mayDelete(e),
-                      ).length;
-                      const deletable = selected.filter((e) => rightsOf(e).canDelete);
-                      if (deletable.length === 0) {
-                        toast(
-                          others
-                            ? "You can only delete your own time entries."
-                            : "Billed time can't be deleted. Remove it from its invoice first.",
-                          "error",
-                        );
-                        return;
-                      }
-                      if (
-                        !window.confirm(
-                          `Delete ${deletable.length} time entries? This cannot be undone.${billed ? ` ${billed} billed ${billed === 1 ? "entry is" : "entries are"} kept.` : ""}`,
-                        )
-                      )
-                        return;
-                      let failed = 0;
-                      for (const e of deletable) {
-                        try {
-                          await deleteEntry.mutateAsync(e.sourceId);
-                        } catch {
-                          failed++;
-                        }
-                      }
-                      if (failed)
-                        toast(
-                          `${failed} of ${deletable.length} entries could not be deleted`,
-                          "error",
-                        );
-                      else
-                        toast(
-                          `Deleted ${deletable.length} time entries${billed ? `; ${billed} billed kept` : ""}`,
-                          "success",
-                        );
-                      clear();
-                    },
-                  },
-                ]
-              : []),
-          ]}
+          bulkActions={bulkActions}
           onDeleteRow={
             can("DELETE", "/api/resources/timeEntries/_")
               ? async (e) => {
@@ -3238,14 +3117,12 @@ export function TimeTrackingPage() {
         />
       )}
 
+      {bulkDialogs}
+
       {showGenerateModal && (
         <GenerateInvoiceModal
-          onClose={() => {
-            setShowGenerateModal(false);
-            setGenSelectedIds(null);
-          }}
+          onClose={() => setShowGenerateModal(false)}
           baseCurrency={baseCurrency}
-          selectedIds={genSelectedIds}
           clientId={generateClientId}
           refreshKey={entriesQuery.dataUpdatedAt}
         />
