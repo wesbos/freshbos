@@ -7,9 +7,10 @@ import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { BosBooksClient } from "./client";
 import type { ClientOptions } from "./client";
+import { main } from "./index";
 import { ExitCode } from "./types";
 
 const baseUrl = "https://books.example.com";
@@ -261,7 +262,7 @@ describe("CLI request deadline and retries", () => {
       const restore = setGlobalProxyFromEnv({ https_proxy: `http://localhost:${proxy.port}` });
       try {
         for (const message of await messages("https://books.example.com")) {
-          expect(message).toContain("Network error");
+          expect(message).toMatch(/Network error.*407/);
           expect(message).not.toContain("may have been made");
         }
       } finally {
@@ -273,6 +274,48 @@ describe("CLI request deadline and retries", () => {
     } finally {
       for (const { server } of [drops, hangs, proxy]) server.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says that a file may be too large when the server stops reading it", async () => {
+    const code = "EPIPE";
+    const refused = Object.assign(new Error("write EPIPE"), { code, syscall: "write" });
+    const client = new BosBooksClient({
+      baseUrl,
+      fetchImpl: async () => {
+        throw refused;
+      },
+    });
+    await expect(client.requestJson("POST", "/api/files/upload")).rejects.toThrow(
+      /write EPIPE\. The server closed .* may be too large\. The change may have been made/,
+    );
+  });
+
+  it("ends the process after a timeout even when a connection hangs", async () => {
+    const sockets: Socket[] = [];
+    const server = createTcpServer((socket) => sockets.push(socket));
+    await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+    const { port } = server.address() as AddressInfo;
+    let stderr = "";
+    const flushed = (chunk: unknown, done?: unknown) => {
+      stderr += String(chunk);
+      if (typeof done === "function") done();
+      return true;
+    };
+    vi.stubEnv("BOSBOOKS_CONFIG", path.join(tmpdir(), "bosbooks-none", "config.json"));
+    vi.spyOn(process.stderr, "write").mockImplementation(flushed as typeof process.stderr.write);
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    try {
+      const url = `https://localhost:${port}`;
+      await main(["clients", "list", "--url", url, "--token", "t", "--timeout", "200"]);
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(ExitCode.NETWORK));
+      expect(stderr).toContain("Request timed out");
+    } finally {
+      process.exitCode = undefined;
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      for (const socket of sockets) socket.destroy();
+      server.close();
     }
   });
 

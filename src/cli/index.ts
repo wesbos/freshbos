@@ -195,6 +195,15 @@ function namedCommand(argv: readonly string[], program: Command): Command {
   return command;
 }
 
+function isKnownFlag(arg: string, options: readonly Option[]): boolean {
+  if (!/^-[^-]/.test(arg)) return options.some((o) => o.long === arg);
+  for (const letter of arg.slice(1)) {
+    const option = options.find((o) => o.short === `-${letter}`);
+    if (!option || option.required) return Boolean(option);
+  }
+  return true;
+}
+
 function cleanUsageMessage(message: string, argv: readonly string[], program: Command): string {
   const [, word, suggestion = ""] =
     /^error: unknown command '([\s\S]*?)'(\n[\s\S]*)?$/.exec(message) ?? [];
@@ -202,12 +211,9 @@ function cleanUsageMessage(message: string, argv: readonly string[], program: Co
     const at = argv.indexOf(word);
     const before = argv.slice(Math.max(0, at - 2), at).map((arg) => arg.split("=")[0]!);
     const last = before.at(-1) ?? "";
-    const isKnown = program.options.some(
-      (o) => o.long === last || o.short === last || (o.required && o.short === last.slice(0, 2)),
-    );
     const flag =
-      before.find((arg) => /^--(token|cookie)/.test(arg)) ??
-      (isKnown ? undefined : /^(--[\w-]+|-.)/.exec(last)?.[0]);
+      before.find((arg) => /^(--(token|cookie)|-(token|cookie|password|otp))/.test(arg)) ??
+      (isKnownFlag(last, program.options) ? undefined : /^(--[\w-]+|-.)/.exec(last)?.[0]);
     return flag
       ? `unknown command after ${flag}${suggestion}`
       : `unknown command '${word.split("=")[0]}'${suggestion}`;
@@ -1058,6 +1064,9 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   installPipeHandlers();
   const code = await runCli(argv);
   process.exitCode = code;
+  if (code === ExitCode.NETWORK) {
+    process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));
+  }
 }
 
 function resolveReal(p: string): string {

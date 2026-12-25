@@ -53,7 +53,7 @@ export const configGroup: CommandGroup = {
         if (key) {
           if (!ALLOWED_KEYS.has(key)) {
             throw new CliError(
-              `Unknown config key "${key}". Expected one of: ${[...ALLOWED_KEYS].join(", ")}`,
+              `Unknown config key "${key.split("=")[0]}". Expected one of: ${[...ALLOWED_KEYS].join(", ")}`,
               ExitCode.USAGE,
             );
           }
@@ -101,7 +101,7 @@ export const configGroup: CommandGroup = {
         }
         if (!ALLOWED_KEYS.has(key)) {
           throw new CliError(
-            `Unknown config key "${key}". Expected one of: ${[...ALLOWED_KEYS].join(", ")}`,
+            `Unknown config key "${key.split("=")[0]}". Expected one of: ${[...ALLOWED_KEYS].join(", ")}`,
             ExitCode.USAGE,
           );
         }
@@ -180,7 +180,7 @@ export const configGroup: CommandGroup = {
       async run(ctx) {
         const key = requireArg(ctx, "key");
         if (!ALLOWED_KEYS.has(key)) {
-          throw new CliError(`Unknown config key "${key}"`, ExitCode.USAGE);
+          throw new CliError(`Unknown config key "${key.split("=")[0]}"`, ExitCode.USAGE);
         }
         const out = updateConfig(
           ctx.configPath,

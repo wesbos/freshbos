@@ -389,9 +389,17 @@ function formatNetworkError(err: unknown, url: string): string {
       return `Request timed out reaching ${safeUrl}`;
     }
     const code = networkErrorCode(err);
+    let root: Error = err;
+    while (!code && root.cause instanceof Error) root = root.cause;
     const detail =
-      code && !err.message.includes(code) ? `${err.message} (${code})`.trimStart() : err.message;
-    return `Network error reaching ${safeUrl}: ${detail}`;
+      code && !root.message.includes(code) ? `${root.message} (${code})`.trimStart() : root.message;
+    const refusedBody =
+      (err as NodeJS.ErrnoException).syscall === "write" &&
+      (code === "EPIPE" || code === "ECONNRESET");
+    const hint = refusedBody
+      ? ". The server closed the connection while data was being sent. The file or data may be too large"
+      : "";
+    return `Network error reaching ${safeUrl}: ${detail}${hint}`;
   }
   return `Network error reaching ${safeUrl}: ${String(err)}`;
 }
