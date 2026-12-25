@@ -14415,7 +14415,14 @@ function generateInvoiceFromTime(
  */
 export function unbilledTimeLinesForClient(
   db: DatabaseClient,
-  opts: { clientSourceId: string; currencyCode: string; format: string; through: string },
+  opts: {
+    clientSourceId: string;
+    currencyCode: string;
+    format: string;
+    through: string;
+    /** Other lines already on the invoice: grouped time shares their lines-row byte budget. */
+    extraLines?: Array<Record<string, unknown>>;
+  },
 ): { lines: Array<Record<string, unknown>>; skipped: string[] } {
   const res = generateInvoiceFromTime(
     db,
@@ -14429,6 +14436,7 @@ export function unbilledTimeLinesForClient(
       preview: true,
       skipUnrated: true,
       unbilledLine: true,
+      ...(opts.extraLines ? { extraLines: opts.extraLines } : {}),
     },
     opts.through,
   );

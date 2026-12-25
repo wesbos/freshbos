@@ -16,7 +16,7 @@ import { writeSettingsSection } from "../settings-store";
 import { configureEmailBinding } from "../services/email-service";
 import type { EmailBinding } from "../services/email-service";
 import { createTestApp } from "../test-utils";
-import { dueProfiles, runProfile, templateEmail } from "./recurring";
+import { dueProfiles, runProfile, runRecurringStep, templateEmail } from "./recurring";
 
 let apps: Array<ReturnType<typeof createTestApp>> = [];
 afterEach(() => {
@@ -100,7 +100,7 @@ function setup() {
       .get()!;
   const invoice = (id: string) =>
     any(listResources(t.db, "invoices").find((i: Rec) => i.sourceId === id));
-  const time = (sourceId: string, startedAt: string, hours: number) =>
+  const time = (sourceId: string, startedAt: string, hours: number, note = "") =>
     t.db
       .insert(schema.timeEntries)
       .values({
@@ -111,6 +111,7 @@ function setup() {
         startedAt,
         isLogged: true,
         billable: true,
+        note,
         rawJson: {},
       })
       .run();
@@ -205,6 +206,92 @@ describe("unbilled time and expenses line", () => {
     expect(any(profile(tpl.sourceId).rawJson).unbilled).toBeTruthy();
     updateTypedResource(t.db, "recurringProfiles", tpl.sourceId, { unbilled: null });
     expect(any(profile(tpl.sourceId).rawJson).unbilled).toBeNull();
+  });
+});
+
+describe("a template with grouped unbilled time and very large lines (#1259)", () => {
+  const more = /…and \d+ more entr(y|ies)$/;
+
+  it("shares the invoice's size budget with the template's own lines", async () => {
+    const { t, deps, template, profile, invoice, time } = setup();
+    t.db
+      .insert(schema.projects)
+      .values({
+        sourceId: "p-app",
+        title: "App",
+        clientSourceId: "c-acme",
+        projectType: "hourly_rate",
+        billingMethod: "project_rate",
+        rateAmount: "100",
+        rawJson: {},
+      })
+      .run();
+    const note = "日".repeat(45_000);
+    for (let i = 0; i < 6; i++)
+      time(`te-web-${i}`, `2027-01-${String(i + 1).padStart(2, "0")}T10:00:00`, 1, note);
+    for (let i = 0; i < 6; i++)
+      t.db
+        .insert(schema.timeEntries)
+        .values({
+          sourceId: `te-app-${i}`,
+          projectSourceId: "p-app",
+          clientSourceId: "c-acme",
+          duration: 3600,
+          startedAt: `2027-01-${String(i + 1).padStart(2, "0")}T10:00:00`,
+          isLogged: true,
+          billable: true,
+          note,
+          rawJson: {},
+        })
+        .run();
+    const ownDescription = "甲".repeat(400_000);
+    const tpl = template({
+      lines: [{ name: "Retainer", description: ownDescription, qty: 1, unitCost: 500 }],
+      unbilled: { time: true, expenses: false, format: "grouped" },
+    });
+
+    const [run] = await runProfile(deps, profile(tpl.sourceId), { today: "2027-01-31" });
+    const inv = invoice(run.invoiceSourceId!);
+    expect(inv.lines).toHaveLength(3);
+    expect(inv.lines[0].description).toBe(ownDescription);
+    expect(inv.lines[1].description).toMatch(more);
+    expect(inv.lines[2].description).toMatch(more);
+    expect(inv.lines.slice(1).map((l: Rec) => Number(l.qty))).toEqual([6, 6]);
+    expect(Number(inv.amount)).toBe(1700);
+    const billed = t.db
+      .select()
+      .from(schema.timeEntries)
+      .all()
+      .filter((te) => te.billed);
+    expect(billed).toHaveLength(12);
+  });
+
+  it("reports the template and the size reason when even the summary can't fit", async () => {
+    const { t, deps, template, profile, time } = setup();
+    const today = new Date().toISOString().slice(0, 10);
+    time("te-1", `${today}T10:00:00`, 1, "Logged");
+    // The template itself fits, but leaves no room for even a one-row time summary.
+    const tpl = template({
+      nextDate: today,
+      lines: [{ name: "Retainer", description: "甲".repeat(499_900), qty: 1, unitCost: 500 }],
+      unbilled: { time: true, expenses: false, format: "grouped" },
+    });
+    const events: Array<[string, Rec]> = [];
+    await runRecurringStep({
+      ...deps,
+      recordEvent: (type, _source, payload) => events.push([type, payload]),
+    });
+
+    const errors = events.filter(([type]) => type === "recurring.error").map(([, p]) => p);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ profileSourceId: tpl.sourceId, label: "Globex" });
+    expect(errors[0].message).toMatch(/lines are too large to save.*Shorten a line description/);
+    expect(t.db.select().from(schema.invoices).all()).toHaveLength(0);
+    expect(profile(tpl.sourceId).nextDate).toBe(today);
+    expect(any(profile(tpl.sourceId).rawJson).issue_error).toMatchObject({
+      issueDate: today,
+      message: expect.stringMatching(/lines are too large to save/),
+    });
   });
 });
 

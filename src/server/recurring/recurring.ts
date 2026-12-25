@@ -519,6 +519,7 @@ function unbilledLines(
   deps: Deps,
   profile: Profile,
   issueDate: string,
+  ownLines: Array<Record<string, unknown>>,
 ): { lines: Array<Record<string, unknown>>; skipped: string[] } {
   const u = templateUnbilled(profile.rawJson);
   const clientSourceId = profile.clientSourceId;
@@ -526,16 +527,7 @@ function unbilledLines(
   const skipped: string[] = [];
   if (!u || !clientSourceId) return { lines, skipped };
   const currencyCode = profile.currencyCode ?? loadReportBusinessInfo(deps.db).baseCurrency;
-  if (u.time) {
-    const time = unbilledTimeLinesForClient(deps.db, {
-      clientSourceId,
-      currencyCode,
-      format: u.format,
-      through: issueDate,
-    });
-    lines.push(...time.lines);
-    skipped.push(...time.skipped);
-  }
+  const expenseLines: Array<Record<string, unknown>> = [];
   if (u.expenses) {
     // An expense is the client's when it is assigned to the client or to one of the client's
     // projects (the same rule as the invoice editor's Add Unbilled Time & Expenses).
@@ -549,8 +541,22 @@ function unbilledLines(
          ORDER BY e.date, e.id`,
       )
       .all(clientSourceId, issueDate) as ProjectExpenseRow[];
-    lines.push(...unbilledExpenseLines(rows, currencyCode).lines);
+    expenseLines.push(...unbilledExpenseLines(rows, currencyCode).lines);
   }
+  if (u.time) {
+    // Grouped time shares the lines row's byte budget with the template's own lines and expenses
+    // (#1259), so shortening it here leaves room for them on the invoice.
+    const time = unbilledTimeLinesForClient(deps.db, {
+      clientSourceId,
+      currencyCode,
+      format: u.format,
+      through: issueDate,
+      extraLines: [...ownLines, ...expenseLines],
+    });
+    lines.push(...time.lines);
+    skipped.push(...time.skipped);
+  }
+  lines.push(...expenseLines);
   return { lines, skipped };
 }
 
@@ -614,8 +620,9 @@ async function issueOne(
   let invoice: Record<string, unknown> | undefined;
   let unbilled: ReturnType<typeof unbilledLines>;
   try {
-    unbilled = unbilledLines(deps, profile, issueDate);
-    invoice = createIssuedInvoice(deps, profile, issueDate, locale, fill, unbilled.lines);
+    const ownLines = templateLines(profile, issueDate, locale);
+    unbilled = unbilledLines(deps, profile, issueDate, ownLines);
+    invoice = createIssuedInvoice(deps, profile, issueDate, locale, fill, ownLines, unbilled.lines);
   } catch (err) {
     // Nothing was issued for this date: release it, so it is tried again rather than skipped (#313).
     deps.sqlite
@@ -688,6 +695,7 @@ function createIssuedInvoice(
   issueDate: string,
   locale: string,
   fill: (v: string | null) => string | null,
+  ownLines: Array<Record<string, unknown>>,
   unbilled: Array<Record<string, unknown>>,
 ): Record<string, unknown> | undefined {
   return withStoredAmounts(() =>
@@ -697,7 +705,7 @@ function createIssuedInvoice(
       createDate: issueDate,
       dueDate: addDays(issueDate, dueOffsetDays(deps.db, profile)),
       status: "draft",
-      lines: [...templateLines(profile, issueDate, locale), ...unbilled],
+      lines: [...ownLines, ...unbilled],
       ...discountCopied(profile),
       notes: fill(profile.notes),
       terms: fill(profile.terms),
