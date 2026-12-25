@@ -62,6 +62,10 @@ export const accountingGroup: CommandGroup = {
           number: "subAccountNumber",
           currency: "currencyCode",
         },
+        updateOptions: [
+          { name: "name", type: "string", description: "Sub-account name" },
+          { name: "number", type: "string", description: "Sub-account number" },
+        ],
       }),
     },
     {

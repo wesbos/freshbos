@@ -12,6 +12,7 @@ export const teamGroup: CommandGroup = {
       method: "GET",
       path: "/api/team-members",
       columns: ["sourceId", "fullName", "email", "role", "status"],
+      bulkKeys: ["roles"],
     }),
     endpointCommand({
       name: "get",
@@ -107,10 +108,8 @@ export const notificationsGroup: CommandGroup = {
           type: "boolean",
           description: "Only unread notifications (filter=unread)",
         },
-        { name: "limit", type: "number", description: "Maximum rows" },
-        { name: "offset", type: "number", description: "Row offset" },
       ],
-      queryMap: { limit: "limit", offset: "offset" },
+      paging: { kind: "next", max: 200 },
       queryTransform(ctx, query) {
         if (ctx.options.unread === true) {
           return { ...query, filter: "unread" };

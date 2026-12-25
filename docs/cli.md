@@ -6,7 +6,7 @@ It is built for both humans and coding agents / automation scripts:
 
 - **Fast startup**: prebuilt single-file Node ESM bundle (`dist/cli.mjs`) runs in-process with zero server imports.
 - **Multiple output formats**: `--format table | json | jsonl | csv | ids | raw` (defaults to `table` on a TTY and compact `json` when piped).
-- **Compact by default**: duplicated `rawJson` blobs are stripped unless `--include-raw` is passed; `--fields a,b,c` projects only the columns you need.
+- **Compact by default**: duplicated `rawJson` blobs and page extras (such as `recent` on `invoices list`) are left out unless `--include-raw` is passed; `--fields a,b,c` prints only the fields you need.
 - **Script-safe**: stable exit codes (`0`..`8`), pure JSON errors on stderr when piped, clean `EPIPE` handling for `| head`, bounded retries on transient `GET` errors, request `--timeout`, and `--dry-run` with secret redaction.
 - **Self-discoverable**: `bosbooks commands [group] --format json` outputs a machine-readable catalog of commands, arguments, flags, and API endpoints.
 
@@ -48,11 +48,11 @@ Saved credentials are stored in `~/.config/bosbooks/config.json` with atomic `06
 | `-b, --business <id>`   | `BOSBOOKS_BUSINESS`              | Business ID (`X-BosBooks-Business` header)                                                          |
 | `-p, --profile <name>`  | `BOSBOOKS_PROFILE`               | Named profile in `~/.config/bosbooks/config.json`                                                   |
 | `-f, --format <fmt>`    | `BOSBOOKS_FORMAT`                | `table`, `json`, `jsonl`, `csv`, `ids`, or `raw`                                                    |
-| `--fields <a,b,c>`      | —                                | Project only selected fields (works on lists and single records)                                    |
-| `--include-raw`         | —                                | Keep `rawJson` payloads (stripped by default)                                                       |
+| `--fields <a,b,c>`      | —                                | Print only these fields of a list or record (dotted paths work: `fees.0.amount`)                    |
+| `--include-raw`         | —                                | Keep `rawJson` payloads and page extras such as `recent` (left out by default)                      |
 | `-q, --quiet`           | —                                | Print IDs only (equivalent to `--format ids`)                                                       |
 | `--dry-run`             | —                                | Print redacted HTTP request without executing writes                                                |
-| `-o, --output <path>`   | —                                | Save binary response to file (`-` for stdout)                                                       |
+| `-o, --output <path>`   | —                                | Save the output to a file (`-` for stdout); any command, any format                                 |
 | `-d, --data <json>`     | —                                | Request body JSON string, `@file.json`, or `@-` (stdin)                                             |
 | `--data-file <path>`    | —                                | Read JSON request body from file                                                                    |
 | `-s, --set <k=v>`       | —                                | Set a body field (dotted paths, array indices like `lines.0.unitCost=5`, JSON literals; repeatable) |
@@ -63,7 +63,25 @@ Saved credentials are stored in `~/.config/bosbooks/config.json` with atomic `06
 
 Legacy `FRESHBOS_*` environment variables are also accepted as fallbacks.
 
-Tip: if a flag value starts with `-` (for example `--description "-stock item"`), pass it with `=`: `--description=-stock item`.
+Tip: if a flag value starts with `-` (for example `--description "-stock item"`), pass it with `=`: `--description="-stock item"`.
+
+## Lists, filters and fields
+
+These rules hold for every list command:
+
+- A list returns 30 rows unless you ask for more. When more rows match, one line on stderr says so: `Showing 30 of 94. Use --all for every row.`
+- `--limit` sets the number of rows. `--offset` skips rows. `--page` and `--page-size` do the same by page.
+- `--all` returns every matching row, with the same fields as the normal list. It can't be used with the paging flags. If rows change while the CLI reads them, it starts again once, then fails with exit code `6`.
+- Short fixed lists, such as `team list` and `webhooks list`, have no paging flags and always return everything.
+- A filter flag with a blank value is an error (exit code `2`), so an unset shell variable can't widen a list. On an update, a blank value clears a text field.
+- `payments list --client <id>` and `--invoice <id>` match that exact ID. `--client-or-invoice <text>` searches names and numbers.
+- Field names are camelCase in every format. `--fields` gives the same values in `table`, `csv` and `json`. A name that is in no row gets one warning on stderr.
+
+## Reports
+
+- `bosbooks reports types` lists the reports. Each report accepts only the filters it reads. Any other filter is an error.
+- `table` and `csv` use the column headings of the report page. `json` holds the full report.
+- `reports run audit-log` returns up to 1000 entries. When older entries exist, stderr shows the `--cursor` value for the next page.
 
 ## Common workflows
 
@@ -86,17 +104,20 @@ INV_ID=$(bosbooks invoices create \
 
 bosbooks invoices pdf "$INV_ID" -o invoice.pdf
 
-# Filter and paginate invoices (or fetch every matching row with --all)
+# List every draft invoice of the client as CSV
 bosbooks invoices list --client "$CLIENT_ID" --status draft --all --format csv
 
+# Mark the invoice as sent (no email goes out)
+bosbooks invoices mark-sent "$INV_ID"
+
 # Record a payment with an optimistic balance guard so retries cannot double-pay
-bosbooks payments create \
+PAYMENT_ID=$(bosbooks payments create \
   --invoice "$INV_ID" \
   --amount 2500 \
   --expected-outstanding 2500 \
   --date 2026-04-15 \
   --type "Bank Transfer" \
-  --no-send-notification
+  --no-send-notification -q)
 ```
 
 ### Expenses with 1-step receipt upload
@@ -111,9 +132,17 @@ bosbooks expenses create \
   --receipt ./receipt.pdf
 ```
 
+If the server refuses the expense, the CLI removes the uploaded receipt.
+
 ### Banking and bank reconciliation
 
 ```bash
+# Add the bank account
+BANK_CONN_ID=$(bosbooks banking connections create \
+  --institution "Example Bank" \
+  --account-name "Checking" \
+  --currency USD -q)
+
 # Record a bank deposit (--in) or outflow (--out) without worrying about internal sign conventions
 TX_ID=$(bosbooks banking transactions create \
   --connection "$BANK_CONN_ID" \
@@ -122,8 +151,8 @@ TX_ID=$(bosbooks banking transactions create \
   --currency USD \
   --description "ACME WIRE" -q)
 
-# Match the deposit to payment #1 and complete a reconciliation
-bosbooks banking transactions match "$TX_ID" --type payment --target-id 1
+# Match the deposit to the payment recorded above and complete a reconciliation
+bosbooks banking transactions match "$TX_ID" --type payment --target-id "$PAYMENT_ID"
 REC_ID=$(bosbooks banking reconciliations start \
   --connection "$BANK_CONN_ID" \
   --statement-end 2026-04-30 \

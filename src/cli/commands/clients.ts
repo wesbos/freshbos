@@ -1,19 +1,13 @@
 import type { CommandGroup, OptionSpec } from "../types";
 import {
   archiveLifecycleActions,
-  COMMON_PAGED_LIST_OPTIONS,
+  COMMON_LIST_OPTIONS,
   endpointCommand,
   resourceCrudCommands,
 } from "./crud";
 
 const CLIENT_LIST_OPTIONS: readonly OptionSpec[] = [
-  ...COMMON_PAGED_LIST_OPTIONS,
-  {
-    name: "tab",
-    type: "string",
-    choices: ["clients", "emails"],
-    description: "Clients page tab (clients or emails)",
-  },
+  ...COMMON_LIST_OPTIONS,
   { name: "company", type: "string", description: "Filter by company / organization name" },
   { name: "contact", type: "string", description: "Filter by contact name" },
   { name: "email", type: "string", description: "Filter by email address" },
@@ -21,14 +15,13 @@ const CLIENT_LIST_OPTIONS: readonly OptionSpec[] = [
   {
     name: "balance-status",
     type: "string",
-    description: "Filter by balance status (overdue, outstanding, credit, zero, draft)",
+    choices: ["overdue", "outstanding", "draft", "credit", "zero"],
+    description: "Filter by balance status (overdue, outstanding, draft, credit, zero)",
   },
   { name: "kpi-currency", type: "string", description: "Currency for summary KPI totals" },
-  { name: "full", type: "boolean", description: "Include full client payload fields" },
 ];
 
 const CLIENT_LIST_QUERY_MAP: Record<string, string> = {
-  tab: "tab",
   view: "view",
   query: "q",
   company: "company",
@@ -39,10 +32,6 @@ const CLIENT_LIST_QUERY_MAP: Record<string, string> = {
   "kpi-currency": "kpiCurrency",
   sort: "sort",
   dir: "dir",
-  limit: "limit",
-  offset: "offset",
-  all: "all",
-  full: "full",
 };
 
 const CLIENT_FIELDS: readonly OptionSpec[] = [
@@ -91,6 +80,7 @@ export const clientsGroup: CommandGroup = {
       listPath: "/api/clients/list",
       listOptions: CLIENT_LIST_OPTIONS,
       listQueryMap: CLIENT_LIST_QUERY_MAP,
+      listBulkKeys: ["recent", "invoiceCounts"],
       columns: ["sourceId", "organization", "firstName", "lastName", "email", "currencyCode"],
       createOptions: CLIENT_FIELDS,
       createOptionMap: CLIENT_MAP,
@@ -104,7 +94,14 @@ export const clientsGroup: CommandGroup = {
       path: "/api/clients/pick",
       options: [
         { name: "query", alias: "Q", type: "string", description: "Search text" },
-        { name: "limit", type: "number", description: "Maximum results" },
+        {
+          name: "limit",
+          type: "number",
+          integer: true,
+          min: 1,
+          description:
+            "Maximum results, up to 100 (default 20). `clients list` returns every client",
+        },
       ],
       queryMap: { query: "q", limit: "limit" },
       columns: ["sourceId", "organization", "firstName", "lastName", "email", "currencyCode"],

@@ -1,23 +1,26 @@
 import { randomUUID } from "node:crypto";
 import { ONLINE_STATUSES } from "../../shared/online-payment-list";
-import type { CommandGroup, OptionSpec } from "../types";
+import { encodePathSegment } from "../security";
+import type { CommandContext, CommandGroup, OptionSpec } from "../types";
 import { CliError, ExitCode } from "../types";
 import {
   archiveLifecycleActions,
   buildMappedQuery,
-  COMMON_PAGED_LIST_OPTIONS,
+  COMMON_LIST_OPTIONS,
   endpointCommand,
+  onlyLookup,
   resourceCrudCommands,
 } from "./crud";
+import type { Query } from "./paging";
 
 const PAYMENT_LIST_OPTIONS: readonly OptionSpec[] = [
-  ...COMMON_PAGED_LIST_OPTIONS,
-  { name: "client", type: "string", description: "Filter by client name/ID (clientOrInvoice)" },
-  { name: "invoice", type: "string", description: "Filter by invoice number/ID (clientOrInvoice)" },
+  ...COMMON_LIST_OPTIONS,
+  { name: "client", type: "string", description: "Filter by client sourceId" },
+  { name: "invoice", type: "string", description: "Filter by invoice sourceId" },
   {
     name: "client-or-invoice",
     type: "string",
-    description: "Filter by client or invoice query (clientOrInvoice)",
+    description: "Filter by text in the client name or invoice number (clientOrInvoice)",
   },
   { name: "method", type: "string", description: "Filter by payment method" },
   { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
@@ -30,8 +33,6 @@ const PAYMENT_LIST_QUERY_MAP: Record<string, string> = {
   view: "view",
   query: "q",
   "client-or-invoice": "clientOrInvoice",
-  client: "clientOrInvoice",
-  invoice: "clientOrInvoice",
   method: "method",
   currency: "currency",
   from: "dateFrom",
@@ -39,10 +40,47 @@ const PAYMENT_LIST_QUERY_MAP: Record<string, string> = {
   checkout: "checkout",
   sort: "sort",
   dir: "dir",
-  limit: "limit",
-  offset: "offset",
-  all: "all",
 };
+
+type Row = Record<string, unknown>;
+
+async function getOrNull<T>(ctx: CommandContext, path: string, query?: Query): Promise<T | null> {
+  try {
+    return (await ctx.client.requestJson<{ data: T }>("GET", path, { query })).data;
+  } catch (err) {
+    if (
+      err instanceof CliError &&
+      (err.exitCode === ExitCode.NOT_FOUND || err.exitCode === ExitCode.FORBIDDEN)
+    ) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+async function paymentSearchText(ctx: CommandContext): Promise<string | undefined> {
+  const { invoice, client } = ctx.options as Record<string, string | undefined>;
+  if (invoice !== undefined) {
+    const id = encodePathSegment(invoice, "invoice");
+    const found = await getOrNull<Row>(ctx, `/api/resources/invoices/${id}`);
+    return found ? String(found.invoiceNumber ?? invoice) : undefined;
+  }
+  const rows = await getOrNull<Row[]>(ctx, "/api/clients/pick", { ids: client });
+  const found = rows?.find((r) => r.sourceId === client);
+  const hasBlankName = [found?.organization, found?.firstName, found?.lastName].some(
+    (v) => typeof v === "string" && v !== "" && !v.trim(),
+  );
+  return found && !hasBlankName ? String(found.name) : undefined;
+}
+
+async function paymentListQuery(ctx: CommandContext): Promise<Query> {
+  const query = buildMappedQuery(ctx.options, PAYMENT_LIST_QUERY_MAP);
+  const byId = ctx.options.client !== undefined || ctx.options.invoice !== undefined;
+  if (byId && query.clientOrInvoice === undefined) {
+    query.clientOrInvoice = (await paymentSearchText(ctx))?.trim().slice(0, 200) || undefined;
+  }
+  return query;
+}
 
 const ONLINE_PAYMENT_LIST_OPTIONS: readonly OptionSpec[] = [
   { name: "query", alias: "Q", type: "string", description: "Free-text search query (q)" },
@@ -56,11 +94,6 @@ const ONLINE_PAYMENT_LIST_OPTIONS: readonly OptionSpec[] = [
   { name: "from", type: "string", description: "Start date (YYYY-MM-DD, dateFrom)" },
   { name: "to", type: "string", description: "End date (YYYY-MM-DD, dateTo)" },
   { name: "dir", type: "string", choices: ["asc", "desc"], description: "Sort direction" },
-  { name: "page", type: "number", description: "1-indexed page number" },
-  { name: "page-size", type: "number", description: "Rows per page" },
-  { name: "limit", type: "number", description: "Maximum number of rows" },
-  { name: "offset", type: "number", description: "Row offset" },
-  { name: "all", type: "boolean", description: "Return all matching rows" },
 ];
 
 const ONLINE_PAYMENT_QUERY_MAP: Record<string, string> = {
@@ -70,14 +103,16 @@ const ONLINE_PAYMENT_QUERY_MAP: Record<string, string> = {
   from: "dateFrom",
   to: "dateTo",
   dir: "dir",
-  limit: "limit",
-  offset: "offset",
-  all: "all",
 };
 
 const INCOME_TAB_LIST_OPTIONS: readonly OptionSpec[] = [
-  ...COMMON_PAGED_LIST_OPTIONS,
-  { name: "ids", type: "string", description: "Comma-separated sourceIds to filter" },
+  ...COMMON_LIST_OPTIONS,
+  {
+    name: "ids",
+    type: "string",
+    description:
+      "Look up sourceIds (comma-separated, up to 500), in any view. Can't be combined with other filters",
+  },
 ];
 
 const INCOME_TAB_QUERY_MAP: Record<string, string> = {
@@ -85,11 +120,33 @@ const INCOME_TAB_QUERY_MAP: Record<string, string> = {
   query: "q",
   sort: "sort",
   dir: "dir",
-  limit: "limit",
-  offset: "offset",
-  all: "all",
   ids: "ids",
 };
+
+const PAYMENT_FIELDS: readonly OptionSpec[] = [
+  { name: "invoice", type: "string", description: "Invoice sourceId" },
+  { name: "client", type: "string", description: "Client sourceId" },
+  { name: "amount", type: "number", description: "Payment amount" },
+  { name: "date", type: "string", description: "Payment date (YYYY-MM-DD)" },
+  {
+    name: "type",
+    type: "string",
+    description: "Payment method (e.g. Bank Transfer, Cash, Credit Card)",
+  },
+  { name: "currency", type: "string", description: "3-letter currency code" },
+  { name: "note", type: "string", description: "Payment note" },
+];
+
+const IDS_MAX = 500;
+
+function incomeTabQuery({ options }: CommandContext): Query {
+  onlyLookup(options, "ids");
+  const count = options.ids === undefined ? 0 : String(options.ids).split(",").length;
+  if (count > IDS_MAX) {
+    throw new CliError(`--ids takes up to ${IDS_MAX} sourceIds, got ${count}`, ExitCode.USAGE);
+  }
+  return buildMappedQuery(options, INCOME_TAB_QUERY_MAP);
+}
 
 export const paymentsGroup: CommandGroup = {
   name: "payments",
@@ -102,18 +159,13 @@ export const paymentsGroup: CommandGroup = {
       plural: "payments",
       listPath: "/api/payments/list",
       listOptions: PAYMENT_LIST_OPTIONS,
-      listQueryBuilder(options) {
-        const provided = [options.client, options.invoice, options["client-or-invoice"]].filter(
-          (v) => v !== undefined,
-        );
-        if (provided.length > 1) {
-          throw new CliError(
-            "Pass only one of --client, --invoice, or --client-or-invoice on payments list",
-            ExitCode.USAGE,
-          );
-        }
-        return buildMappedQuery(options, PAYMENT_LIST_QUERY_MAP);
-      },
+      listQueryBuilder: paymentListQuery,
+      listKeep: ({ client, invoice }) =>
+        client === undefined && invoice === undefined
+          ? undefined
+          : (row) =>
+              (client === undefined || row.clientSourceId === client) &&
+              (invoice === undefined || row.invoiceSourceId === invoice),
       columns: [
         "sourceId",
         "invoiceSourceId",
@@ -124,17 +176,7 @@ export const paymentsGroup: CommandGroup = {
         "amount",
       ],
       createOptions: [
-        { name: "invoice", type: "string", description: "Invoice sourceId" },
-        { name: "client", type: "string", description: "Client sourceId" },
-        { name: "amount", type: "number", description: "Payment amount" },
-        { name: "date", type: "string", description: "Payment date (YYYY-MM-DD)" },
-        {
-          name: "type",
-          type: "string",
-          description: "Payment method (e.g. Bank Transfer, Cash, Credit Card)",
-        },
-        { name: "currency", type: "string", description: "3-letter currency code" },
-        { name: "note", type: "string", description: "Payment note" },
+        ...PAYMENT_FIELDS,
         {
           name: "expected-outstanding",
           type: "number",
@@ -148,6 +190,7 @@ export const paymentsGroup: CommandGroup = {
             "Email client payment receipt notification (--no-send-notification to suppress)",
         },
       ],
+      updateOptions: PAYMENT_FIELDS,
       createOptionMap: {
         invoice: "invoiceSourceId",
         client: "clientSourceId",
@@ -216,7 +259,7 @@ export const paymentsGroup: CommandGroup = {
       path: "/api/payments/:sourceId/thank-you",
       args: [{ name: "sourceId", description: "Payment sourceId", required: true }],
       options: [
-        { name: "to", type: "string", description: "Recipient email" },
+        { name: "to", type: "string", description: "Recipient email", rejectBlank: true },
         { name: "subject", type: "string", description: "Email subject" },
         { name: "message", type: "string", description: "Email body" },
       ],
@@ -229,6 +272,7 @@ export const paymentsGroup: CommandGroup = {
       method: "GET",
       path: "/api/online-payments/list",
       options: ONLINE_PAYMENT_LIST_OPTIONS,
+      paging: { kind: "total" },
       queryMap: ONLINE_PAYMENT_QUERY_MAP,
       booleanQueryStyle: "1",
     }),
@@ -245,7 +289,7 @@ export const creditNotesGroup: CommandGroup = {
     plural: "credit notes",
     listPath: "/api/credit-notes/list",
     listOptions: INCOME_TAB_LIST_OPTIONS,
-    listQueryMap: INCOME_TAB_QUERY_MAP,
+    listQueryBuilder: incomeTabQuery,
     columns: [
       "sourceId",
       "creditNumber",
@@ -295,7 +339,8 @@ export const otherIncomeGroup: CommandGroup = {
     plural: "other income entries",
     listPath: "/api/other-income/list",
     listOptions: INCOME_TAB_LIST_OPTIONS,
-    listQueryMap: INCOME_TAB_QUERY_MAP,
+    listQueryBuilder: incomeTabQuery,
+    listBulkKeys: ["past"],
     columns: ["sourceId", "date", "sourceName", "categoryName", "currencyCode", "amount"],
     createOptions: [
       { name: "source", type: "string", description: "Income source / payer" },

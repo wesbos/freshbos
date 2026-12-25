@@ -1,15 +1,17 @@
-import type { CommandGroup, OptionSpec } from "../types";
+import type { CommandDef, CommandGroup, OptionSpec } from "../types";
+import { CliError, ExitCode } from "../types";
+import { camelizeKeys } from "./camel-keys";
 import {
   archiveLifecycleActions,
   buildMappedQuery,
-  COMMON_PAGED_LIST_OPTIONS,
+  COMMON_LIST_OPTIONS,
   endpointCommand,
-  fetchAllResourcePages,
   resourceCrudCommands,
 } from "./crud";
+import { fetchList, PAGING_OPTIONS } from "./paging";
 
 const EXPENSE_PAGE_OPTIONS: readonly OptionSpec[] = [
-  ...COMMON_PAGED_LIST_OPTIONS,
+  ...COMMON_LIST_OPTIONS,
   { name: "category", type: "string", description: "Filter by expense category" },
   {
     name: "archived",
@@ -52,10 +54,62 @@ const EXPENSE_PAGE_QUERY_MAP: Record<string, string> = {
   currency: "currency",
   sort: "sort",
   dir: "dir",
-  limit: "limit",
-  offset: "offset",
-  all: "all",
 };
+
+const EXPENSE_COLUMNS = [
+  "sourceId",
+  "date",
+  "vendor",
+  "categoryName",
+  "currencyCode",
+  "amount",
+  "billable",
+  "status",
+];
+
+function withReceiptUpload(create: CommandDef): CommandDef {
+  return {
+    ...create,
+    async run(ctx) {
+      const receipt = ctx.options.receipt as string | undefined;
+      if (receipt === undefined) return create.run(ctx);
+      if (ctx.options["receipt-file"] !== undefined) {
+        throw new CliError("Pass --receipt or --receipt-file, not both", ExitCode.USAGE);
+      }
+      const upload = await ctx.client.uploadMultipart<Record<string, unknown>>(
+        "/api/files/upload",
+        receipt,
+        { fieldName: "file" },
+      );
+      if (ctx.global.dryRun) {
+        const result = await create.run(ctx);
+        return { data: { ...(result?.data as object), receiptUpload: upload } };
+      }
+      const fileId = (upload.data as { sourceId: string }).sourceId;
+      try {
+        return await create.run({
+          ...ctx,
+          options: { ...ctx.options, "receipt-file": fileId },
+          explicitOptions: new Set([...ctx.explicitOptions, "receipt-file"]),
+        });
+      } catch (err) {
+        const refused = err instanceof CliError && (err.status ?? 500) < 500;
+        const removed =
+          refused &&
+          (await ctx.client.requestJson("DELETE", `/api/files/${encodeURIComponent(fileId)}`).then(
+            () => true,
+            () => false,
+          ));
+        ctx.io.stderr(
+          removed
+            ? "The expense was not created, so the uploaded receipt was removed.\n"
+            : `The receipt was uploaded as ${fileId}. If no expense uses it, remove it with: bosbooks files delete ${fileId}\n`,
+        );
+        throw err;
+      }
+    },
+  };
+}
 
 export const expensesGroup: CommandGroup = {
   name: "expenses",
@@ -67,16 +121,7 @@ export const expensesGroup: CommandGroup = {
       name: "list",
       summary: "List or filter expenses",
       endpoints: [{ method: "GET", path: "/api/expenses" }],
-      defaultColumns: [
-        "source_id",
-        "date",
-        "vendor",
-        "category_name",
-        "currency_code",
-        "amount",
-        "billable",
-        "status",
-      ],
+      defaultColumns: EXPENSE_COLUMNS,
       options: [
         {
           name: "query",
@@ -94,40 +139,22 @@ export const expensesGroup: CommandGroup = {
         },
         { name: "client", type: "string", description: "Filter by clientSourceId" },
         { name: "project", type: "string", description: "Filter by projectSourceId" },
-        {
-          name: "include-archived",
-          type: "boolean",
-          description: "Include archived and deleted expenses",
-        },
-        { name: "page", type: "number", description: "1-indexed page number" },
-        { name: "page-size", type: "number", description: "Rows per page" },
-        { name: "limit", type: "number", description: "Maximum rows" },
-        { name: "offset", type: "number", description: "Offset" },
-        { name: "all", type: "boolean", description: "Fetch all pages automatically" },
+        { name: "include-archived", type: "boolean", description: "Include archived expenses" },
+        ...PAGING_OPTIONS,
       ],
       async run(ctx) {
-        const query = buildMappedQuery(
-          ctx.options,
-          {
-            query: "q",
-            vendor: "vendor",
-            category: "category",
-            receipt: "receipt",
-            client: "clientSourceId",
-            project: "projectSourceId",
-            "include-archived": "includeArchived",
-            limit: "limit",
-            offset: "offset",
-          },
-          {
-            supportPagination: "page" in ctx.options || "page-size" in ctx.options,
-            booleanStyle: "1",
-          },
-        );
-        if (ctx.options.all === true) {
-          return { data: await fetchAllResourcePages(ctx, "/api/expenses", query) };
-        }
-        return { data: await ctx.client.requestJson("GET", "/api/expenses", { query }) };
+        const query = buildMappedQuery(ctx.options, {
+          query: "q",
+          vendor: "vendor",
+          category: "category",
+          client: "clientSourceId",
+          project: "projectSourceId",
+          "include-archived": "includeArchived",
+        });
+        if (ctx.options.receipt !== undefined) query.receipt = ctx.options.receipt === "yes";
+        return {
+          data: camelizeKeys(await fetchList(ctx, "/api/expenses", query, { kind: "whole" })),
+        };
       },
     },
     endpointCommand({
@@ -138,70 +165,71 @@ export const expensesGroup: CommandGroup = {
       options: EXPENSE_PAGE_OPTIONS,
       queryMap: EXPENSE_PAGE_QUERY_MAP,
       booleanQueryStyle: "1",
+      queryTransform(ctx, query) {
+        if (ctx.options.exact && ctx.options.merchant === undefined) {
+          throw new CliError("--exact needs --merchant", ExitCode.USAGE);
+        }
+        return query;
+      },
+      paging: { kind: "total" },
+      responseTransform: camelizeKeys,
+      columns: EXPENSE_COLUMNS,
+      bulkKeys: ["recent", "merchants", "categoryUsage"],
     }),
     endpointCommand({
+      responseTransform: camelizeKeys,
       name: "get",
       summary: "Get a single expense by sourceId",
       method: "GET",
       path: "/api/expenses/:sourceId",
       args: [{ name: "sourceId", description: "Expense sourceId", required: true }],
     }),
-    endpointCommand({
-      name: "create",
-      summary: "Record a new business expense (supports 1-step local --receipt upload)",
-      method: "POST",
-      path: "/api/expenses",
-      options: [
-        { name: "vendor", type: "string", description: "Vendor / merchant name" },
-        { name: "amount", type: "number", description: "Expense amount" },
-        { name: "date", type: "string", description: "Expense date (YYYY-MM-DD)" },
-        { name: "currency", type: "string", description: "3-letter currency code" },
-        { name: "category", type: "string", description: "Expense category sourceId" },
-        { name: "notes", type: "string", description: "Notes / description" },
-        { name: "client", type: "string", description: "Client sourceId (when billable)" },
-        { name: "project", type: "string", description: "Project sourceId" },
-        { name: "billable", type: "boolean", description: "Mark expense as billable to client" },
-        { name: "personal", type: "boolean", description: "Mark expense as personal" },
-        {
-          name: "receipt-file",
-          type: "string",
-          description: "Already-uploaded receipt fileSourceId",
+    withReceiptUpload(
+      endpointCommand({
+        responseTransform: camelizeKeys,
+        name: "create",
+        summary: "Record a new business expense (supports 1-step local --receipt upload)",
+        method: "POST",
+        path: "/api/expenses",
+        options: [
+          { name: "vendor", type: "string", description: "Vendor / merchant name" },
+          { name: "amount", type: "number", description: "Expense amount" },
+          { name: "date", type: "string", description: "Expense date (YYYY-MM-DD)" },
+          { name: "currency", type: "string", description: "3-letter currency code" },
+          { name: "category", type: "string", description: "Expense category sourceId" },
+          { name: "notes", type: "string", description: "Notes / description" },
+          { name: "client", type: "string", description: "Client sourceId (when billable)" },
+          { name: "project", type: "string", description: "Project sourceId" },
+          { name: "billable", type: "boolean", description: "Mark expense as billable to client" },
+          { name: "personal", type: "boolean", description: "Mark expense as personal" },
+          {
+            name: "receipt-file",
+            type: "string",
+            description: "Already-uploaded receipt fileSourceId",
+          },
+          {
+            name: "receipt",
+            type: "string",
+            description: "Local receipt file path to upload and attach in one step",
+          },
+        ],
+        bodyMap: {
+          vendor: "vendor",
+          amount: "amount",
+          date: "date",
+          currency: "currencyCode",
+          category: "categorySourceId",
+          notes: "notes",
+          client: "clientSourceId",
+          project: "projectSourceId",
+          billable: "billable",
+          personal: "isPersonal",
+          "receipt-file": "receiptFileSourceId",
         },
-        {
-          name: "receipt",
-          type: "string",
-          description: "Local receipt file path to upload and attach in one step",
-        },
-      ],
-      bodyMap: {
-        vendor: "vendor",
-        amount: "amount",
-        date: "date",
-        currency: "currencyCode",
-        category: "categorySourceId",
-        notes: "notes",
-        client: "clientSourceId",
-        project: "projectSourceId",
-        billable: "billable",
-        personal: "isPersonal",
-        "receipt-file": "receiptFileSourceId",
-      },
-      async bodyTransform(ctx, body) {
-        const localReceipt = ctx.options.receipt as string | undefined;
-        if (localReceipt && !body.receiptFileSourceId && !ctx.global.dryRun) {
-          const uploaded = await ctx.client.uploadMultipart<Record<string, unknown>>(
-            "/api/files/upload",
-            localReceipt,
-            { fieldName: "file" },
-          );
-          const inner = (uploaded.data ?? uploaded) as Record<string, unknown>;
-          const fileId = (inner.sourceId ?? inner.id) as string | undefined;
-          if (fileId) body.receiptFileSourceId = fileId;
-        }
-        return body;
-      },
-    }),
+      }),
+    ),
     endpointCommand({
+      responseTransform: camelizeKeys,
       name: "update",
       summary: "Update an existing expense by sourceId",
       method: "PUT",
@@ -279,10 +307,25 @@ export const expensesGroup: CommandGroup = {
       method: "POST",
       path: "/api/expenses/receipts-export",
       options: [
-        { name: "start", type: "string", description: "Start date (YYYY-MM-DD)" },
-        { name: "end", type: "string", description: "End date (YYYY-MM-DD)" },
-        { name: "currency", type: "string", description: "Currency code" },
-        { name: "include-archived", type: "boolean", description: "Include archived expenses" },
+        {
+          name: "start",
+          type: "string",
+          description: "Start date (YYYY-MM-DD)",
+          rejectBlank: true,
+        },
+        {
+          name: "end",
+          type: "string",
+          description: "End date (YYYY-MM-DD)",
+          rejectBlank: true,
+        },
+        { name: "currency", type: "string", description: "Currency code", rejectBlank: true },
+        {
+          name: "include-archived",
+          type: "boolean",
+          description:
+            "Include archived expenses (the default; --no-include-archived leaves them out)",
+        },
       ],
       bodyMap: {
         start: "start",
@@ -333,6 +376,7 @@ export const expensesGroup: CommandGroup = {
           summary: "List suspected duplicate expense groups",
           method: "GET",
           path: "/api/expenses/duplicates",
+          responseTransform: camelizeKeys,
         }),
         endpointCommand({
           name: "check",
@@ -470,13 +514,15 @@ export const expensesGroup: CommandGroup = {
           summary: "List mileage trips",
           method: "GET",
           path: "/api/expenses/mileage",
-          columns: ["source_id", "date", "purpose", "distance", "unit", "amount", "currency_code"],
+          responseTransform: camelizeKeys,
+          columns: ["sourceId", "date", "purpose", "distance", "unit", "amount", "currencyCode"],
         }),
         endpointCommand({
           name: "get",
           summary: "Get a mileage trip by sourceId",
           method: "GET",
           path: "/api/expenses/mileage/:sourceId",
+          responseTransform: camelizeKeys,
           args: [{ name: "sourceId", description: "Mileage sourceId", required: true }],
         }),
         endpointCommand({
@@ -484,12 +530,14 @@ export const expensesGroup: CommandGroup = {
           summary: "Log a new mileage trip",
           method: "POST",
           path: "/api/expenses/mileage",
+          responseTransform: camelizeKeys,
         }),
         endpointCommand({
           name: "update",
           summary: "Update a mileage trip",
           method: "PUT",
           path: "/api/expenses/mileage/:sourceId",
+          responseTransform: camelizeKeys,
           args: [{ name: "sourceId", description: "Mileage sourceId", required: true }],
         }),
         endpointCommand({
@@ -504,6 +552,7 @@ export const expensesGroup: CommandGroup = {
           summary: "Preview mileage deduction amount for a distance and date",
           method: "POST",
           path: "/api/expenses/mileage/preview",
+          responseTransform: camelizeKeys,
         }),
         endpointCommand({
           name: "rates",

@@ -1,13 +1,8 @@
 import { encodePathSegment } from "../security";
 import type { CommandDef, CommandGroup, HttpMethod } from "../types";
 import { CliError, ExitCode } from "../types";
-import {
-  endpointCommand,
-  fetchAllResourcePages,
-  requireArg,
-  RESOURCE_LIST_OPTIONS,
-  resourceListQuery,
-} from "./crud";
+import { endpointCommand, requireArg, RESOURCE_LIST_OPTIONS, resourceListQuery } from "./crud";
+import { fetchList, PAGING_OPTIONS } from "./paging";
 
 type RouteOpts = {
   skipAuth?: boolean;
@@ -473,17 +468,14 @@ export const resourcesGroup: CommandGroup = {
           required: true,
         },
       ],
-      options: RESOURCE_LIST_OPTIONS,
+      options: [...RESOURCE_LIST_OPTIONS, ...PAGING_OPTIONS],
       endpoints: [{ method: "GET", path: "/api/resources/:resource" }],
       async run(ctx) {
         const resource = encodePathSegment(requireArg(ctx, "resource"), "resource");
-        const endpoint = `/api/resources/${resource}`;
         const query = resourceListQuery(ctx.options);
-        if (ctx.options.all === true) {
-          return { data: await fetchAllResourcePages(ctx, endpoint, query) };
-        }
-        const data = await ctx.client.requestJson("GET", endpoint, { query });
-        return { data };
+        return {
+          data: await fetchList(ctx, `/api/resources/${resource}`, query, { kind: "whole" }),
+        };
       },
     },
     route(

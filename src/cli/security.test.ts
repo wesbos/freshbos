@@ -40,7 +40,7 @@ describe("CLI security and reliability hardening", () => {
     let called = false;
     const fetchImpl: FetchLike = async () => {
       called = true;
-      return jsonRes({ ok: true });
+      return jsonRes({ data: { rows: [], total: 0 } });
     };
     try {
       // Non-loopback http:// refused by default

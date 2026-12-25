@@ -703,9 +703,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     ]);
     expect(expCreate2.code, expCreate2.stderr).toBe(ExitCode.OK);
     const expParsed2 = JSON.parse(expCreate2.stdout);
-    const expId = String(
-      expParsed2.data?.expense?.source_id ?? expParsed2.data?.sourceId ?? expParsed2.data?.id ?? "",
-    );
+    const expId = String(expParsed2.data.sourceId);
     expect(expId).toBeTruthy();
 
     const expProjected = await runAgainstServer(app, cfg, [
@@ -713,7 +711,7 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
       "get",
       expId,
       "--fields",
-      "source_id,vendor,amount",
+      "sourceId,vendor,amount",
     ]);
     expect(expProjected.code, expProjected.stderr).toBe(ExitCode.OK);
     expect(JSON.parse(expProjected.stdout)).toMatchObject({
@@ -967,26 +965,13 @@ describe("BosBooks CLI ↔ real in-memory BosBooks server integration", () => {
     ]);
     expect(impRes.code, impRes.stderr).toBe(ExitCode.OK);
 
-    // resources list --all and expenses list --all paginate across pages cleanly
-    const allClients = await runAgainstServer(app, cfg, [
-      "resources",
-      "list",
-      "clients",
-      "--limit",
-      "1",
-      "--all",
-    ]);
+    // resources list --all and expenses list --all return every row
+    const allClients = await runAgainstServer(app, cfg, ["resources", "list", "clients", "--all"]);
     expect(allClients.code, allClients.stderr).toBe(ExitCode.OK);
     const allClientsJson = JSON.parse(allClients.stdout);
     expect((allClientsJson.data ?? allClientsJson.items).length).toBeGreaterThanOrEqual(2);
 
-    const allExpenses = await runAgainstServer(app, cfg, [
-      "expenses",
-      "list",
-      "--limit",
-      "1",
-      "--all",
-    ]);
+    const allExpenses = await runAgainstServer(app, cfg, ["expenses", "list", "--all"]);
     expect(allExpenses.code, allExpenses.stderr).toBe(ExitCode.OK);
     expect(JSON.parse(allExpenses.stdout).data.length).toBeGreaterThanOrEqual(2);
 

@@ -1,14 +1,14 @@
 import type { CommandGroup, OptionSpec } from "../types";
 import {
   archiveLifecycleActions,
-  COMMON_PAGED_LIST_OPTIONS,
+  COMMON_LIST_OPTIONS,
   endpointCommand,
   multipartUploadCommand,
   resourceCrudCommands,
 } from "./crud";
 
 const ESTIMATE_LIST_OPTIONS: readonly OptionSpec[] = [
-  ...COMMON_PAGED_LIST_OPTIONS,
+  ...COMMON_LIST_OPTIONS,
   { name: "status", type: "string", description: "Filter by status" },
   { name: "client", type: "string", description: "Filter by client sourceId" },
   { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
@@ -29,9 +29,6 @@ const ESTIMATE_LIST_QUERY_MAP: Record<string, string> = {
   "doc-type": "docType",
   sort: "sort",
   dir: "dir",
-  limit: "limit",
-  offset: "offset",
-  all: "all",
 };
 
 const ESTIMATE_OPTIONS: readonly OptionSpec[] = [
@@ -66,6 +63,7 @@ export const estimatesGroup: CommandGroup = {
       listPath: "/api/estimates/list",
       listOptions: ESTIMATE_LIST_OPTIONS,
       listQueryMap: ESTIMATE_LIST_QUERY_MAP,
+      listBulkKeys: ["recent"],
       columns: [
         "sourceId",
         "estimateNumber",
@@ -89,7 +87,12 @@ export const estimatesGroup: CommandGroup = {
           action: "send_by_email",
           summary: "Email an estimate to the client",
           options: [
-            { name: "to", type: "string", description: "Recipient email address" },
+            {
+              name: "to",
+              type: "string",
+              description: "Recipient email address",
+              rejectBlank: true,
+            },
             { name: "subject", type: "string", description: "Email subject" },
             { name: "message", type: "string", description: "Email message body" },
           ],
@@ -117,7 +120,7 @@ export const estimatesGroup: CommandGroup = {
     }),
     endpointCommand({
       name: "recent",
-      summary: "List recently edited estimates",
+      summary: "List the 10 estimates created most recently",
       method: "GET",
       path: "/api/estimates/recent",
     }),

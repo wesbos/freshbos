@@ -1,4 +1,5 @@
 import type { CommandGroup } from "../types";
+import { camelizeKeys } from "./camel-keys";
 import { endpointCommand, multipartUploadCommand } from "./crud";
 
 export const filesGroup: CommandGroup = {
@@ -11,18 +12,16 @@ export const filesGroup: CommandGroup = {
       summary: "List uploaded files and inbox documents",
       method: "GET",
       path: "/api/files",
-      options: [
-        { name: "limit", type: "number", description: "Maximum rows" },
-        { name: "offset", type: "number", description: "Row offset" },
-      ],
-      queryMap: { limit: "limit", offset: "offset" },
-      columns: ["source_id", "original_filename", "media_type", "byte_length", "downloaded_at"],
+      paging: { kind: "next", max: 5000 },
+      responseTransform: camelizeKeys,
+      columns: ["sourceId", "originalFilename", "mediaType", "byteLength", "downloadedAt"],
     }),
     endpointCommand({
       name: "get",
       summary: "Get metadata for an uploaded file",
       method: "GET",
       path: "/api/files/:sourceId",
+      responseTransform: camelizeKeys,
       args: [{ name: "sourceId", description: "File sourceId", required: true }],
     }),
     multipartUploadCommand({
@@ -66,11 +65,12 @@ export const emailsGroup: CommandGroup = {
       method: "GET",
       path: "/api/emails",
       options: [
+        { name: "query", alias: "Q", type: "string", description: "Free-text search query (q)" },
         { name: "client", type: "string", description: "Filter by clientSourceId" },
         { name: "entity", type: "string", description: "Filter by entitySourceId" },
-        { name: "limit", type: "number", description: "Maximum rows" },
       ],
-      queryMap: { client: "clientSourceId", entity: "entitySourceId", limit: "limit" },
+      queryMap: { query: "q", client: "clientSourceId", entity: "entitySourceId" },
+      paging: { kind: "next", max: 500 },
       columns: ["sourceId", "toEmail", "subject", "status", "sentAt"],
     }),
     endpointCommand({
@@ -79,7 +79,12 @@ export const emailsGroup: CommandGroup = {
       method: "POST",
       path: "/api/emails/send",
       options: [
-        { name: "to", type: "string", description: "Recipient email address" },
+        {
+          name: "to",
+          type: "string",
+          description: "Recipient email address",
+          rejectBlank: true,
+        },
         { name: "subject", type: "string", description: "Email subject" },
         { name: "body", type: "string", description: "Email message body" },
       ],

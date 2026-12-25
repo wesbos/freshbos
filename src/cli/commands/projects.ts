@@ -14,15 +14,8 @@ const TIME_LIST_OPTIONS: readonly OptionSpec[] = [
   { name: "project", type: "string", description: "Filter by project sourceId" },
   { name: "from", type: "string", description: "Start date (YYYY-MM-DD)" },
   { name: "to", type: "string", description: "End date (YYYY-MM-DD)" },
-  { name: "window", type: "boolean", description: "Fetch calendar day window" },
-  { name: "latest-before", type: "string", description: "Cursor date before YYYY-MM-DD" },
   { name: "sort", type: "string", description: "Sort column (date, clientProject, etc.)" },
   { name: "dir", type: "string", choices: ["asc", "desc"], description: "Sort direction" },
-  { name: "page", type: "number", description: "1-indexed page number" },
-  { name: "page-size", type: "number", description: "Rows per page" },
-  { name: "limit", type: "number", description: "Maximum number of rows" },
-  { name: "offset", type: "number", description: "Row offset" },
-  { name: "all", type: "boolean", description: "Return all matching rows" },
 ];
 
 const TIME_LIST_QUERY_MAP: Record<string, string> = {
@@ -32,13 +25,8 @@ const TIME_LIST_QUERY_MAP: Record<string, string> = {
   project: "project",
   from: "from",
   to: "to",
-  window: "window",
-  "latest-before": "latestBefore",
   sort: "sort",
   dir: "dir",
-  limit: "limit",
-  offset: "offset",
-  all: "all",
 };
 
 export const projectsGroup: CommandGroup = {
@@ -280,8 +268,14 @@ export const timeGroup: CommandGroup = {
               name: "from",
               type: "string",
               description: "Start date filter (YYYY-MM-DD, dateFrom)",
+              rejectBlank: true,
             },
-            { name: "to", type: "string", description: "End date filter (YYYY-MM-DD, dateTo)" },
+            {
+              name: "to",
+              type: "string",
+              description: "End date filter (YYYY-MM-DD, dateTo)",
+              rejectBlank: true,
+            },
             {
               name: "layout",
               type: "string",
@@ -298,8 +292,18 @@ export const timeGroup: CommandGroup = {
           idOptional: true,
           defaultId: "all",
           options: [
-            { name: "client", type: "string", description: "Client sourceId" },
-            { name: "project", type: "string", description: "Project sourceId" },
+            {
+              name: "client",
+              type: "string",
+              description: "Client sourceId",
+              rejectBlank: true,
+            },
+            {
+              name: "project",
+              type: "string",
+              description: "Project sourceId",
+              rejectBlank: true,
+            },
             { name: "preview", type: "boolean", description: "Preview without creating invoice" },
             {
               name: "layout",
@@ -326,11 +330,13 @@ export const timeGroup: CommandGroup = {
               name: "week-start",
               type: "string",
               description: "Target week start date (YYYY-MM-DD, mapped to weekStart)",
+              rejectBlank: true,
             },
             {
               name: "member",
               type: "string",
               description: "Optional team member identitySourceId",
+              rejectBlank: true,
             },
           ],
           optionMap: { "week-start": "weekStart", member: "identitySourceId" },

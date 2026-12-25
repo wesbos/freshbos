@@ -1,17 +1,25 @@
+import { AGING_RANGES } from "../../shared/receivables";
 import type { CommandGroup, OptionSpec } from "../types";
 import {
   archiveLifecycleActions,
-  COMMON_PAGED_LIST_OPTIONS,
+  buildMappedQuery,
+  COMMON_LIST_OPTIONS,
   endpointCommand,
   multipartUploadCommand,
+  onlyInActiveView,
   resourceCrudCommands,
 } from "./crud";
 
 const BILL_LIST_OPTIONS: readonly OptionSpec[] = [
-  ...COMMON_PAGED_LIST_OPTIONS,
+  ...COMMON_LIST_OPTIONS,
   { name: "status", type: "string", description: "Filter by status" },
   { name: "vendor", type: "string", description: "Filter by vendor sourceId" },
-  { name: "aging", type: "string", description: "Filter by aging bucket" },
+  {
+    name: "aging",
+    type: "string",
+    choices: AGING_RANGES.map((r) => r.key),
+    description: "Filter by days past due",
+  },
   { name: "from", type: "string", description: "Issue date start (YYYY-MM-DD)" },
   { name: "to", type: "string", description: "Issue date end (YYYY-MM-DD)" },
   { name: "currency", type: "string", description: "Filter by 3-letter currency code" },
@@ -28,9 +36,6 @@ const BILL_LIST_QUERY_MAP: Record<string, string> = {
   currency: "currency",
   sort: "sort",
   dir: "dir",
-  limit: "limit",
-  offset: "offset",
-  all: "all",
 };
 
 const BILL_OPTIONS: readonly OptionSpec[] = [
@@ -66,7 +71,11 @@ export const billsGroup: CommandGroup = {
       plural: "bills",
       listPath: "/api/bills/list",
       listOptions: BILL_LIST_OPTIONS,
-      listQueryMap: BILL_LIST_QUERY_MAP,
+      listQueryBuilder(ctx) {
+        onlyInActiveView(ctx.options, ["aging"]);
+        return buildMappedQuery(ctx.options, BILL_LIST_QUERY_MAP);
+      },
+      listBulkKeys: ["review"],
       columns: [
         "sourceId",
         "billNumber",

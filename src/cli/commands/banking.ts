@@ -1,5 +1,5 @@
 import { LONG_OPERATION_TIMEOUT_MS } from "../client";
-import type { CommandGroup, OptionSpec } from "../types";
+import type { CommandContext, CommandGroup, OptionSpec } from "../types";
 import { CliError, ExitCode } from "../types";
 import { endpointCommand, multipartUploadCommand, resourceCrudCommands } from "./crud";
 
@@ -11,22 +11,53 @@ const BANK_TX_LIST_OPTIONS: readonly OptionSpec[] = [
       "Bank connection sourceId (required to list transactions; omit to fetch per-connection counts)",
   },
   { name: "query", alias: "Q", type: "string", description: "Free-text search filter (q)" },
-  {
-    name: "page",
-    type: "number",
-    description: "1-indexed page number (converted to offset/limit)",
-  },
-  { name: "page-size", type: "number", description: "Rows per page" },
-  { name: "limit", type: "number", description: "Maximum number of rows" },
-  { name: "offset", type: "number", description: "Row offset" },
 ];
 
 const BANK_TX_LIST_QUERY_MAP: Record<string, string> = {
   connection: "connection",
   query: "q",
-  limit: "limit",
-  offset: "offset",
 };
+
+const BANK_TX_FIELDS: readonly OptionSpec[] = [
+  { name: "date", type: "string", description: "Transaction date (YYYY-MM-DD)" },
+  {
+    name: "in",
+    type: "number",
+    min: 0,
+    description:
+      "Money IN / deposit amount (positive number; stored as negative per BosBooks convention)",
+  },
+  {
+    name: "out",
+    type: "number",
+    min: 0,
+    description: "Money OUT / withdrawal amount (positive number; stored as positive)",
+  },
+  {
+    name: "amount",
+    type: "number",
+    description: "Raw signed amount (negative = money in/deposit, positive = money out/expense)",
+  },
+  { name: "currency", type: "string", description: "3-letter currency code" },
+  { name: "merchant", type: "string", description: "Merchant / counterparty" },
+  { name: "description", type: "string", description: "Statement line description" },
+];
+
+function bankTransactionAmount(ctx: CommandContext, body: Record<string, unknown>) {
+  const given = ["in", "out", "amount"].filter((name) => ctx.explicitOptions.has(name));
+  if (given.length > 1) {
+    throw new CliError("Pass only one of --in, --out, or --amount", ExitCode.USAGE);
+  }
+  if (given[0] === "in") body.amount = -(ctx.options.in as number);
+  if (given[0] === "out") body.amount = ctx.options.out;
+  return body;
+}
+
+async function connectionCounts(ctx: CommandContext) {
+  const other = Object.keys(ctx.options)[0];
+  if (other) throw new CliError(`--${other} needs --connection`, ExitCode.USAGE);
+  return { data: await ctx.client.requestJson("GET", "/api/banking/transactions/list") };
+}
 
 export const bankingGroup: CommandGroup = {
   name: "banking",
@@ -287,27 +318,7 @@ export const bankingGroup: CommandGroup = {
           ],
           createOptions: [
             { name: "connection", type: "string", description: "Bank connection sourceId" },
-            { name: "date", type: "string", description: "Transaction date (YYYY-MM-DD)" },
-            {
-              name: "in",
-              type: "number",
-              description:
-                "Money IN / deposit amount (positive number; stored as negative per BosBooks convention)",
-            },
-            {
-              name: "out",
-              type: "number",
-              description: "Money OUT / withdrawal amount (positive number; stored as positive)",
-            },
-            {
-              name: "amount",
-              type: "number",
-              description:
-                "Raw signed amount (negative = money in/deposit, positive = money out/expense)",
-            },
-            { name: "currency", type: "string", description: "3-letter currency code" },
-            { name: "merchant", type: "string", description: "Merchant / counterparty" },
-            { name: "description", type: "string", description: "Statement line description" },
+            ...BANK_TX_FIELDS,
           ],
           createOptionMap: {
             connection: "bankConnectionSourceId",
@@ -317,25 +328,17 @@ export const bankingGroup: CommandGroup = {
             merchant: "merchant",
             description: "description",
           },
-          createTransform(ctx, body) {
-            const hasIn = ctx.explicitOptions.has("in");
-            const hasOut = ctx.explicitOptions.has("out");
-            const hasAmount = ctx.explicitOptions.has("amount");
-            const count = Number(hasIn) + Number(hasOut) + Number(hasAmount);
-            if (count > 1) {
-              throw new CliError(
-                "Pass only one of --in, --out, or --amount when creating a bank transaction",
-                ExitCode.USAGE,
-              );
-            }
-            if (hasIn) {
-              body.amount = -Math.abs(Number(ctx.options.in));
-            } else if (hasOut) {
-              body.amount = Math.abs(Number(ctx.options.out));
-            }
-            return body;
-          },
-        }),
+          updateOptions: BANK_TX_FIELDS,
+          bodyTransform: bankTransactionAmount,
+        }).map((cmd) =>
+          cmd.name === "list"
+            ? {
+                ...cmd,
+                run: (ctx: CommandContext) =>
+                  ctx.options.connection === undefined ? connectionCounts(ctx) : cmd.run(ctx),
+              }
+            : cmd,
+        ),
         endpointCommand({
           name: "match-candidates",
           summary: "Find matching payments, expenses, bills or transfers for a bank transaction",
@@ -378,7 +381,6 @@ export const bankingGroup: CommandGroup = {
             },
           ],
           bodyMap: { type: "type", "target-id": "sourceId", category: "categorySourceId" },
-          examples: ["bosbooks banking transactions match tx-123 --type payment --target-id 1"],
         }),
         endpointCommand({
           name: "match-several",

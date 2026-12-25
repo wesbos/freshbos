@@ -8,6 +8,8 @@ import type {
   OptionSpec,
 } from "../types";
 import { CliError, ExitCode } from "../types";
+import { fetchList, PAGING_OPTIONS } from "./paging";
+import type { ListPaging, Query } from "./paging";
 
 export const RESOURCE_LIST_OPTIONS: readonly OptionSpec[] = [
   { name: "query", alias: "Q", type: "string", description: "Free-text search query (q)" },
@@ -24,20 +26,12 @@ export const RESOURCE_LIST_OPTIONS: readonly OptionSpec[] = [
   {
     name: "visibility-state",
     type: "string",
-    description: "Filter by visibilityState (0/1/2/all)",
+    choices: ["0", "1", "2", "all", "active", "archived", "deleted"],
+    description: "Filter by visibilityState (0 or active, 1 or deleted, 2 or archived, all)",
   },
-  {
-    name: "page",
-    type: "number",
-    description: "1-indexed page number (converted to offset/limit)",
-  },
-  { name: "page-size", type: "number", description: "Rows per page (used with --page)" },
-  { name: "limit", type: "number", description: "Maximum number of rows to return" },
-  { name: "offset", type: "number", description: "Number of rows to skip" },
-  { name: "all", type: "boolean", description: "Fetch all pages automatically" },
 ];
 
-export const COMMON_PAGED_LIST_OPTIONS: readonly OptionSpec[] = [
+export const COMMON_LIST_OPTIONS: readonly OptionSpec[] = [
   {
     name: "view",
     type: "string",
@@ -47,15 +41,6 @@ export const COMMON_PAGED_LIST_OPTIONS: readonly OptionSpec[] = [
   { name: "query", alias: "Q", type: "string", description: "Free-text search query (q)" },
   { name: "sort", type: "string", description: "Sort column" },
   { name: "dir", type: "string", choices: ["asc", "desc"], description: "Sort direction" },
-  {
-    name: "page",
-    type: "number",
-    description: "1-indexed page number (converted to offset/limit)",
-  },
-  { name: "page-size", type: "number", description: "Rows per page (used with --page)" },
-  { name: "limit", type: "number", description: "Maximum number of rows" },
-  { name: "offset", type: "number", description: "Row offset" },
-  { name: "all", type: "boolean", description: "Return all matching rows without pagination" },
 ];
 
 export function requireArg(ctx: CommandContext, name: string): string {
@@ -66,37 +51,15 @@ export function requireArg(ctx: CommandContext, name: string): string {
   return val.trim();
 }
 
-/** Convert `--page` / `--page-size` into server-supported `limit` / `offset` parameters (F-01). */
-export function resolvePaginationQuery(options: Record<string, unknown>): {
-  limit?: number;
-  offset?: number;
-} {
-  const page = options.page as number | undefined;
-  const pageSize = options["page-size"] as number | undefined;
-  let limit = options.limit as number | undefined;
-  let offset = options.offset as number | undefined;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-  if (pageSize !== undefined) {
-    if (!Number.isInteger(pageSize) || pageSize <= 0) {
-      throw new CliError("--page-size must be a positive integer", ExitCode.USAGE);
+export function resourceListQuery(options: Record<string, unknown>): Query {
+  for (const name of ["from", "to"]) {
+    const value = options[name];
+    if (value !== undefined && !DATE_RE.test(String(value))) {
+      throw new CliError(`--${name} must be a date (YYYY-MM-DD), got "${value}"`, ExitCode.USAGE);
     }
-    if (limit === undefined) limit = pageSize;
   }
-  if (page !== undefined) {
-    if (!Number.isInteger(page) || page < 1) {
-      throw new CliError("--page must be an integer >= 1", ExitCode.USAGE);
-    }
-    const perPage = limit ?? 50;
-    limit = perPage;
-    if (offset === undefined) offset = (page - 1) * perPage;
-  }
-  return { limit, offset };
-}
-
-export function resourceListQuery(
-  options: Record<string, unknown>,
-): Record<string, string | number | boolean | undefined> {
-  const { limit, offset } = resolvePaginationQuery(options);
   return {
     q: options.query as string | undefined,
     status: options.status as string | undefined,
@@ -109,36 +72,39 @@ export function resourceListQuery(
     to: options.to as string | undefined,
     includeArchived: options["include-archived"] ? "1" : undefined,
     includeDeleted: options["include-deleted"] ? "1" : undefined,
-    visibilityState: options["visibility-state"] as string | number | undefined,
-    limit,
-    offset,
+    visibilityState: options["visibility-state"] as string | undefined,
   };
 }
 
-/**
- * Build a query dictionary from options using an explicit mapping, handling `--page`/`--page-size`
- * conversion to `offset`/`limit` and converting boolean `true` flags to `"1"` where server `queryFlag` expects it.
- */
+export function onlyLookup(
+  options: Record<string, unknown>,
+  lookup: string,
+  allowed: readonly string[] = [],
+): void {
+  if (options[lookup] === undefined) return;
+  const other = Object.keys(options).find((n) => ![lookup, "all", ...allowed].includes(n));
+  if (other) throw new CliError(`--${lookup} can't be used with --${other}`, ExitCode.USAGE);
+}
+
+export function onlyInActiveView(options: Record<string, unknown>, names: readonly string[]): void {
+  const view = options.view;
+  if (view === undefined || view === "active") return;
+  const ignored = names.find((name) => options[name] !== undefined);
+  if (ignored) {
+    throw new CliError(`--${ignored} doesn't work with --view ${view}`, ExitCode.USAGE);
+  }
+}
+
 export function buildMappedQuery(
   options: Record<string, unknown>,
   queryMap: Record<string, string>,
-  opts?: { supportPagination?: boolean; booleanStyle?: "1" | "true" },
-): Record<string, string | number | boolean | undefined> {
-  const query: Record<string, string | number | boolean | undefined> = {};
-  const boolStyle = opts?.booleanStyle ?? "1";
+  booleanStyle: "1" | "true" = "1",
+): Query {
+  const query: Query = {};
   for (const [optName, qName] of Object.entries(queryMap)) {
     const val = options[optName];
-    if (val === undefined) continue;
-    if (typeof val === "boolean") {
-      if (val) query[qName] = boolStyle;
-    } else {
-      query[qName] = val as string | number;
-    }
-  }
-  if (opts?.supportPagination !== false) {
-    const { limit, offset } = resolvePaginationQuery(options);
-    if (limit !== undefined) query.limit = limit;
-    if (offset !== undefined) query.offset = offset;
+    if (val === undefined || val === false) continue;
+    query[qName] = val === true ? booleanStyle : (val as string | number);
   }
   return query;
 }
@@ -156,43 +122,6 @@ export function optStrings(
   return out;
 }
 
-/** Auto-paginate `/api/resources/:resource` when `--all` is requested (N-17). */
-export async function fetchAllResourcePages(
-  ctx: CommandContext,
-  endpoint: string,
-  baseQuery: Record<string, string | number | boolean | undefined>,
-): Promise<unknown> {
-  const pageSize =
-    typeof baseQuery.limit === "number" && baseQuery.limit > 0 ? baseQuery.limit : 200;
-  let offset = typeof baseQuery.offset === "number" && baseQuery.offset >= 0 ? baseQuery.offset : 0;
-  const allRows: unknown[] = [];
-  let lastEnvelope: Record<string, unknown> | null = null;
-  let stillHasMore = false;
-  const maxPages = 10_000;
-
-  for (let page = 0; page < maxPages; page++) {
-    const res = await ctx.client.requestJson<Record<string, unknown>>("GET", endpoint, {
-      query: { ...baseQuery, limit: pageSize, offset },
-    });
-    const rows = Array.isArray(res.data) ? res.data : Array.isArray(res.rows) ? res.rows : null;
-    if (!rows) return res;
-    allRows.push(...rows);
-    lastEnvelope = res;
-    const hasMore = res.hasMore === true || (res.hasMore !== false && rows.length >= pageSize);
-    if (!hasMore || rows.length === 0) {
-      stillHasMore = false;
-      break;
-    }
-    stillHasMore = true;
-    offset += rows.length;
-  }
-
-  if (lastEnvelope && Array.isArray(lastEnvelope.data)) {
-    return { ...lastEnvelope, data: allRows, total: allRows.length, hasMore: stillHasMore };
-  }
-  return { data: allRows, total: allRows.length, hasMore: stillHasMore };
-}
-
 export function resourceCrudCommands(cfg: {
   resource: string;
   singular: string;
@@ -201,17 +130,17 @@ export function resourceCrudCommands(cfg: {
   listPath?: string;
   listOptions?: readonly OptionSpec[];
   listQueryMap?: Record<string, string>;
-  listQueryBuilder?: (
+  listQueryBuilder?: (ctx: CommandContext) => Query | Promise<Query>;
+  listKeep?: (
     options: Record<string, unknown>,
-  ) => Record<string, string | number | boolean | undefined>;
+  ) => ((row: Record<string, unknown>) => boolean) | undefined;
+  listColumns?: (options: Record<string, unknown>) => string[] | undefined;
+  listBulkKeys?: readonly string[];
   itemQueryOptions?: readonly OptionSpec[];
   itemQueryMap?: Record<string, string>;
   createOptions?: readonly OptionSpec[];
   createOptionMap?: Record<string, string>;
-  createTransform?: (
-    ctx: CommandContext,
-    body: Record<string, unknown>,
-  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  bodyTransform?: (ctx: CommandContext, body: Record<string, unknown>) => Record<string, unknown>;
   updateOptions?: readonly OptionSpec[];
   updateOptionMap?: Record<string, string>;
   includeHistory?: boolean;
@@ -233,9 +162,7 @@ export function resourceCrudCommands(cfg: {
   }
 
   const itemQueryOf = (ctx: CommandContext) =>
-    cfg.itemQueryMap
-      ? buildMappedQuery(ctx.options, cfg.itemQueryMap, { supportPagination: false })
-      : undefined;
+    cfg.itemQueryMap ? buildMappedQuery(ctx.options, cfg.itemQueryMap) : undefined;
 
   const updateBaseOptions = cfg.updateOptions ?? cfg.createOptions ?? [];
   const updateBaseNames = new Set(updateBaseOptions.map((o) => o.name));
@@ -247,24 +174,24 @@ export function resourceCrudCommands(cfg: {
     {
       name: "list",
       summary: `List ${cfg.plural}`,
-      options: cfg.listOptions ?? RESOURCE_LIST_OPTIONS,
+      options: [...(cfg.listOptions ?? RESOURCE_LIST_OPTIONS), ...PAGING_OPTIONS],
       endpoints: endpointsList,
       defaultColumns: cfg.columns,
+      bulkKeys: cfg.listBulkKeys,
       async run(ctx) {
         const query = cfg.listQueryBuilder
-          ? cfg.listQueryBuilder(ctx.options)
+          ? await cfg.listQueryBuilder(ctx)
           : cfg.listQueryMap
             ? buildMappedQuery(ctx.options, cfg.listQueryMap)
             : resourceListQuery(ctx.options);
-
-        // Auto-paginate `/api/resources/*` collections when `--all` is given and no native `?all=1` listPath exists.
-        if (!cfg.listPath && ctx.options.all === true) {
-          const data = await fetchAllResourcePages(ctx, listEndpoint, query);
-          return { data, columns: cfg.columns ? [...cfg.columns] : undefined };
-        }
-
-        const data = await ctx.client.requestJson("GET", listEndpoint, { query });
-        return { data, columns: cfg.columns ? [...cfg.columns] : undefined };
+        const data = await fetchList(
+          ctx,
+          listEndpoint,
+          query,
+          { kind: cfg.listPath ? "total" : "whole" },
+          cfg.listKeep?.(ctx.options),
+        );
+        return { data, columns: cfg.listColumns?.(ctx.options) };
       },
     },
     {
@@ -292,7 +219,7 @@ export function resourceCrudCommands(cfg: {
           ? optStrings(ctx.options, cfg.createOptionMap, ctx.explicitOptions)
           : {};
         let body = await ctx.resolveBody(mapped);
-        if (cfg.createTransform) body = await cfg.createTransform(ctx, body);
+        if (cfg.bodyTransform) body = cfg.bodyTransform(ctx, body);
         const data = await ctx.client.requestJson("POST", basePath, { body });
         return { data };
       },
@@ -320,7 +247,8 @@ export function resourceCrudCommands(cfg: {
           { ...map, "expected-version": "expectedVersion" },
           ctx.explicitOptions,
         );
-        const body = await ctx.resolveBody(mapped);
+        let body = await ctx.resolveBody(mapped);
+        if (cfg.bodyTransform) body = cfg.bodyTransform(ctx, body);
         const data = await ctx.client.requestJson("PUT", `${basePath}/${id}`, {
           query: itemQueryOf(ctx),
           body,
@@ -413,16 +341,16 @@ export function endpointCommand(spec: {
   options?: readonly OptionSpec[];
   queryMap?: Record<string, string>;
   staticQuery?: Record<string, string | number | boolean>;
-  queryTransform?: (
-    ctx: CommandContext,
-    query: Record<string, string | number | boolean | undefined>,
-  ) => Record<string, string | number | boolean | undefined>;
+  queryTransform?: (ctx: CommandContext, query: Query) => Query;
   bodyMap?: Record<string, string>;
   bodyTransform?: (
     ctx: CommandContext,
     body: Record<string, unknown>,
   ) => Promise<Record<string, unknown>> | Record<string, unknown>;
   columns?: readonly string[];
+  bulkKeys?: readonly string[];
+  paging?: ListPaging;
+  responseTransform?: (data: unknown) => unknown;
   examples?: readonly string[];
   skipAuth?: boolean;
   /** Resolve the concrete URL path from args/options; defaults to replacing `:param` from args. */
@@ -440,10 +368,11 @@ export function endpointCommand(spec: {
     description: spec.description,
     aliases: spec.aliases,
     args: spec.args,
-    options: spec.options,
+    options: spec.paging ? [...(spec.options ?? []), ...PAGING_OPTIONS] : spec.options,
     examples: spec.examples,
     endpoints: [{ method: spec.method, path: spec.path }],
     defaultColumns: spec.columns,
+    bulkKeys: spec.bulkKeys,
     mutating: spec.method !== "GET",
     async run(ctx) {
       const concretePath = spec.resolvePath
@@ -456,18 +385,16 @@ export function endpointCommand(spec: {
             return encodePathSegment(direct.trim(), param);
           });
 
-      let query: Record<string, string | number | boolean | undefined> = {
+      let query: Query = {
         ...(spec.staticQuery ?? {}),
+        ...buildMappedQuery(ctx.options, spec.queryMap ?? {}, spec.booleanQueryStyle ?? "true"),
       };
-      if (spec.queryMap) {
-        const mapped = buildMappedQuery(ctx.options, spec.queryMap, {
-          supportPagination: "page" in ctx.options || "page-size" in ctx.options,
-          booleanStyle: spec.booleanQueryStyle ?? "true",
-        });
-        query = { ...query, ...mapped };
-      }
       if (spec.queryTransform) {
         query = spec.queryTransform(ctx, query);
+      }
+      const respond = spec.responseTransform ?? ((data: unknown) => data);
+      if (spec.paging) {
+        return { data: respond(await fetchList(ctx, concretePath, query, spec.paging)) };
       }
 
       let body: Record<string, unknown> | undefined;
@@ -501,7 +428,7 @@ export function endpointCommand(spec: {
         skipAuth: spec.skipAuth,
         timeoutMs: spec.timeoutMs,
       });
-      return { data, columns: spec.columns ? [...spec.columns] : undefined };
+      return { data: respond(data) };
     },
   };
 }
@@ -545,7 +472,7 @@ export function multipartUploadCommand(spec: {
           if (val !== undefined) extraFields[fieldKey] = val as string | number | boolean;
         }
       }
-      const query: Record<string, string | number | boolean | undefined> = {};
+      const query: Query = {};
       if (spec.queryMap) {
         for (const [optName, qKey] of Object.entries(spec.queryMap)) {
           if (!ctx.explicitOptions.has(optName)) continue;

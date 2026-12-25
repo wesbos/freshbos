@@ -1,16 +1,22 @@
 import { randomUUID } from "node:crypto";
-import type { CommandGroup, OptionSpec } from "../types";
+import { formatSafeJsonParseError } from "../security";
+import { AGING_RANGES } from "../../shared/receivables";
+import type { CommandContext, CommandGroup, OptionSpec } from "../types";
+import { CliError, ExitCode } from "../types";
 import {
   archiveLifecycleActions,
   buildMappedQuery,
-  COMMON_PAGED_LIST_OPTIONS,
+  COMMON_LIST_OPTIONS,
   endpointCommand,
   multipartUploadCommand,
+  onlyInActiveView,
+  onlyLookup,
   resourceCrudCommands,
 } from "./crud";
+import type { Query } from "./paging";
 
 const INVOICE_LIST_OPTIONS: readonly OptionSpec[] = [
-  ...COMMON_PAGED_LIST_OPTIONS,
+  ...COMMON_LIST_OPTIONS,
   {
     name: "status",
     type: "string",
@@ -25,13 +31,33 @@ const INVOICE_LIST_OPTIONS: readonly OptionSpec[] = [
     name: "bucket",
     type: "string",
     choices: ["overdue", "outstanding", "draft"],
-    description: "Filter by KPI bucket (overdue, outstanding, draft)",
+    description:
+      "Filter by KPI bucket (overdue, outstanding, draft), in the --kpi-currency currency only",
   },
-  { name: "aging", type: "string", description: "Filter by aging bucket" },
-  { name: "kpi-currency", type: "string", description: "Currency for summary KPI totals" },
+  {
+    name: "aging",
+    type: "string",
+    choices: AGING_RANGES.map((r) => r.key),
+    description: "Filter by aging bucket, in the --kpi-currency currency only",
+  },
+  {
+    name: "kpi-currency",
+    type: "string",
+    description:
+      "Currency for the summary totals, --bucket and --aging (default: the business currency)",
+  },
   { name: "owed", type: "boolean", description: "Only invoices with an outstanding balance" },
-  { name: "numbers", type: "string", description: "Comma-separated invoice numbers to match" },
-  { name: "any-status", type: "boolean", description: "Include any invoice status" },
+  {
+    name: "numbers",
+    type: "string",
+    description:
+      "Look up exact invoice numbers (comma-separated, up to 1000). Can't be combined with other filters. Returns only the columns the table shows",
+  },
+  {
+    name: "any-status",
+    type: "boolean",
+    description: "With --numbers: archived and deleted invoices too",
+  },
 ];
 
 const INVOICE_LIST_QUERY_MAP: Record<string, string> = {
@@ -48,13 +74,55 @@ const INVOICE_LIST_QUERY_MAP: Record<string, string> = {
   "kpi-currency": "kpiCurrency",
   sort: "sort",
   dir: "dir",
-  limit: "limit",
-  offset: "offset",
-  all: "all",
   owed: "owed",
   numbers: "numbers",
   "any-status": "anyStatus",
 };
+
+const NUMBERS_COLUMNS = [
+  "sourceId",
+  "invoiceNumber",
+  "clientSourceId",
+  "visibilityState",
+  "currencyCode",
+  "amount",
+  "outstanding",
+];
+const NUMBERS_MAX = 1000;
+
+function parseInvoiceNumbers(value: string): unknown[] {
+  const text = value.trim();
+  let numbers: unknown = text.split(",").flatMap((s) => s.trim() || []);
+  if (text.startsWith("[")) {
+    try {
+      numbers = JSON.parse(text);
+    } catch (err) {
+      throw new CliError(formatSafeJsonParseError(err, "--numbers"), ExitCode.USAGE);
+    }
+  }
+  const list = numbers as unknown[];
+  if (list.length === 0 || list.length > NUMBERS_MAX) {
+    throw new CliError(
+      `--numbers takes 1 to ${NUMBERS_MAX} invoice numbers, got ${list.length}`,
+      ExitCode.USAGE,
+    );
+  }
+  return list;
+}
+
+function invoiceListQuery({ options }: CommandContext): Query {
+  const query = buildMappedQuery(options, INVOICE_LIST_QUERY_MAP);
+  if (options.numbers !== undefined) {
+    onlyLookup(options, "numbers", ["any-status"]);
+    return { ...query, numbers: JSON.stringify(parseInvoiceNumbers(String(options.numbers))) };
+  }
+  if (options["any-status"]) {
+    throw new CliError("--any-status only works with --numbers", ExitCode.USAGE);
+  }
+  onlyInActiveView(options, ["status", "client", "currency", "from", "to", "bucket", "aging"]);
+  if (options.owed && query.to === undefined) query.to = "9999-12-31";
+  return query;
+}
 
 const INVOICE_OPTIONS: readonly OptionSpec[] = [
   { name: "client", type: "string", description: "Client sourceId" },
@@ -97,18 +165,9 @@ export const invoicesGroup: CommandGroup = {
       plural: "invoices",
       listPath: "/api/invoices/list",
       listOptions: INVOICE_LIST_OPTIONS,
-      listQueryBuilder(options) {
-        const q = buildMappedQuery(options, INVOICE_LIST_QUERY_MAP);
-        // Server expects `numbers` as a JSON string array; accept comma-separated input too (N-11).
-        if (typeof q.numbers === "string" && !q.numbers.trim().startsWith("[")) {
-          const list = q.numbers
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean);
-          q.numbers = JSON.stringify(list);
-        }
-        return q;
-      },
+      listQueryBuilder: invoiceListQuery,
+      listColumns: (options) => (options.numbers === undefined ? undefined : NUMBERS_COLUMNS),
+      listBulkKeys: ["recent"],
       columns: [
         "sourceId",
         "invoiceNumber",
@@ -134,7 +193,12 @@ export const invoicesGroup: CommandGroup = {
           action: "send_by_email",
           summary: "Email an invoice to the client",
           options: [
-            { name: "to", type: "string", description: "Recipient email address" },
+            {
+              name: "to",
+              type: "string",
+              description: "Recipient email address",
+              rejectBlank: true,
+            },
             { name: "subject", type: "string", description: "Email subject" },
             { name: "message", type: "string", description: "Email message body" },
           ],
