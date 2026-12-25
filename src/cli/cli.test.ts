@@ -124,7 +124,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
         return jsonRes({ ok: true, matched: true });
       }
       if (req.url.includes("/api/reports/profit-loss")) {
-        return jsonRes({ type: "profit-loss", netProfit: 12000 });
+        return jsonRes({ type: "profit-loss", columns: [], rows: [], netProfit: 12000 });
       }
       if (req.url.endsWith("/api/files/upload") && req.method === "POST") {
         return jsonRes({ ok: true, data: { sourceId: "file-9", filename: "receipt.pdf" } });

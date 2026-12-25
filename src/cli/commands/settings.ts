@@ -64,6 +64,15 @@ export const settingsGroup: CommandGroup = {
       summary: "Preview automatic payment processor fee expense backfill",
       method: "GET",
       path: "/api/settings/payment-options/fee-expenses-preview",
+      options: [
+        {
+          name: "from",
+          type: "string",
+          required: true,
+          description: "Add fee expenses for payments from this date (YYYY-MM-DD)",
+        },
+      ],
+      queryMap: { from: "from" },
     }),
     endpointCommand({
       name: "stripe-saved-cards-preview",
