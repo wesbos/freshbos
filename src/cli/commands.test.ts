@@ -976,7 +976,7 @@ describe("flag values", () => {
             "--events",
             "invoice.create",
           )
-        ).data.id,
+        ).id,
         ["webhooks", "list"],
       ],
     ];
@@ -1255,6 +1255,49 @@ describe("output", () => {
     );
     const expense = await id("banking", "transactions", "create-expense", tx);
     expect((await json("expenses", "get", expense)).data.expense.vendor).toBe("Shop");
+  });
+
+  it("shows a webhook secret and an invitation link in every format", async () => {
+    const formats = ["table", "csv", "json", "jsonl", "raw"];
+    const hook = [
+      "webhooks",
+      "create",
+      "--target-url",
+      "https://hooks.example.com/x",
+      "--events",
+      "invoice.create",
+    ];
+    const invite = (n: number | string) => [
+      "team",
+      "create",
+      "--first-name",
+      "Sam",
+      "--email",
+      `sam${n}@example.com`,
+      "--role",
+      "employee",
+    ];
+    for (const [i, format] of formats.entries()) {
+      expect((await ok(...hook, "-f", format)).stdout, format).toMatch(/whsec_[\w-]{20,}/);
+      const member = (await ok(...invite(i), "-f", format)).stdout;
+      expect(member, format).toMatch(/\/login\?reset=[\w-]{20,}/);
+      expect(member, format).toContain("emailSent");
+    }
+
+    const created = await ok(...hook, "-q");
+    expect(created.stdout).toMatch(/^wh_\w+\n$/);
+    expect(created.stderr).toContain("The signing secret was not shown");
+    const rolled = ["webhooks", "roll-secret", created.stdout.trim()];
+    expect((await ok(...rolled, "-q")).stdout).toMatch(/^whsec_[\w-]+\n$/);
+    expect((await ok(...rolled, "-f", "table")).stdout).toMatch(/whsec_[\w-]{20,}/);
+
+    const member = await ok(...invite("-quiet"), "-q");
+    expect(member.stdout).toMatch(/^team-[\w-]+\n$/);
+    expect(member.stderr).toContain("The invitation link was not shown");
+    const link = await id("team", "invite", member.stdout.trim());
+    expect(link).toMatch(/^https?:\/\/\S+\/login\?reset=[\w-]+\S*$/);
+    const dry = await json(...hook, "--dry-run");
+    expect(dry.dryRun).toBe(true);
   });
 
   it("removes an uploaded receipt when the expense is refused, and shows the upload in --dry-run", async () => {

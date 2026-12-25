@@ -863,6 +863,7 @@ function renderData(
         }
         return;
       }
+      if (result.idsNote) io.stderr(`${result.idsNote}\n`);
       const id = extractId(record, result.idField) ?? result.message;
       if (id) writeText(id);
       else if (typeof cleaned === "string") writeText(cleaned);

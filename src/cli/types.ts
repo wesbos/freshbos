@@ -107,6 +107,7 @@ export type CommandResult = {
   message?: string;
   binary?: BinaryPayload;
   idField?: string;
+  idsNote?: string;
   rowsNote?: string;
 };
 

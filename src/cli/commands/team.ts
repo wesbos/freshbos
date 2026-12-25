@@ -1,5 +1,7 @@
 import type { CommandGroup } from "../types";
-import { endpointCommand } from "./crud";
+import { endpointCommand, liftIntoRecord } from "./crud";
+
+const INVITE_FIELDS = ["inviteUrl", "emailSent", "emailError"];
 
 export const teamGroup: CommandGroup = {
   name: "team",
@@ -21,23 +23,37 @@ export const teamGroup: CommandGroup = {
       path: "/api/team-members/:sourceId",
       args: [{ name: "sourceId", description: "Team member sourceId", required: true }],
     }),
-    endpointCommand({
-      name: "create",
-      summary: "Add / invite a new team member",
-      method: "POST",
-      path: "/api/team-members",
-      options: [
-        { name: "first-name", type: "string", description: "First name" },
-        { name: "last-name", type: "string", description: "Last name" },
-        { name: "email", type: "string", description: "Email address" },
-        {
-          name: "role",
-          type: "string",
-          description: "Role name (owner, admin, manager, employee, contractor, accountant)",
+    liftIntoRecord(
+      endpointCommand({
+        name: "create",
+        summary: "Add / invite a new team member",
+        method: "POST",
+        path: "/api/team-members",
+        options: [
+          { name: "first-name", type: "string", description: "First name" },
+          { name: "last-name", type: "string", description: "Last name" },
+          { name: "email", type: "string", description: "Email address" },
+          {
+            name: "role",
+            type: "string",
+            description: "Role name (owner, admin, manager, employee, contractor, accountant)",
+          },
+        ],
+        bodyMap: {
+          "first-name": "firstName",
+          "last-name": "lastName",
+          email: "email",
+          role: "role",
         },
-      ],
-      bodyMap: { "first-name": "firstName", "last-name": "lastName", email: "email", role: "role" },
-    }),
+      }),
+      {
+        fields: INVITE_FIELDS,
+        idsNote: ({ sourceId, inviteUrl }) =>
+          inviteUrl === undefined
+            ? undefined
+            : `The invitation link was not shown. To get a new one, run: bosbooks team invite ${String(sourceId)}`,
+      },
+    ),
     endpointCommand({
       name: "update",
       summary: "Update a team member's role, rate or status",
@@ -52,14 +68,24 @@ export const teamGroup: CommandGroup = {
       path: "/api/team-members/:sourceId",
       args: [{ name: "sourceId", description: "Team member sourceId", required: true }],
     }),
-    endpointCommand({
-      name: "invite",
-      summary: "Send or resend a team member invitation email",
-      method: "POST",
-      path: "/api/team-members/:sourceId/invite",
-      args: [{ name: "sourceId", description: "Team member sourceId", required: true }],
-      sendEmptyObject: true,
-    }),
+    liftIntoRecord(
+      endpointCommand({
+        name: "invite",
+        summary: "Send or resend a team member invitation email",
+        method: "POST",
+        path: "/api/team-members/:sourceId/invite",
+        args: [{ name: "sourceId", description: "Team member sourceId", required: true }],
+        sendEmptyObject: true,
+      }),
+      {
+        fields: INVITE_FIELDS,
+        idField: "inviteUrl",
+        idsNote: ({ inviteUrl, emailSent }) =>
+          inviteUrl === undefined
+            ? `The server did not return the link. The invitation email was ${emailSent ? "" : "not "}sent.`
+            : undefined,
+      },
+    ),
     endpointCommand({
       name: "permissions-set",
       summary: "Update a team member's granular permissions (PUT)",

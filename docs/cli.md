@@ -42,6 +42,12 @@ TOKEN=$(printf '%s\n' "$BOSBOOKS_PASSWORD" | bosbooks auth login \
   --identifier owner@example.com --password-stdin --mint-token "ci" --no-save -q)
 ```
 
+The server shows some other values only once too. These commands print them in every format:
+
+- `webhooks create` prints the signing `secret`. With `-q`, it prints the webhook ID and says on stderr that the secret was not shown.
+- `webhooks roll-secret` prints the new secret. With `-q`, it prints only the secret.
+- `team create` and `team invite` print the `inviteUrl` if the server returns one, and `emailSent`. With `-q`, `team create` prints the member's ID and `team invite` prints only the link.
+
 Saved credentials are stored in `~/.config/bosbooks/config.json` with atomic `0600` file permissions and are bound strictly to the profile's URL origin (passing `--url` to another host never sends your saved profile token there). Cleartext `http://` is permitted only for loopback addresses (`localhost`, `127.0.0.1`, `[::1]`) unless `--allow-insecure-http` (or `BOSBOOKS_ALLOW_INSECURE_HTTP=1`) is explicitly set.
 
 ### Two-factor sign-in
@@ -77,11 +83,11 @@ A healthy server with no saved credentials is `ok: true`.
 A backup download needs a signed-in session of the account owner, not a token. Sign in without `--mint-token` first. Each grant works for one download.
 
 ```bash
-GRANT=$(printf '%s\n' "$BOSBOOKS_PASSWORD" | bosbooks backups authorize --password-stdin | jq -r .grant)
+GRANT=$(printf '%s\n' "$BOSBOOKS_PASSWORD" | bosbooks backups authorize --password-stdin -q)
 bosbooks backups download --grant "$GRANT" -o backup.sql
 ```
 
-`backups authorize` makes a download grant. Pass `--purpose restore` for a restore, and `--otp` if the account uses two-factor sign-in.
+`backups authorize` makes a download grant. With `-q`, it prints only the grant. Pass `--purpose restore` for a restore, and `--otp` if the account uses two-factor sign-in.
 
 ## Global flags
 

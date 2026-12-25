@@ -9,7 +9,7 @@ import type {
 } from "../types";
 import { CliError, ExitCode } from "../types";
 import { fetchList, PAGING_OPTIONS } from "./paging";
-import type { EveryRow, ListPaging, Query } from "./paging";
+import type { EveryRow, ListPaging, Query, Row } from "./paging";
 
 export const RESOURCE_LIST_OPTIONS: readonly OptionSpec[] = [
   { name: "query", alias: "Q", type: "string", description: "Free-text search query (q)" },
@@ -458,6 +458,31 @@ export function endpointCommand(spec: {
         timeoutMs: spec.timeoutMs,
       });
       return { data: respond(data), rowsNote: spec.rowsNote?.(data) };
+    },
+  };
+}
+
+export function liftIntoRecord(
+  command: CommandDef,
+  lift: {
+    fields: readonly string[];
+    idField?: string;
+    idsNote?: (record: Row) => string | undefined;
+  },
+): CommandDef {
+  return {
+    ...command,
+    async run(ctx) {
+      const result = await command.run(ctx);
+      if (!result || ctx.global.dryRun) return result;
+      const answer = result.data as Row;
+      const lifted = Object.fromEntries(
+        lift.fields.flatMap((field) =>
+          answer[field] === undefined ? [] : [[field, answer[field]]],
+        ),
+      );
+      const record = { ...lifted, ...(answer.data as Row | undefined) };
+      return { data: record, idField: lift.idField, idsNote: lift.idsNote?.(record) };
     },
   };
 }

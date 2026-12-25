@@ -375,9 +375,9 @@ describe("CLI sign-in, sign-out and health state against the real server", () =>
   it("downloads a backup with the grant that `backups authorize` returns by default", async () => {
     const app = await setUp(createTestApp());
     expect((await cli(app, ["--url", ORIGIN, ...LOGIN])).code).toBe(ExitCode.OK);
-    const authorized = await cli(app, ["backups", "authorize", "--password-stdin"]);
+    const authorized = await cli(app, ["backups", "authorize", "--password-stdin", "-q"]);
     expect(authorized.code, authorized.stderr).toBe(ExitCode.OK);
-    const { grant } = JSON.parse(authorized.stdout);
+    const grant = authorized.stdout.trim();
     const target = path.join(dir, "backup.sql");
     const res = await cli(app, ["backups", "download", "--grant", grant, "-o", target]);
     expect(res.code, res.stderr).toBe(ExitCode.OK);

@@ -7,9 +7,9 @@ import {
 } from "../config";
 import type { CliProfile } from "../config";
 import { encodePathSegment, hasControlChars, shellQuote, urlOrigin } from "../security";
-import type { CommandContext, CommandDef, CommandGroup } from "../types";
+import type { CommandContext, CommandGroup } from "../types";
 import { CliError, ExitCode } from "../types";
-import { endpointCommand, requireArg } from "./crud";
+import { endpointCommand, liftIntoRecord, requireArg } from "./crud";
 
 async function readSecretFromInput(
   ctx: CommandContext,
@@ -50,18 +50,6 @@ async function verifySecondFactor(
     headers: { Cookie: challengeCookie, ...businessHeader },
     skipAuth: true,
   });
-}
-
-function showNewToken(create: CommandDef): CommandDef {
-  return {
-    ...create,
-    async run(ctx) {
-      const result = await create.run(ctx);
-      if (!result || ctx.global.dryRun) return result;
-      const { token, data, ...rest } = result.data as Record<string, unknown>;
-      return { data: { ...rest, token, ...(data as object) }, idField: "token" };
-    },
-  };
 }
 
 export const authGroup: CommandGroup = {
@@ -545,7 +533,7 @@ export const authGroup: CommandGroup = {
             "createdAt",
           ],
         }),
-        showNewToken(
+        liftIntoRecord(
           endpointCommand({
             name: "create",
             summary: "Create a personal access token and print it (it is shown only once)",
@@ -566,6 +554,7 @@ export const authGroup: CommandGroup = {
               "expires-in-days": "expiresInDays",
             },
           }),
+          { fields: ["token"], idField: "token" },
         ),
         endpointCommand({
           name: "revoke",

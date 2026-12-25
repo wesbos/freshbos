@@ -1,6 +1,6 @@
 import { SETTINGS_SECTIONS } from "../../shared/settings-sections";
 import type { CommandGroup } from "../types";
-import { endpointCommand } from "./crud";
+import { endpointCommand, liftIntoRecord } from "./crud";
 
 export const settingsGroup: CommandGroup = {
   name: "settings",
@@ -103,34 +103,41 @@ export const webhooksGroup: CommandGroup = {
       path: "/api/integrations/webhooks",
       columns: ["id", "url", "events", "active", "createdAt"],
     }),
-    endpointCommand({
-      name: "create",
-      summary: "Create a new outbound webhook endpoint (use --target-url, not global --url)",
-      method: "POST",
-      path: "/api/integrations/webhooks",
-      options: [
-        { name: "target-url", type: "string", description: "Webhook receiver HTTPS URL" },
-        { name: "description", type: "string", description: "Optional webhook description" },
-        { name: "events", type: "array", description: "Event name to subscribe to (repeatable)" },
-        {
-          name: "active",
-          type: "boolean",
-          description: "Whether the webhook is active (--no-active to create paused)",
+    liftIntoRecord(
+      endpointCommand({
+        name: "create",
+        summary: "Create a new outbound webhook endpoint (use --target-url, not global --url)",
+        method: "POST",
+        path: "/api/integrations/webhooks",
+        options: [
+          { name: "target-url", type: "string", description: "Webhook receiver HTTPS URL" },
+          { name: "description", type: "string", description: "Optional webhook description" },
+          { name: "events", type: "array", description: "Event name to subscribe to (repeatable)" },
+          {
+            name: "active",
+            type: "boolean",
+            description: "Whether the webhook is active (--no-active to create paused)",
+          },
+          {
+            name: "enabled",
+            type: "boolean",
+            description: "Alias for --active (--no-enabled to create paused)",
+          },
+        ],
+        bodyMap: {
+          "target-url": "url",
+          description: "description",
+          events: "events",
+          active: "active",
+          enabled: "active",
         },
-        {
-          name: "enabled",
-          type: "boolean",
-          description: "Alias for --active (--no-enabled to create paused)",
-        },
-      ],
-      bodyMap: {
-        "target-url": "url",
-        description: "description",
-        events: "events",
-        active: "active",
-        enabled: "active",
+      }),
+      {
+        fields: ["secret"],
+        idsNote: ({ id }) =>
+          `The signing secret was not shown. To get a new one, run: bosbooks webhooks roll-secret ${String(id)}`,
       },
-    }),
+    ),
     endpointCommand({
       name: "update",
       summary: "Update an existing webhook",
@@ -170,14 +177,18 @@ export const webhooksGroup: CommandGroup = {
       args: [{ name: "id", description: "Webhook ID", required: true }],
       sendEmptyObject: true,
     }),
-    endpointCommand({
-      name: "roll-secret",
-      summary: "Rotate the signing secret for a webhook",
-      method: "POST",
-      path: "/api/integrations/webhooks/:id/roll-secret",
-      args: [{ name: "id", description: "Webhook ID", required: true }],
-      sendEmptyObject: true,
-    }),
+    liftIntoRecord(
+      endpointCommand({
+        name: "roll-secret",
+        summary:
+          "Rotate the signing secret for a webhook and print the new one (it is shown only once)",
+        method: "POST",
+        path: "/api/integrations/webhooks/:id/roll-secret",
+        args: [{ name: "id", description: "Webhook ID", required: true }],
+        sendEmptyObject: true,
+      }),
+      { fields: ["secret"], idField: "secret" },
+    ),
     endpointCommand({
       name: "deliveries",
       summary: "List recent webhook delivery attempts",

@@ -2,7 +2,7 @@ import { LONG_OPERATION_TIMEOUT_MS } from "../client";
 import { encodePathKey } from "../security";
 import type { CommandGroup } from "../types";
 import { CliError, ExitCode } from "../types";
-import { endpointCommand, requireArg } from "./crud";
+import { endpointCommand, liftIntoRecord, requireArg } from "./crud";
 
 export const backupsGroup: CommandGroup = {
   name: "backups",
@@ -16,42 +16,49 @@ export const backupsGroup: CommandGroup = {
       method: "GET",
       path: "/api/backups",
     }),
-    endpointCommand({
-      name: "authorize",
-      summary: "Authorize a sensitive backup download/restore grant with fresh owner auth",
-      method: "POST",
-      path: "/api/backups/authorize",
-      options: [
-        {
-          name: "purpose",
-          type: "string",
-          choices: ["download", "restore"],
-          description: "What the grant is for (default: download)",
+    liftIntoRecord(
+      endpointCommand({
+        name: "authorize",
+        summary: "Authorize a sensitive backup download/restore grant with fresh owner auth",
+        method: "POST",
+        path: "/api/backups/authorize",
+        options: [
+          {
+            name: "purpose",
+            type: "string",
+            choices: ["download", "restore"],
+            description: "What the grant is for (default: download)",
+          },
+          {
+            name: "password",
+            type: "string",
+            description: "Owner password for re-authentication (prefer --password-stdin)",
+          },
+          {
+            name: "password-stdin",
+            type: "boolean",
+            description: "Read owner password from stdin",
+          },
+          {
+            name: "otp",
+            type: "string",
+            description: "Two-factor code or backup code, for accounts with two-factor sign-in",
+          },
+        ],
+        bodyMap: { purpose: "purpose", password: "password", otp: "code" },
+        async bodyTransform(ctx, body) {
+          if (body.purpose === undefined) body.purpose = "download";
+          if (body.password === undefined && ctx.options["password-stdin"] === true) {
+            const pw = (await ctx.io.stdinText()).replace(/\r?\n$/, "");
+            if (!pw)
+              throw new CliError("Expected password on stdin (--password-stdin)", ExitCode.USAGE);
+            body.password = pw;
+          }
+          return body;
         },
-        {
-          name: "password",
-          type: "string",
-          description: "Owner password for re-authentication (prefer --password-stdin)",
-        },
-        { name: "password-stdin", type: "boolean", description: "Read owner password from stdin" },
-        {
-          name: "otp",
-          type: "string",
-          description: "Two-factor code or backup code, for accounts with two-factor sign-in",
-        },
-      ],
-      bodyMap: { purpose: "purpose", password: "password", otp: "code" },
-      async bodyTransform(ctx, body) {
-        if (body.purpose === undefined) body.purpose = "download";
-        if (body.password === undefined && ctx.options["password-stdin"] === true) {
-          const pw = (await ctx.io.stdinText()).replace(/\r?\n$/, "");
-          if (!pw)
-            throw new CliError("Expected password on stdin (--password-stdin)", ExitCode.USAGE);
-          body.password = pw;
-        }
-        return body;
-      },
-    }),
+      }),
+      { fields: ["grant", "expiresInSeconds"], idField: "grant" },
+    ),
     endpointCommand({
       name: "download",
       summary: "Download a full backup archive",
