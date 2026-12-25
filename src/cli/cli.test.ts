@@ -307,7 +307,7 @@ describe("BosBooks CLI end-to-end command execution", () => {
 
   it("saves session cookies on auth login into local config profile", async () => {
     const h = makeHarness(() =>
-      jsonRes({ ok: true, user: { email: "owner@example.com" } }, 200, {
+      jsonRes({ ok: true, authenticated: true, user: { email: "owner@example.com" } }, 200, {
         "Set-Cookie": "bosbooks_session=abc123; Path=/; HttpOnly",
       }),
     );

@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -118,6 +118,8 @@ const jsonRes = (body: unknown, status = 200, headers?: Record<string, string>) 
     headers: { "Content-Type": "application/json", ...headers },
   });
 
+const SESSION_COOKIE = { "Set-Cookie": "bosbooks_session=temp; Path=/" };
+
 describe("CLI sign-in, sign-out and health state against the real server", () => {
   it("keeps the saved token when a two-factor account signs in without a valid code", async () => {
     const app = await setUp(createTestApp());
@@ -191,8 +193,8 @@ describe("CLI sign-in, sign-out and health state against the real server", () =>
         async (url) => {
           calls.push(new URL(url).pathname);
           return url.endsWith("/login") && sendsCookie
-            ? jsonRes({ ok: true }, 200, { "Set-Cookie": "bosbooks_session=temp; Path=/" })
-            : jsonRes({ ok: true });
+            ? jsonRes({ ok: true, authenticated: true }, 200, SESSION_COOKIE)
+            : jsonRes({ ok: true, authenticated: true });
         },
         [...LOGIN, "--mint-token", "cli"],
       );
@@ -207,7 +209,7 @@ describe("CLI sign-in, sign-out and health state against the real server", () =>
     const res = await cli(
       async (url) => {
         if (url.endsWith("/login"))
-          return jsonRes({ ok: true }, 200, { "Set-Cookie": "bosbooks_session=temp; Path=/" });
+          return jsonRes({ ok: true, authenticated: true }, 200, SESSION_COOKIE);
         if (url.endsWith("/tokens")) return jsonRes({ token: "minted" }, 201);
         return jsonRes({ error: "logout failed" }, 500);
       },
@@ -216,6 +218,121 @@ describe("CLI sign-in, sign-out and health state against the real server", () =>
     expect(res.code).toBe(ExitCode.OK);
     expect(res.stderr).toContain("still active");
     expect(savedProfile().token).toBe("minted");
+  });
+
+  it("saves no session that the server did not confirm", async () => {
+    const profile = { url: ORIGIN, token: "working" };
+    saveProfile(profile);
+    for (const [login, verify] of [
+      [{ ok: true, authenticated: false }, {}],
+      [
+        { ok: true, twoFactorRequired: true },
+        { ok: true, twoFactorRequired: true },
+      ],
+      [{ ok: true, authenticated: false, switchBusiness: "biz\r\nX: y" }, {}],
+      [{ ok: true, authenticated: false, switchBusiness: "biz\u001b[2J" }, {}],
+    ]) {
+      const res = await cli(
+        async (url) => jsonRes(url.endsWith("/login") ? login : verify, 200, SESSION_COOKIE),
+        [...LOGIN, "--otp", "123456"],
+      );
+      expect(res.code, JSON.stringify(login)).toBe(ExitCode.ERROR);
+      expect(res.stderr).toContain("The saved profile was not changed");
+      expect(savedProfile()).toEqual(profile);
+    }
+  });
+
+  it("signs out a session that it neither saves nor uses", async () => {
+    const app = await setUp(createTestApp());
+    const calls: string[] = [];
+    let cookie = "";
+    const res = await cli(
+      async (url, init) => {
+        calls.push(new URL(url).pathname);
+        const answer = await app.app.request(url, init);
+        if (url.endsWith("/login")) cookie = answer.headers.getSetCookie()[0]!.split(";")[0]!;
+        return answer;
+      },
+      ["--url", ORIGIN, ...LOGIN, "--no-save"],
+    );
+    expect(res.code, res.stderr).toBe(ExitCode.OK);
+    expect(calls).toEqual(["/api/auth/login", "/api/auth/logout"]);
+    const session = await cli(app, ["--url", ORIGIN, "--cookie", cookie, "auth", "session"]);
+    expect(JSON.parse(session.stdout).authenticated).toBe(false);
+  });
+
+  it("shows a new token in every format, and only the token with -q", async () => {
+    const app = await setUp(createTestApp());
+    expect((await cli(app, ["--url", ORIGIN, ...LOGIN])).code).toBe(ExitCode.OK);
+    const create = ["auth", "tokens", "create", "--name", "ci"];
+    const mint = [...LOGIN, "--mint-token", "ci", "--no-save"];
+    for (const argv of [create, mint]) {
+      const tokens = new Set<string>();
+      for (const format of ["table", "csv", "json", "jsonl", "raw", "ids"]) {
+        const res = await cli(app, [...argv, "-f", format]);
+        expect(res.code, res.stderr).toBe(ExitCode.OK);
+        const token = /fbos_[\w-]{20,}/.exec(res.stdout)?.[0];
+        expect(token, `${argv.join(" ")} ${format}`).toBeTruthy();
+        tokens.add(token!);
+      }
+      expect(tokens.size).toBe(6);
+      const quiet = (await cli(app, [...argv, "-q"])).stdout;
+      expect(quiet).toMatch(/^fbos_[\w-]+\n$/);
+      const session = await cli(app, ["--token", quiet.trim(), "auth", "session"]);
+      expect(JSON.parse(session.stdout).authenticated).toBe(true);
+    }
+  });
+
+  it("checks that the profile can be saved before it signs in", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    chmodSync(dir, 0o500);
+    try {
+      let calls = 0;
+      const res = await cli(async () => {
+        calls++;
+        return jsonRes({});
+      }, ["--url", ORIGIN, ...LOGIN, "--mint-token", "ci"]);
+      expect(res.code).toBe(ExitCode.ERROR);
+      expect(res.stderr).toContain(dir);
+      expect(calls).toBe(0);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+
+  it("doctor exits with 0 only when it prints ok:true", async () => {
+    const healthy = { ok: true, authenticated: true };
+    for (const [flags, health, code] of [
+      [[], healthy, ExitCode.USAGE],
+      [["--url", "not a url"], healthy, ExitCode.USAGE],
+      [["--url", ORIGIN], new Error("down"), ExitCode.NETWORK],
+      [["--url", ORIGIN], { ok: false }, ExitCode.NETWORK],
+      [["--url", ORIGIN, "--token", "t"], { text: "<html>" }, ExitCode.NETWORK],
+      [["--url", ORIGIN, "--token", "t"], healthy, ExitCode.OK],
+    ] as const) {
+      const res = await cli(async () => {
+        if (health instanceof Error) throw health;
+        return jsonRes(health);
+      }, [...flags, "doctor"]);
+      expect(res.code, res.stdout).toBe(code);
+      expect(JSON.parse(res.stdout).ok).toBe(code === ExitCode.OK);
+    }
+  });
+
+  it("quotes the profile name in the command that removes its token", async () => {
+    for (const [name, quoted] of [
+      ["work", "work"],
+      ["my books; ls", "'my books; ls'"],
+      ["it's", String.raw`'it'\''s'`],
+    ] as const) {
+      writeFileSync(
+        configPath,
+        JSON.stringify({ profiles: { [name]: { url: ORIGIN, token: "t" } } }),
+        { mode: 0o600 },
+      );
+      const res = await cli(async () => jsonRes({ ok: true }), ["-p", name, "auth", "logout"]);
+      expect(JSON.parse(res.stdout).note).toContain(`config unset token --profile ${quoted}\``);
+    }
   });
 
   it("doctor fails for a rejected credential and passes without one", async () => {

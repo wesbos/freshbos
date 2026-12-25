@@ -1,7 +1,13 @@
-import { getProfile, loadConfig, resolveProfileName, updateConfig } from "../config";
+import {
+  assertConfigWritable,
+  getProfile,
+  loadConfig,
+  resolveProfileName,
+  updateConfig,
+} from "../config";
 import type { CliProfile } from "../config";
-import { encodePathSegment, urlOrigin } from "../security";
-import type { CommandContext, CommandGroup } from "../types";
+import { encodePathSegment, hasControlChars, shellQuote, urlOrigin } from "../security";
+import type { CommandContext, CommandDef, CommandGroup } from "../types";
 import { CliError, ExitCode } from "../types";
 import { endpointCommand, requireArg } from "./crud";
 
@@ -44,6 +50,18 @@ async function verifySecondFactor(
     headers: { Cookie: challengeCookie, ...businessHeader },
     skipAuth: true,
   });
+}
+
+function showNewToken(create: CommandDef): CommandDef {
+  return {
+    ...create,
+    async run(ctx) {
+      const result = await create.run(ctx);
+      if (!result || ctx.global.dryRun) return result;
+      const { token, data, ...rest } = result.data as Record<string, unknown>;
+      return { data: { ...rest, token, ...(data as object) }, idField: "token" };
+    },
+  };
 }
 
 export const authGroup: CommandGroup = {
@@ -91,6 +109,8 @@ export const authGroup: CommandGroup = {
         if (ctx.explicitOptions.has("identifier")) extra.identifier = ctx.options.identifier;
         if (ctx.explicitOptions.has("password")) extra.password = ctx.options.password;
         const body = await ctx.resolveBody(extra);
+        const shouldSave = ctx.options.save !== false;
+        if (shouldSave && !ctx.global.dryRun) assertConfigWritable(ctx.configPath);
 
         if (body.password === undefined) {
           const secret = await readSecretFromInput(ctx, {
@@ -108,8 +128,15 @@ export const authGroup: CommandGroup = {
 
         if (ctx.global.dryRun) return { data };
 
-        const business =
-          typeof data.switchBusiness === "string" ? data.switchBusiness : ctx.client.business;
+        const switchBusiness =
+          typeof data.switchBusiness === "string" ? data.switchBusiness : undefined;
+        if (switchBusiness && hasControlChars(switchBusiness)) {
+          throw new CliError(
+            "Sign-in failed: the server sent an invalid business id. The saved profile was not changed.",
+            ExitCode.ERROR,
+          );
+        }
+        const business = switchBusiness || ctx.client.business;
         const businessHeader: Record<string, string> = business
           ? { "X-BosBooks-Business": business }
           : {};
@@ -117,7 +144,10 @@ export const authGroup: CommandGroup = {
         if (data.twoFactorRequired === true) {
           verified = await verifySecondFactor(ctx, businessHeader);
         }
-        if (!ctx.client.lastSetCookie) {
+        const signedIn = verified
+          ? verified.twoFactorRequired !== true && Boolean(verified.user)
+          : data.authenticated === true || Boolean(switchBusiness);
+        if (!signedIn || !ctx.client.lastSetCookie) {
           throw new CliError(
             "Sign-in failed: the server did not start a session. The saved profile was not changed.",
             ExitCode.ERROR,
@@ -125,9 +155,20 @@ export const authGroup: CommandGroup = {
         }
 
         const mintName = ctx.options["mint-token"] as string | undefined;
-        const shouldSave = ctx.options.save !== false;
         const tempCookie = ctx.client.lastSetCookie;
         const sessionHeaders = { Cookie: tempCookie, ...businessHeader };
+        const signOut = () =>
+          ctx.client
+            .requestJson("POST", "/api/auth/logout", {
+              body: {},
+              headers: sessionHeaders,
+              skipAuth: true,
+            })
+            .catch((err: unknown) => {
+              ctx.io.stderr(
+                `Warning: could not sign out the temporary session, so it is still active: ${(err as Error).message}\n`,
+              );
+            });
         let mintedToken: string | undefined;
 
         // Mint PAT even when --no-save is passed, and ALWAYS log out the temp session in `finally`.
@@ -146,17 +187,7 @@ export const authGroup: CommandGroup = {
               (minted.token as string | undefined) ??
               ((minted.data as Record<string, unknown> | undefined)?.token as string | undefined);
           } finally {
-            await ctx.client
-              .requestJson("POST", "/api/auth/logout", {
-                body: {},
-                headers: sessionHeaders,
-                skipAuth: true,
-              })
-              .catch((err: unknown) => {
-                ctx.io.stderr(
-                  `Warning: could not sign out the temporary session, so it is still active: ${(err as Error).message}\n`,
-                );
-              });
+            await signOut();
           }
           if (typeof mintedToken !== "string" || !mintedToken) {
             throw new CliError(
@@ -164,11 +195,13 @@ export const authGroup: CommandGroup = {
               ExitCode.ERROR,
             );
           }
+        } else if (!shouldSave) {
+          await signOut();
         }
 
         let profileName = ctx.global.profile || ctx.env.BOSBOOKS_PROFILE || "default";
-        if (shouldSave) {
-          profileName = updateConfig(ctx.configPath, (cfg) => {
+        const saveProfile = () =>
+          updateConfig(ctx.configPath, (cfg) => {
             const resolved = resolveProfileName(cfg, ctx.global, ctx.env);
             const existing = getProfile(cfg, resolved);
             const oldOrigin = urlOrigin(existing.url);
@@ -190,6 +223,19 @@ export const authGroup: CommandGroup = {
             cfg.profiles[resolved] = prof;
             return resolved;
           });
+        if (shouldSave) {
+          try {
+            profileName = saveProfile();
+          } catch (err) {
+            if (!mintedToken) {
+              await signOut();
+              throw err;
+            }
+            throw new CliError(
+              `The token "${mintName}" was created but could not be saved, so revoke it: ${(err as Error).message}`,
+              err instanceof CliError ? err.exitCode : ExitCode.ERROR,
+            );
+          }
         }
 
         const user = data.user ?? verified?.user;
@@ -214,6 +260,7 @@ export const authGroup: CommandGroup = {
             ...(typeof businessObj?.name === "string" ? { business: businessObj.name } : {}),
             ...(business ? { businessId: business } : {}),
           },
+          idField: "token",
         };
       },
     },
@@ -251,7 +298,7 @@ export const authGroup: CommandGroup = {
         if (!cookie) notes.push("There was no session cookie for this server to sign out.");
         if (tokenSaved) {
           notes.push(
-            `The token saved in profile "${profileName}" is still saved and still works: sign-out does not revoke it. To remove it from this computer, run \`bosbooks config unset token --profile ${profileName}\`.`,
+            `The token saved in profile "${profileName}" is still saved and still works: sign-out does not revoke it. To remove it from this computer, run \`bosbooks config unset token --profile ${shellQuote(profileName)}\`.`,
           );
         } else if (token) {
           notes.push("Sign-out does not revoke the token from --token or BOSBOOKS_TOKEN.");
@@ -498,26 +545,28 @@ export const authGroup: CommandGroup = {
             "createdAt",
           ],
         }),
-        endpointCommand({
-          name: "create",
-          summary: "Create a new personal access token",
-          method: "POST",
-          path: "/api/auth/tokens",
-          options: [
-            { name: "name", type: "string", description: "Token label" },
-            {
-              name: "read-only",
-              type: "boolean",
-              description: "Restrict token to read-only access",
+        showNewToken(
+          endpointCommand({
+            name: "create",
+            summary: "Create a personal access token and print it (it is shown only once)",
+            method: "POST",
+            path: "/api/auth/tokens",
+            options: [
+              { name: "name", type: "string", description: "Token label" },
+              {
+                name: "read-only",
+                type: "boolean",
+                description: "Restrict token to read-only access",
+              },
+              { name: "expires-in-days", type: "number", description: "Token lifetime in days" },
+            ],
+            bodyMap: {
+              name: "name",
+              "read-only": "readOnly",
+              "expires-in-days": "expiresInDays",
             },
-            { name: "expires-in-days", type: "number", description: "Token lifetime in days" },
-          ],
-          bodyMap: {
-            name: "name",
-            "read-only": "readOnly",
-            "expires-in-days": "expiresInDays",
-          },
-        }),
+          }),
+        ),
         endpointCommand({
           name: "revoke",
           summary: "Revoke a personal access token by ID",
