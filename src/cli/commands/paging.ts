@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { LONG_OPERATION_TIMEOUT_MS } from "../client";
 import type { CommandContext, OptionSpec } from "../types";
 import { CliError, ExitCode } from "../types";
@@ -6,6 +7,8 @@ export type Query = Record<string, string | number | boolean | undefined>;
 
 const DEFAULT_PAGE_SIZE = 30;
 const PAGE_MAX = 500;
+const WHOLE_LIST_MAX = 1_000_000;
+const JOIN_COST_IN_PAGES = 4;
 
 export const PAGING_OPTIONS: readonly OptionSpec[] = [
   {
@@ -125,6 +128,8 @@ async function readTotalPage(ctx: CommandContext, endpoint: string, query: Query
 const matches = (row: Row, only: Query) =>
   Object.entries(only).every(([field, value]) => value === undefined || row[field] === value);
 
+const hasFilter = (only: Query) => Object.values(only).some((value) => value !== undefined);
+
 const VISIBILITY_OF_VIEW: Record<string, Query> = {
   active: { includeArchived: "1" },
   archived: { visibilityState: "archived" },
@@ -137,62 +142,70 @@ async function readJoined(
   query: Query,
   every: Exclude<EveryRow, "ids">,
   only: Query,
-): Promise<Row[] | "moved" | undefined> {
-  let whole: Map<unknown, Row> | undefined;
-  if (every.resource) {
-    const { data } = await ctx.client.requestJson<Envelope>(
-      "GET",
-      `/api/resources/${every.resource}`,
-      {
-        query: { ...VISIBILITY_OF_VIEW[String(query.view ?? "active")], ...only },
-        timeoutMs: LONG_OPERATION_TIMEOUT_MS,
-      },
-    );
-    whole = new Map(rowsOf(data).map((row) => [row.sourceId, row]));
-    if (whole.size === 0) return [];
-  }
-  const { rows: listed } = await readTotalPage(ctx, endpoint, { ...query, all: 1, ...every.query });
-  if (!whole) return listed;
-  const rows: Row[] = [];
-  for (const row of listed) {
-    if (!matches(row, only)) continue;
-    const record = whole.get(row.sourceId);
-    if (!record) return "moved";
-    if (
-      row.visibilityState !== undefined &&
-      Number(row.visibilityState ?? 0) !== Number(record.visibilityState ?? 0)
-    ) {
-      return "moved";
-    }
-    rows.push({
-      ...record,
-      ...Object.fromEntries((every.fields ?? []).map((field) => [field, row[field]])),
+  first: Page,
+): Promise<Page | undefined> {
+  const readListed = async () =>
+    (await readTotalPage(ctx, endpoint, { ...query, all: 1, ...every.query })).rows;
+  if (!every.resource) return { ...first, rows: await readListed() };
+  const readWhole = async () => {
+    const path = `/api/resources/${every.resource}`;
+    const { data } = await ctx.client.requestJson<Envelope>("GET", path, {
+      query: { ...VISIBILITY_OF_VIEW[String(query.view ?? "active")], ...only },
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
     });
+    return rowsOf(data);
+  };
+  const filtered = hasFilter(only);
+  const [readSmall, readLarge] = filtered ? [readWhole, readListed] : [readListed, readWhole];
+  let small = await readSmall();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (small.length === 0) return { ...first, rows: [] };
+    const [large, page] = await Promise.all([
+      readLarge(),
+      readTotalPage(ctx, endpoint, { ...query, limit: 1 }),
+    ]);
+    const [whole, listed] = filtered ? [small, large] : [large, small];
+    const records = new Map(whole.map((row) => [row.sourceId, row]));
+    const kept = listed.filter((row) => matches(row, only));
+    const now = await readSmall();
+    if (isDeepStrictEqual(now, small) && kept.every((row) => records.has(row.sourceId))) {
+      const rows = kept.map((row) => ({
+        ...records.get(row.sourceId),
+        ...Object.fromEntries((every.fields ?? []).map((field) => [field, row[field]])),
+      }));
+      const complete = every.complete ? await every.complete(ctx, rows) : rows;
+      return complete && { ...page, rows: complete };
+    }
+    small = now;
   }
-  return every.complete ? every.complete(ctx, rows) : rows;
+  throw listMoved();
 }
 
-async function readEveryPage(
+async function readPages(
   ctx: CommandContext,
   endpoint: string,
   query: Query,
-  checkIds: boolean,
+  { start = 0, wanted = Number.POSITIVE_INFINITY, checkIds = false },
 ): Promise<Page> {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const first = await readTotalPage(ctx, endpoint, { ...query, limit: PAGE_MAX, offset: 0 });
+    const first = await readTotalPage(ctx, endpoint, { ...query, limit: PAGE_MAX, offset: start });
     const rows = [...first.rows];
-    let moved = false;
-    while (!moved && rows.length < first.total) {
+    const expected = Math.max(0, Math.min(wanted, first.total - start));
+    let moved = rows.length === 0 && expected > 0;
+    while (!moved && rows.length < expected) {
       const page = await readTotalPage(ctx, endpoint, {
         ...query,
-        limit: PAGE_MAX,
-        offset: rows.length,
+        limit: Math.min(PAGE_MAX, expected - rows.length + 1),
+        offset: start + rows.length - 1,
       });
-      moved = page.total !== first.total || page.rows.length === 0;
-      rows.push(...page.rows);
+      moved =
+        page.total !== first.total ||
+        page.rows.length < 2 ||
+        rowId(page.rows[0]) !== rowId(rows.at(-1));
+      rows.push(...page.rows.slice(1));
     }
     const ids = rows.map(rowId);
-    moved ||= rows.length !== first.total || new Set(ids).size !== rows.length;
+    moved ||= rows.length !== expected || new Set(ids).size !== rows.length;
     if (!moved && checkIds && first.rows.length < first.total) {
       const now = await readTotalPage(ctx, endpoint, { ...query, all: 1 });
       moved = now.rows.length !== rows.length || now.rows.some((row, i) => rowId(row) !== ids[i]);
@@ -210,16 +223,14 @@ async function readEveryRow(
   only: Query,
 ): Promise<Page> {
   if (every === undefined || every === "ids") {
-    return readEveryPage(ctx, endpoint, query, every === "ids");
+    return readPages(ctx, endpoint, query, { checkIds: every === "ids" });
   }
   const first = await readTotalPage(ctx, endpoint, { ...query, limit: PAGE_MAX, offset: 0 });
   if (first.rows.length >= first.total) return first;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const rows = await readJoined(ctx, endpoint, query, every, only);
-    if (rows === undefined) return readEveryPage(ctx, endpoint, query, true);
-    if (rows !== "moved") return { ...first, rows };
-  }
-  throw listMoved();
+  return (
+    (await readJoined(ctx, endpoint, query, every, only, first)) ??
+    readPages(ctx, endpoint, query, { checkIds: true })
+  );
 }
 
 async function readUpTo(
@@ -230,26 +241,41 @@ async function readUpTo(
   start: number,
   wanted: number,
 ): Promise<{ envelope: Envelope; rows: Row[]; end: number }> {
+  const read = async (offset: number, limit: number) => {
+    const envelope = await ctx.client.requestJson<Envelope>("GET", endpoint, {
+      query: { ...query, limit, offset },
+    });
+    const next = envelope.nextOffset;
+    return {
+      envelope,
+      rows: rowsOf(envelope.data),
+      offset,
+      limit,
+      more: typeof next === "number",
+      end: typeof next === "number" ? next : offset + limit,
+    };
+  };
+  const idsOf = (rows: Row[]) => rows.map(rowId);
   for (let attempt = 0; attempt < 2; attempt++) {
-    const rows: Row[] = [];
-    const seen = new Set<string>();
-    let first: Envelope | undefined;
-    let offset = start;
-    let more = true;
-    while (more && rows.length < wanted) {
-      const limit = Math.min(max, wanted - rows.length);
-      const envelope = await ctx.client.requestJson<Envelope>("GET", endpoint, {
-        query: { ...query, limit, offset },
-      });
-      first ??= envelope;
-      for (const row of rowsOf(envelope.data)) {
-        seen.add(rowId(row) ?? `#${rows.length}`);
-        rows.push(row);
+    const first = await read(start, Math.min(max, wanted));
+    const rows = [...first.rows];
+    let last = first;
+    let moved = false;
+    while (!moved && last.more && rows.length < wanted) {
+      const page = await read(last.end - 1, Math.min(max, wanted - rows.length + 1));
+      if (page.rows.length > 0 && rowId(page.rows[0]) === rowId(last.rows.at(-1))) {
+        rows.push(...page.rows.slice(1));
+      } else {
+        const again = await read(last.offset, last.limit);
+        moved = !isDeepStrictEqual(idsOf(again.rows), idsOf(last.rows));
+        rows.push(...page.rows);
       }
-      more = typeof envelope.nextOffset === "number";
-      offset = (envelope.nextOffset as number | null) ?? offset + limit;
+      last = page;
     }
-    if (seen.size === rows.length) return { envelope: first ?? {}, rows, end: offset };
+    const ids = rows.map((row, i) => rowId(row) ?? `#${i}`);
+    if (!moved && new Set(ids).size === rows.length) {
+      return { envelope: first.envelope, rows, end: last.end };
+    }
   }
   throw listMoved();
 }
@@ -281,8 +307,10 @@ export async function fetchList(
       rowsOf(envelope.data);
       return envelope;
     }
+    const bounded = paging.limit < WHOLE_LIST_MAX;
     const envelope = await ctx.client.requestJson<Envelope>("GET", endpoint, {
-      query: { ...query, limit: paging.limit + 1, offset: paging.offset },
+      query: { ...query, limit: bounded ? paging.limit + 1 : undefined, offset: paging.offset },
+      timeoutMs: bounded ? undefined : LONG_OPERATION_TIMEOUT_MS,
     });
     const rows = rowsOf(envelope.data);
     if (rows.length <= paging.limit) return envelope;
@@ -304,13 +332,16 @@ export async function fetchList(
     };
   }
 
-  const filtered = Object.values(only).some((value) => value !== undefined);
+  const filtered = hasFilter(only);
   let page: Page;
-  if (paging.all || filtered || paging.limit > PAGE_MAX) {
+  const joined = typeof how.every === "object";
+  if (paging.all || filtered || (joined && paging.limit > JOIN_COST_IN_PAGES * PAGE_MAX)) {
     page = await readEveryRow(ctx, endpoint, query, how.every, only);
     const kept = page.rows.filter((row) => matches(row, only));
     const rows = paging.all ? kept : kept.slice(paging.offset, paging.offset + paging.limit);
     page = { ...page, rows, total: kept.length };
+  } else if (paging.limit > PAGE_MAX) {
+    page = await readPages(ctx, endpoint, query, { start: paging.offset, wanted: paging.limit });
   } else {
     page = await readTotalPage(ctx, endpoint, {
       ...query,

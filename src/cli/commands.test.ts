@@ -14,15 +14,17 @@ const ONLINE = ["--url", "https://books.example.com"];
 let server: ReturnType<typeof createTestApp>;
 let dir: string;
 let requests: { method: string; url: URL }[];
-let afterResponse: ((url: URL) => void) | undefined;
+let afterResponse: ((url: URL) => void | Promise<void>) | undefined;
+let respond: ((url: URL) => Response) | undefined;
 
 async function cli(...argv: string[]) {
   let stdout = "";
   let stderr = "";
   const fetchImpl: FetchLike = async (url, init) => {
     requests.push({ method: init?.method ?? "GET", url: new URL(url) });
+    if (respond) return respond(new URL(url));
     const res = await server.app.request(url, init);
-    afterResponse?.(new URL(url));
+    await afterResponse?.(new URL(url));
     return res;
   };
   const io: IoStreams = {
@@ -154,6 +156,7 @@ beforeEach(async () => {
   dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-commands-"));
   requests = [];
   afterResponse = undefined;
+  respond = undefined;
   await ok(
     ...ONLINE,
     "setup",
@@ -280,7 +283,7 @@ describe("list commands", () => {
     }
   }, 60_000);
 
-  it("reads a long list with --all in three requests at most", async () => {
+  it("reads a long list with --all in five requests at most", async () => {
     const client = await seedClient("Alpha Studio");
     const invoice = await seedInvoice(client, 10);
     copyRow("invoices", invoice, 1600);
@@ -289,7 +292,7 @@ describe("list commands", () => {
     for (const group of ["invoices", "payments", "clients"]) {
       requests = [];
       expect((await json(group, "list", "--all")).data.rows.length).toBeGreaterThan(1600);
-      expect(requests.length, group).toBeLessThanOrEqual(3);
+      expect(requests.length, group).toBeLessThanOrEqual(5);
     }
   });
 
@@ -314,6 +317,69 @@ describe("list commands", () => {
     expect(res.stdout).toBe("");
     expect(res.stderr).toContain("The list changed while it was being read");
   });
+
+  it("never mixes values from before and after an edit made while it reads", async () => {
+    const client = await seedClient("Alpha Studio");
+    const usd = ["--currency", "USD"];
+    const lines = ["--lines", '[{"name":"Work","qty":1,"unitCost":5}]'];
+    const invoice = [...usd, ...lines, "--due-date", "2099-01-01"];
+    const sentInvoice = await id("invoices", "create", "--client", client, ...invoice);
+    const draftInvoice = await id("invoices", "create", "--client", client, ...invoice);
+    await ok("invoices", "mark-sent", sentInvoice);
+    const sentEstimate = await id("estimates", "create", "--client", client, ...usd, ...lines);
+    const draftEstimate = await id("estimates", "create", "--client", client, ...usd, ...lines);
+    await ok("estimates", "mark-sent", sentEstimate);
+    copyRow("invoices", sentInvoice, 600);
+    const payment = await seedPayment(sentInvoice, 2);
+    const time = await id("time", "create", "--client", client, "--duration", "3600");
+    copyRow("estimates", sentEstimate, 600);
+    copyRow("payments", payment, 600);
+    copyRow("time_entries", time, 600);
+
+    for (const [resource, list, change, stays] of [
+      [
+        "invoices",
+        ["invoices", "list", "--status", "sent"],
+        ["invoices", "mark-sent", draftInvoice],
+        { status: "sent" },
+      ],
+      [
+        "estimates",
+        ["estimates", "list", "--status", "sent"],
+        ["estimates", "mark-sent", draftEstimate],
+        { status: "sent" },
+      ],
+      [
+        "payments",
+        ["payments", "list", "--sort", "amount", "--dir", "desc"],
+        ["payments", "update", payment, "--amount", "3"],
+        {},
+      ],
+      [
+        "payments",
+        ["payments", "list", "--client", client],
+        ["payments", "update", payment, "--note", "Second try"],
+        { clientSourceId: client },
+      ],
+      [
+        "timeEntries",
+        ["time", "list", "--status", "Unbilled"],
+        ["time", "mark-billed", time],
+        { billed: false },
+      ],
+    ] as const) {
+      let changed = false;
+      afterResponse = async (url) => {
+        if (url.pathname !== `/api/resources/${resource}` || changed) return;
+        changed = true;
+        await ok(...change);
+      };
+      const read = await json(...list, "--all");
+      expect(changed, list.join(" ")).toBe(true);
+      expect(read, list.join(" ")).toEqual(await json(...list, "--all"));
+      for (const row of read.data.rows) expect(row).toMatchObject(stays);
+    }
+  }, 30_000);
 
   it("notices a bill deleted and another added between pages", async () => {
     const vendor = await id("bills", "vendors", "create", "--name", "Paper Shop");
@@ -356,6 +422,42 @@ describe("list commands", () => {
     const some = await ok("clients", "list", "--limit", "501");
     expect(JSON.parse(some.stdout).data.rows).toHaveLength(501);
     expect(some.stderr).toBe("Showing 501 of 601. Use --all for every row.\n");
+  });
+
+  it("reads only the pages that --limit needs, and notices a row that leaves between them", async () => {
+    const invoice = await seedInvoice(await seedClient("Alpha Studio"), 10);
+    copyRow("invoices", invoice, 1600);
+    const every = (await json("invoices", "list", "--all")).data.rows;
+    requests = [];
+    const some = await ok("invoices", "list", "--limit", "1100", "--offset", "7");
+    expect(JSON.parse(some.stdout).data.rows).toEqual(every.slice(7, 1107));
+    expect(some.stderr).toBe("Showing rows 8-1107 of 1601. Use --all for every row.\n");
+    expect(requests.map(({ url }) => url.pathname)).toEqual(Array(3).fill("/api/invoices/list"));
+    expect(requests.some(({ url }) => url.searchParams.has("all"))).toBe(false);
+
+    let swapped = false;
+    afterResponse = () => {
+      if (swapped) return;
+      swapped = true;
+      copyRow("invoices", invoice, 1, "oldest", { create_date: "2001-01-01" });
+      server.sqlite.prepare("DELETE FROM invoices WHERE source_id = ?").run(every[0].sourceId);
+    };
+    const moved = (await json("invoices", "list", "--limit", "501")).data.rows;
+    expect(moved).toEqual(every.slice(1, 502));
+  });
+
+  it("accepts any --limit on a list that has no total", async () => {
+    copyRow("expenses", await seedExpense("Shop"), 34);
+    for (const limit of ["999999", "1000000", "2000000"]) {
+      for (const list of [
+        ["expenses", "list"],
+        ["resources", "list", "expenses"],
+      ]) {
+        const res = await ok(...list, "--limit", limit, "--offset", "1");
+        expect(JSON.parse(res.stdout).data, limit).toHaveLength(34);
+        expect(res.stderr).toBe("");
+      }
+    }
   });
 
   it("refuses paging flags that contradict each other", async () => {
@@ -436,6 +538,49 @@ describe("list commands", () => {
     expect(every.data).toHaveLength(32);
     const exact = await ok("emails", "list", "--limit", "32", "-q");
     expect(exact.stderr).toBe("");
+  });
+
+  it("reads the email log again when a row leaves between pages, and fails when rows keep leaving", async () => {
+    const insert = server.sqlite.prepare(
+      "INSERT INTO sent_emails (source_id, to_email, subject, body, status, sent_at, raw_json) VALUES (?, 'a@example.com', 's', 'b', 'sent', ?, '{}')",
+    );
+    for (let i = 0; i < 1200; i++) {
+      insert.run(`mail-${i}`, new Date(Date.UTC(2026, 3, 1, 0, 0, i)).toISOString());
+    }
+    let next = 1199;
+    const deleteNewest = (last: number) => (url: URL) => {
+      if (url.pathname !== "/api/emails" || next < last) return;
+      server.sqlite.prepare("DELETE FROM sent_emails WHERE source_id = ?").run(`mail-${next--}`);
+    };
+    afterResponse = deleteNewest(1199);
+    const ids = (await ok("emails", "list", "--all", "-q")).stdout.trim().split("\n");
+    expect(ids).toEqual(Array.from({ length: 1199 }, (_, i) => `mail-${1198 - i}`));
+
+    afterResponse = deleteNewest(0);
+    const res = await cli("emails", "list", "--all");
+    expect(res.code).toBe(ExitCode.CONFLICT);
+    expect(res.stdout).toBe("");
+  });
+
+  it("lists every file when the server hides some of them between pages", async () => {
+    const stored = Array.from({ length: 10_500 }, (_, i) => ({ source_id: `file-${i}` }));
+    const hidden = new Set([4999, 5000, 9998]);
+    respond = (url) => {
+      const offset = Number(url.searchParams.get("offset"));
+      const limit = Number(url.searchParams.get("limit"));
+      const page = stored.slice(offset, offset + limit);
+      return Response.json({
+        data: page.filter((_, i) => !hidden.has(offset + i)),
+        nextOffset: page.length === limit ? offset + limit : null,
+      });
+    };
+    const shown = stored.filter((_, i) => !hidden.has(i)).map((file) => file.source_id);
+    const every = await ok("files", "list", "--all", "-q");
+    expect(every.stdout.trim().split("\n")).toEqual(shown);
+    const some = await ok("files", "list", "--limit", "6000");
+    const { data, nextOffset } = JSON.parse(some.stdout);
+    expect(data.map((file: { sourceId: string }) => file.sourceId)).toEqual(shown.slice(0, 6000));
+    expect(stored[nextOffset]!.source_id).toBe(shown[6000]);
   });
 
   it("matches --client and --invoice on payments exactly", async () => {
