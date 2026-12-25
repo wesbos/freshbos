@@ -35,6 +35,8 @@ const SENSITIVE_QUERY_KEYS = new Set([
 const SECRET_KEY_SUFFIX_RE =
   /(pass|password|passphrase|secret|secretkey|accesskey|apikey|token|accessurl|privatekey|webhooksecret|setupcode|cookie|authorization)$/i;
 
+const SECRET_KEYS = new Set(["grant", "code", "auth"]);
+
 /** Reject prototype-polluting or empty profile names. */
 export function validateProfileName(name: string): string {
   const trimmed = name.trim();
@@ -156,6 +158,21 @@ export function encodePathKey(key: string): string {
   return parts.map((p) => encodePathSegment(p, "key segment")).join("/");
 }
 
+const MAX_FILENAME_BYTES = 255;
+
+function truncateFilename(name: string): string {
+  if (Buffer.byteLength(name) <= MAX_FILENAME_BYTES) return name;
+  const ext = /\.[^.\s]{1,16}$/u.exec(name)?.[0] ?? "";
+  let room = MAX_FILENAME_BYTES - Buffer.byteLength(ext);
+  let stem = "";
+  for (const { segment } of new Intl.Segmenter().segment(name.slice(0, name.length - ext.length))) {
+    room -= Buffer.byteLength(segment);
+    if (room < 0) break;
+    stem += segment;
+  }
+  return `${stem.trimEnd() || "output"}${ext}`;
+}
+
 /**
  * Sanitize a server-supplied download filename (from `Content-Disposition`) so it can never
  * escape the current directory, create a dotfile (even via interleaved spaces/dots like
@@ -165,20 +182,20 @@ export function sanitizeDownloadFilename(raw: string | undefined): string {
   if (!raw) return "output.bin";
   const parts = raw.split(/[\\/]+/).filter(Boolean);
   let base = (parts[parts.length - 1] ?? "").normalize("NFC");
-  // Strip C0, DEL, C1 controls, zero-width chars (HFS+ safe), and Unicode bidi characters (R2-16, R3-07).
+  // Strip C0, DEL, C1 controls, invisible formatting chars, and Unicode bidi characters (R2-16, R3-07).
   base = base.replaceAll(
-    /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,
+    /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,
     "",
   );
-  // Strip all leading dots and whitespace together in one loop-free pass so `. .zshenv` cannot survive (R2-01).
-  base = base.replace(/^[.\s]+/, "").trimEnd();
+  // Strip all leading dots, joiners and whitespace together in one loop-free pass so `. .zshenv` cannot survive (R2-01).
+  base = base.replace(/^(?:[.\s]|\u200c|\u200d)+/, "").replace(/(?:\s|\u200c|\u200d)+$/, "");
   if (!base || base === "." || base === "..") return "output.bin";
-  return base;
+  return truncateFilename(base);
 }
 
 /**
- * Strip terminal escape sequences (CSI, OSC, ESC) and non-printable C0/DEL/C1 control characters
- * from untrusted server data before writing to human-readable tables or TTY output.
+ * Strip terminal escape sequences (CSI, OSC, ESC), non-printable C0/DEL/C1 control characters and
+ * bidi embeddings, overrides and isolates from untrusted server data before writing to human-readable tables or TTY output.
  */
 export function sanitizeTerminalText(str: string): string {
   return (
@@ -191,12 +208,13 @@ export function sanitizeTerminalText(str: string): string {
       .replaceAll(/\u001b[@-Z\\-_]/g, "")
       // Remaining C0 (except tab/LF which callers may normalize), DEL, and C1 controls
       .replaceAll(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "")
+      .replaceAll(/[\u202a-\u202e\u2066-\u2069]/g, "")
   );
 }
 
-/** Escape DEL and C1 control characters inside JSON text destined for a TTY (R2-05). */
+/** Escape DEL, C1 control characters and bidi controls inside JSON text destined for a TTY (R2-05). */
 export function escapeControlCharsForTtyJson(jsonText: string): string {
-  return jsonText.replaceAll(/[\u007f-\u009f]/g, (ch) => {
+  return jsonText.replaceAll(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, (ch) => {
     const hex = ch.codePointAt(0)!.toString(16).padStart(4, "0");
     return `\\u${hex}`;
   });
@@ -273,7 +291,7 @@ export function redactHeaders(headers: Record<string, string>): Record<string, s
 function isSensitiveBodyKey(key: string): boolean {
   if (/Set$/i.test(key)) return false;
   const normalized = key.toLowerCase().replaceAll(/[_-]/g, "");
-  return SECRET_KEY_SUFFIX_RE.test(normalized);
+  return SECRET_KEYS.has(normalized) || SECRET_KEY_SUFFIX_RE.test(normalized);
 }
 
 /** Recursively redact sensitive body fields (passwords, tokens, API/webhook secrets, SimpleFIN URLs). */

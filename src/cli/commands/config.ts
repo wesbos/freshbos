@@ -1,4 +1,11 @@
-import { getProfile, loadConfig, redactProfile, resolveProfileName, updateConfig } from "../config";
+import {
+  allowsInsecureHttp,
+  getProfile,
+  loadConfig,
+  redactProfile,
+  resolveProfileName,
+  updateConfig,
+} from "../config";
 import type { CliProfile } from "../config";
 import { redactUrl, urlOrigin, validateProfileName, validateServerUrl } from "../security";
 import type { CommandGroup, OutputFormat } from "../types";
@@ -116,7 +123,9 @@ export const configGroup: CommandGroup = {
             );
           }
           if (key === "url") {
-            validateServerUrl(trimmed, { allowInsecureHttp: ctx.global.allowInsecureHttp });
+            validateServerUrl(trimmed, {
+              allowInsecureHttp: allowsInsecureHttp(ctx.global, ctx.env),
+            });
           }
         }
 

@@ -904,7 +904,8 @@ export async function runCli(
       }
       const cleanMsg = err.message
         .replace(/^error:\s*/i, "")
-        // Strip inline `=value` from unknown option errors so mistyped `--tokn=SECRET` never echoes the value (R3-09).
+        .replace(/^(unknown option ')(--[\w-]*|-.)[\s\S]*'/, "$1$2'")
+        // Strip inline `=value` from other option errors so mistyped `--tokn=SECRET` never echoes the value (R3-09).
         .replaceAll(/(--?[A-Za-z0-9_-]+)=[^\s'"]+/g, "$1");
       writeError(io, argv, cleanMsg, ExitCode.USAGE);
       return ExitCode.USAGE;

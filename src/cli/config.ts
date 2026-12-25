@@ -118,6 +118,15 @@ export function loadConfig(
           ExitCode.ERROR,
         );
       }
+      for (const field of ["url", "token", "cookie", "business", "format"]) {
+        const value = (val as Record<string, unknown>)[field];
+        if (value !== undefined && value !== null && typeof value !== "string") {
+          throw new CliError(
+            `Invalid CLI config file "${configPath}": "${field}" in profile "${key}" must be a string.`,
+            ExitCode.ERROR,
+          );
+        }
+      }
       const prof = val as CliProfile;
       profiles[key] = prof;
       if (prof.token || prof.cookie) hasSecrets = true;
@@ -335,6 +344,17 @@ function parseTimeoutEnv(raw: string | undefined): number | undefined {
   return parseTimeoutMs(raw, "BOSBOOKS_TIMEOUT");
 }
 
+export function allowsInsecureHttp(
+  global: GlobalOptions,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return (
+    global.allowInsecureHttp ||
+    env.BOSBOOKS_ALLOW_INSECURE_HTTP === "1" ||
+    env.BOSBOOKS_ALLOW_INSECURE_HTTP === "true"
+  );
+}
+
 export function resolveConnection(
   configPath: string,
   global: GlobalOptions,
@@ -377,10 +397,7 @@ export function resolveConnection(
     validFormat(env.BOSBOOKS_FORMAT ?? env.FRESHBOS_FORMAT) ||
     validFormat(profile.format);
 
-  const allowInsecureHttp =
-    global.allowInsecureHttp ||
-    env.BOSBOOKS_ALLOW_INSECURE_HTTP === "1" ||
-    env.BOSBOOKS_ALLOW_INSECURE_HTTP === "true";
+  const allowInsecureHttp = allowsInsecureHttp(global, env);
 
   const timeoutMs = global.timeout ?? parseTimeoutEnv(env.BOSBOOKS_TIMEOUT ?? env.FRESHBOS_TIMEOUT);
 

@@ -7,7 +7,13 @@ import { describe, expect, it } from "vite-plus/test";
 import { BosBooksClient, extractCookies } from "./client";
 import type { FetchLike } from "./client";
 import { runCli } from "./index";
-import { redactUrl, sanitizeDownloadFilename } from "./security";
+import {
+  escapeControlCharsForTtyJson,
+  redactBody,
+  redactUrl,
+  sanitizeDownloadFilename,
+  sanitizeTerminalText,
+} from "./security";
 import { ExitCode } from "./types";
 import type { IoStreams } from "./types";
 
@@ -906,6 +912,113 @@ describe("CLI security and reliability hardening", () => {
       ).toBe(ExitCode.NETWORK);
     } finally {
       server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("redacts exact grant, code and auth keys but not keys that end with them", () => {
+    expect(
+      redactBody({
+        grant: "g",
+        code: "c",
+        keys: { auth: "a", p256dh: "pub" },
+        currencyCode: "USD",
+        postalCode: "90210",
+      }),
+    ).toEqual({
+      grant: "[REDACTED]",
+      code: "[REDACTED]",
+      keys: { auth: "[REDACTED]", p256dh: "pub" },
+      currencyCode: "USD",
+      postalCode: "90210",
+    });
+  });
+
+  it("shows only the option name for an unknown option", async () => {
+    for (const [arg, shown] of [
+      ["--pasword hunter2", "'--pasword'"],
+      ["--pasword=hunter2 it's", "'--pasword'"],
+      ["-xhunter2", "'-x'"],
+    ] as const) {
+      const cap = makeIo();
+      expect(await runCli(["clients", "list", arg], { io: cap.io, env: {} })).toBe(ExitCode.USAGE);
+      expect(JSON.parse(cap.getStderr()).error).toBe(`unknown option ${shown}`);
+    }
+  });
+
+  it("keeps bidi overrides in record names away from a terminal", () => {
+    expect(sanitizeTerminalText("invoice\u202efdp\u2066.exe\u2069")).toBe("invoicefdp.exe");
+    expect(escapeControlCharsForTtyJson('"a\u202eb"')).toBe(String.raw`"a\u202eb"`);
+    expect(sanitizeTerminalText("می\u200cخواهم")).toBe("می\u200cخواهم");
+  });
+
+  it("keeps joiners inside download names and limits names to 255 bytes", async () => {
+    for (const name of ["می\u200cخواهم.pdf", "क\u094d\u200dष.pdf", "👨\u200d👩\u200d👧.pdf"]) {
+      expect(sanitizeDownloadFilename(name)).toBe(name);
+    }
+    expect(sanitizeDownloadFilename("\u200d.\u200czshenv\u200d")).toBe("zshenv");
+    expect(sanitizeDownloadFilename(`${"\u0301".repeat(300)}.pdf`)).toBe("output.pdf");
+    const names = [
+      `${"a".repeat(240)}.pdf`,
+      `${"請".repeat(200)}.pdf`,
+      `${"👨\u200d👩".repeat(60)}.pdf`,
+    ];
+
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-long-"));
+    const prevCwd = process.cwd();
+    process.chdir(dir);
+    try {
+      for (const name of names) {
+        const cap = makeIo({ isStdoutTty: true });
+        const code = await runCli(
+          ["--url", "https://books.example.com", "files", "download", "file-1"],
+          {
+            configPath: path.join(dir, "config.json"),
+            env: {},
+            io: cap.io,
+            fetchImpl: async () =>
+              new Response("pdf", {
+                headers: {
+                  "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+                },
+              }),
+          },
+        );
+        expect(code, cap.getStderr()).toBe(ExitCode.OK);
+        const saved = sanitizeDownloadFilename(name);
+        expect(Buffer.byteLength(saved)).toBeLessThanOrEqual(255);
+        expect(saved.endsWith(".pdf")).toBe(true);
+        expect(name.startsWith(saved.slice(0, -4))).toBe(true);
+        expect(readFileSync(path.join(dir, saved), "utf-8")).toBe("pdf");
+      }
+    } finally {
+      process.chdir(prevCwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a non-string config value cleanly and honours BOSBOOKS_ALLOW_INSECURE_HTTP in config set url", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bosbooks-cli-config-"));
+    const cfgPath = path.join(dir, "config.json");
+    try {
+      const setUrl = ["config", "set", "url", "http://books.example.com"];
+      const refused = makeIo();
+      expect(await runCli(setUrl, { configPath: cfgPath, env: {}, io: refused.io })).toBe(
+        ExitCode.USAGE,
+      );
+      const allowed = makeIo();
+      const env = { BOSBOOKS_ALLOW_INSECURE_HTTP: "1" };
+      expect(await runCli(setUrl, { configPath: cfgPath, env, io: allowed.io })).toBe(ExitCode.OK);
+
+      writeFileSync(cfgPath, JSON.stringify({ profiles: { default: { url: 5 } } }));
+      const cap = makeIo();
+      expect(await runCli(["clients", "list"], { configPath: cfgPath, env: {}, io: cap.io })).toBe(
+        ExitCode.ERROR,
+      );
+      expect(JSON.parse(cap.getStderr()).error).toContain(
+        '"url" in profile "default" must be a string',
+      );
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

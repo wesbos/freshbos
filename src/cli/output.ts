@@ -461,10 +461,7 @@ async function writeBinaryFile(
 
   // Always stream into a 0600 temp file in the target dir and clean up on SIGINT/SIGTERM/SIGHUP (R2-06, SEC-12).
   const dir = path.dirname(path.resolve(targetPath));
-  const tmpPath = path.join(
-    dir,
-    `.${path.basename(targetPath)}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`,
-  );
+  const tmpPath = path.join(dir, `.bosbooks.tmp.${process.pid}.${randomBytes(6).toString("hex")}`);
   let fd: number | undefined;
   let committed = false;
 
