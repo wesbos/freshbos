@@ -17,43 +17,14 @@ import { errorToResult } from "../ops/execute";
 import { OpError } from "../ops/types";
 import type { OpContext, OpDefinition } from "../ops/types";
 import { BLOCKED_GENERIC_RESOURCES, checkApiEndpointPermission } from "../services/auth-service";
+import { REPORT_TYPES } from "../../shared/report-types";
+
+export { REPORT_TYPES };
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2024-11-05"]);
 // The app's version, as /api/health reports it.
 const SERVER_INFO = { name: APP_NAME.toLowerCase(), version: APP_VERSION };
-
-export const REPORT_TYPES = [
-  "profit-loss",
-  "balance-sheet",
-  "cash-flow",
-  "tax-summary",
-  "tax-payments",
-  "trial-balance",
-  "account-balances",
-  "general-ledger",
-  "journal-entry",
-  "manual-journal-entry",
-  "expense-report",
-  "mileage",
-  "revenue-by-client",
-  "invoice-details",
-  "payments-collected",
-  "accounts-aging",
-  "accounts-payable-aging",
-  "item-sales",
-  "credit-balance",
-  "online-payments",
-  "time-entry-details",
-  "project-profitability",
-  "profitability-details",
-  "team-utilization",
-  "retainer-summary",
-  "recurring-revenue",
-  "recurring-revenue-details",
-  "bank-reconciliation",
-  "audit-log",
-] as const;
 
 /** What `invoice_action` can run: the invoice actions executeResourceAction knows (payments go through create_payment). */
 export const INVOICE_ACTIONS = [

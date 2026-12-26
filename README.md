@@ -59,6 +59,7 @@ All screenshots use fictional demo data from `pnpm run seed:demo`.
 - **Light and dark mode** on phones and computers. [Install the app and enable push notifications](docs/configuration.md#install-as-an-app-and-push-notifications).
 - **[Off-site backups](docs/offsite-backups.md)** with automatic, encrypted copies in Google Drive, R2 in another account, Backblaze B2 or AWS S3
 - **[Connect your AI assistant](docs/mcp.md)** (Claude, ChatGPT, Codex, Cursor and more) over MCP to ask about your books, run reports and draft invoices
+- **[Full-parity CLI](docs/cli.md)** (`bosbooks` / `freshbos`) for scripts, pipelines and AI agents in code mode, with JSON, JSONL, CSV and table output
 - **[Webhooks](docs/webhooks.md)** for Zapier, Make, n8n and your own apps
 - **[Import from FreshBooks](docs/importing-from-freshbooks.md)**. To move saved cards from FreshBooks Payments, [request a separate transfer through Stripe](docs/moving-saved-cards-from-freshbooks.md). See [how BosBooks compares feature by feature](docs/freshbooks-parity.md).
 - **[Import from other invoicing apps](docs/importing-from-other-apps.md)**: clients, invoices with their lines, and payments, from CSV exports
@@ -146,7 +147,7 @@ If you used **Deploy to Cloudflare**, the **Update Freshbos** workflow checks we
 - [Size limits](docs/limits.md): the longest text and most lines a record can hold
 - [Importing from FreshBooks](docs/importing-from-freshbooks.md), [importing from other invoicing apps](docs/importing-from-other-apps.md) and [FreshBooks feature parity](docs/freshbooks-parity.md)
 - [Multiple businesses](docs/multiple-businesses.md): creating, switching, inviting existing logins
-- [Connecting AI assistants (MCP)](docs/mcp.md)
+- [Connecting AI assistants (MCP)](docs/mcp.md) and [Command-line interface (CLI)](docs/cli.md)
 - [Agreements](docs/agreements.md) · [Recurring invoices](docs/recurring-invoices.md) · [Recurring expenses](docs/recurring-expenses.md) · [Receipts](docs/receipts.md) · [AI categorization](docs/ai-categorization.md)
 - [API architecture](docs/api-architecture.md) and [Contributing](CONTRIBUTING.md)
 - [The project website](docs/website.md) (`website/`): deploying it and changing the demo link

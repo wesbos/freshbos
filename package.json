@@ -6,10 +6,16 @@
   "keywords": [],
   "license": "MIT",
   "author": "BosBooks contributors",
+  "bin": {
+    "bosbooks": "./bin/bosbooks.mjs",
+    "freshbos": "./bin/bosbooks.mjs"
+  },
   "type": "module",
   "scripts": {
+    "cli": "node bin/bosbooks.mjs",
+    "build:cli": "node scripts/build-cli.mjs",
     "dev": "cf dev",
-    "build": "cf build",
+    "build": "cf build && node scripts/build-cli.mjs",
     "preview": "vp preview",
     "deploy": "cf deploy --durable-objects-code-update-mode immediate",
     "deploy:demo": "node scripts/deploy-demo.mjs",
@@ -64,6 +70,7 @@
     "better-auth": "1.7.30",
     "better-call": "1.4.6",
     "bidi-js": "1.1.0",
+    "commander": "^15.1.0",
     "drizzle-orm": "^0.45.2",
     "harfbuzzjs": "1.6.4",
     "jpeg-js": "0.4.4",

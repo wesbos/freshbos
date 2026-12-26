@@ -30,40 +30,12 @@ import {
   openSecret,
   sealSecret,
 } from "./security/secret-box";
+import { SETTINGS_SECTIONS } from "../shared/settings-sections";
+
+export { SETTINGS_SECTIONS };
 
 type Section = Record<string, unknown>;
 export type AllSettings = Record<string, unknown>;
-
-export const SETTINGS_SECTIONS = [
-  "business",
-  "finance",
-  "brand",
-  "emails",
-  "notifications",
-  "payments",
-  "payment-options",
-  "time-tracking",
-  "recurring-templates",
-  "accounting",
-  "apps",
-  "banking",
-  "invoices",
-  "estimates",
-  "reminders",
-  "taxes",
-  "integrations",
-  // Expenses: "Keep both" duplicate dismissals ({ ignoredGroups: string[] }).
-  "expenseDuplicates",
-  // AI categorization (src/server/ai): provider, model, write-only API key, threshold.
-  "ai",
-  // Team: { defaultClientAccess } for members invited without one (src/shared/client-access.ts).
-  "team",
-  // Mileage rates (Expenses → Mileage → Rates): { defaultRateId, rates: [{ id, periods }] }.
-  "mileage",
-  // After a FreshBooks import: clients whose retainer isn't needed here ({ dismissedClientIds }),
-  // written by src/server/ops/retainer-setup.ts.
-  "retainerSetup",
-] as const;
 
 const SECTION_SET = new Set<string>(SETTINGS_SECTIONS);
 
