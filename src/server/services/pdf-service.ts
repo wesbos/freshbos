@@ -17,14 +17,15 @@ import { EMPTY_BUSINESS_PROFILE, todayISO } from "../../shared/business";
 import { countryDisplayName } from "../../shared/countries";
 import { addressLines, clientAddress, documentAddress } from "../../shared/address";
 import {
-  documentBrandFrom,
   documentFontStack,
+  BANNER_RATIO,
+  inkOnAccent,
   resolveDocumentStyle,
 } from "../../shared/document-style";
 import type { DocumentFont, DocumentTemplate } from "../../shared/document-style";
 import { uniqueTaxesByName } from "../repositories/account-mapping";
 import { taxLabel, taxRegistrationNumbers } from "../../shared/document-style";
-import { getBusinessProfile, readSettings } from "../settings-store";
+import { getBusinessProfile, logoUrlFor } from "../settings-store";
 import type { PdfImage } from "./pdf-image";
 import { richTextBlocks, sanitizeRichText } from "../../shared/rich-text";
 import {
@@ -57,7 +58,8 @@ import {
   resolveDocumentLocale,
 } from "../../shared/document-i18n";
 import type { DocumentStringKey, Translate } from "../../shared/document-i18n";
-import { requestedDepositMinor } from "../../shared/deposit";
+import { invoiceTermsDays } from "../../shared/invoice-terms";
+import { depositProgress, requestedDepositMinor } from "../../shared/deposit";
 import {
   currencyMinor,
   formatCurrencyMinor,
@@ -134,9 +136,14 @@ type RenderState = {
   placeholders: Set<string>;
   /** The PDF's WinAnsi font family (see pdfFontFor). */
   font: PdfFontFamily;
-  /** Brand colour, set by drawSenderHeader. */
-  accent: [number, number, number];
+  /** Brand colour and template, set by drawSenderHeader. */
+  accent: PdfColor;
+  template: DocumentTemplate;
+  /** The right edge of the lines, totals and notes on this page: the margin, or short of Modern's side column. */
+  right: number;
 };
+
+type PdfColor = [number, number, number];
 
 function freshRenderState(): RenderState {
   return {
@@ -153,6 +160,8 @@ function freshRenderState(): RenderState {
     placeholders: new Set(),
     font: "helvetica",
     accent: [0.2, 0.255, 0.333], // #334155
+    template: "simple",
+    right: 564,
   };
 }
 
@@ -195,20 +204,14 @@ function fmtMoney(amount: unknown, currency = R.currency): string {
   }
 }
 
-/** A date in the business's date format (Settings → Business → Date Format, #586), in R.locale when Automatic. */
-/**
- * The invoice's payment terms as FreshBooks prints them under the due date (#735, #834): "Net 15",
- * or "Due on receipt", from the days between its issue and due dates. Null without a due date.
- */
+/** The invoice's payment terms: "Net 15", or "Due on receipt". Null without a due date. */
 function paymentTermsText(inv: { createDate?: string | null; dueDate?: string | null }) {
-  const issued = Date.parse(String(inv.createDate ?? "").slice(0, 10));
-  const due = Date.parse(String(inv.dueDate ?? "").slice(0, 10));
-  if (!Number.isFinite(issued) || !Number.isFinite(due)) return null;
-  const days = Math.round((due - issued) / 86_400_000);
-  if (days < 0 || days > 365) return null;
+  const days = invoiceTermsDays(inv.createDate, inv.dueDate);
+  if (days === null) return null;
   return days === 0 ? R.t("paymentTermsDueOnReceipt") : R.t("paymentTermsNet", { days });
 }
 
+/** A date in the business's date format (Settings → Business → Date Format, #586), in R.locale when Automatic. */
 function fmtDate(dateStr: string | null | undefined): string {
   if (!dateStr) return "—";
   return formatBusinessDate(dateStr.slice(0, 10), R.locale, R.dateFormat);
@@ -244,7 +247,7 @@ function getSenderInfo(db: DatabaseClient) {
   R.dateFormat = profile.dateFormat;
   applyClientLanguage({ locale }, null);
   // Settings → Brand Appearance (template, accent, font, show logo) and Settings → Tax (show tax number).
-  const brand = documentBrandFrom(readSettings(db));
+  const brand = profile.documentBrand;
   return {
     brand,
     companyName: bs?.companyName || "",
@@ -278,9 +281,11 @@ function getSenderInfo(db: DatabaseClient) {
     primaryColor: brand.accentColor,
     font: brand.font as DocumentFont,
     template: brand.template as DocumentTemplate,
-    logoFileSourceId: brand.showLogo ? bs?.logoFileSourceId || "" : "",
-    /** The decoded logo for the binary PDF (see loadDocumentLogo), when the caller loaded it. */
+    logoUrl: brand.showLogo ? logoUrlFor(db, bs?.logoFileSourceId, "logo") : "",
+    bannerUrl: profile.bannerUrl,
+    /** The decoded logo and banner for the binary PDF (loadDocumentImages), when the caller loaded them. */
     logoImage: null as PdfImage | null,
+    bannerImage: null as PdfImage | null,
     locale,
     currency,
     timezone,
@@ -300,15 +305,21 @@ function withDocumentAccent(sender: SenderInfo, rawJson: unknown): SenderInfo {
   };
 }
 
-/** The sender with the decoded logo, when Show Logo is on and a logo is configured. */
-function withLogo(sender: SenderInfo, options: PdfOptions): SenderInfo {
-  return sender.logoFileSourceId && options.logo ? { ...sender, logoImage: options.logo } : sender;
+/** The sender with the decoded logo (when Show Logo is on and a logo is configured) and banner. */
+function withImages(sender: SenderInfo, options: PdfOptions): SenderInfo {
+  return {
+    ...sender,
+    logoImage: (sender.logoUrl && options.logo) || null,
+    bannerImage: options.banner ?? null,
+  };
 }
 
 /** Options for the binary PDF generators. */
 export type PdfOptions = {
-  /** The business logo (loadDocumentLogo). Without it the PDF shows the company monogram. */
+  /** The business logo (loadDocumentImages). Without it the PDF shows the company name. */
   logo?: PdfImage | null;
+  /** The picture under the band of the Modern template (loadDocumentImages). */
+  banner?: PdfImage | null;
   /** Images of a proposal's sections by file id (loadProposalImages). Missing ones show their alt text. */
   proposalImages?: Map<string, PdfImage> | null;
 };
@@ -340,13 +351,6 @@ function fmtRate(amount: unknown, currency = R.currency): string {
   }
 }
 
-/** URL of the configured logo (served by the files API), or "" when none is configured. */
-function logoUrl(sender: SenderInfo): string {
-  return sender.logoFileSourceId
-    ? `/api/files/${encodeURIComponent(sender.logoFileSourceId)}/content`
-    : "";
-}
-
 /** An address's lines (src/shared/address.ts) as escaped `<div>`s. */
 function addressLinesHtml(lines: string[]): string {
   return lines.map((line) => `<div>${esc(line)}</div>`).join("");
@@ -358,23 +362,39 @@ function senderCityLine(sender: SenderInfo): string {
 }
 
 function senderBlockHtml(sender: SenderInfo): string {
-  const logo = logoUrl(sender);
+  if (sender.template === "band") {
+    const div = (line: string) => (line ? `<div>${esc(line)}</div>` : "");
+    const banner = sender.bannerUrl;
+    return `
+    <div class="top-row" style="color: ${inkOnAccent(sender.primaryColor)}">
+      <div class="band-name">
+        <strong>${esc(sender.companyName)}</strong>
+        ${div(sender.phone)}
+        ${div(sender.email)}
+      </div>
+      <div class="sender-info">
+        ${[sender.ownerName, ...senderAddress(sender)].map(div).join("")}
+      </div>
+    </div>
+    ${banner ? `<img class="banner" src="${esc(banner)}" alt="" />` : ""}`;
+  }
+  const logo = sender.logoUrl;
+  const street = [sender.street, sender.street2].filter(Boolean).join(", ");
   const cityLine = senderCityLine(sender);
   return `
     <div class="top-row">
       <div class="logo-wrap">
-        ${logo ? `<img src="${esc(logo)}" alt="${esc(sender.companyName)}" />` : ""}
+        ${logo ? `<img src="${esc(logo)}" alt="${esc(sender.companyName)}" />` : esc(sender.companyName)}
       </div>
       <div class="sender-info">
         ${sender.companyName ? `<div class="company-name">${esc(sender.companyName)}</div>` : ""}
         ${sender.ownerName ? `<div>${esc(sender.ownerName)}</div>` : ""}
-        ${sender.street ? `<div>${esc(sender.street)}</div>` : ""}
-        ${sender.street2 ? `<div>${esc(sender.street2)}</div>` : ""}
-        ${cityLine ? `<div>${esc(cityLine)}</div>` : ""}
-        ${sender.country ? `<div>${esc(sender.country)}</div>` : ""}
         ${sender.phone ? `<div>${esc(sender.phone)}</div>` : ""}
         ${sender.email ? `<div>${esc(sender.email)}</div>` : ""}
-        ${sender.taxNumber ? `<div>${esc(sender.taxName || R.t("tax"))} #${esc(sender.taxNumber)}</div>` : ""}
+        ${street ? `<div>${esc(street)}</div>` : ""}
+        ${cityLine ? `<div>${esc(cityLine)}</div>` : ""}
+        ${sender.country ? `<div>${esc(sender.country)}</div>` : ""}
+        ${sender.taxNumber ? `<div>${esc(sender.taxName || R.t("tax"))} # ${esc(sender.taxNumber)}</div>` : ""}
       </div>
     </div>`;
 }
@@ -387,6 +407,17 @@ type TaxedLine = {
   taxRate2?: number;
   taxAmount2: number;
 };
+
+type LineTaxNames = Pick<TaxedLine, "taxName1" | "taxRate1" | "taxName2" | "taxRate2">;
+
+/** The taxes on a line, printed under it: "Taxes: GST (5%), PST (7%)". */
+function lineTaxText(line: LineTaxNames): string {
+  const names = [
+    line.taxName1 ? taxLabel(line.taxName1, line.taxRate1) : "",
+    line.taxName2 ? taxLabel(line.taxName2, line.taxRate2) : "",
+  ].filter(Boolean);
+  return names.length ? `${R.t("taxes")}: ${names.join(", ")}` : "";
+}
 
 /**
  * Group line taxes by name and rate so each tax gets its own labelled total row, with the tax's
@@ -485,11 +516,21 @@ export type PaperParts = {
   downloadUrl?: string;
   bodyHtml: string;
 };
-
-function paperFontStack(font: DocumentFont | undefined): string {
-  return font && font !== "sans"
-    ? documentFontStack(font)
-    : `-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`;
+/** Notes and terms side by side under a rule, as on the page. */
+function notesAndTermsHtml(notes?: string | null, terms?: string | null): string {
+  const sections = [
+    notes ? [R.t("notes"), notes] : null,
+    terms ? [R.t("terms"), terms] : null,
+  ].filter((s) => s !== null);
+  if (!sections.length) return "";
+  return `<div class="notes-terms">${sections
+    .map(
+      ([heading, text]) => `<div>
+            <div class="footer-heading">${esc(heading)}</div>
+            <div class="footer-text">${esc(text)}</div>
+          </div>`,
+    )
+    .join("")}</div>`;
 }
 
 function buildPaperDocumentHtml(opts: {
@@ -507,7 +548,7 @@ function buildPaperDocumentHtml(opts: {
   papers?: PaperParts[];
 }): string {
   const { title, accentColor, autoPrint, downloadUrl, bodyHtml, papers } = opts;
-  const fontStack = paperFontStack(opts.font);
+  const fontStack = documentFontStack(opts.font);
   const dlHref = downloadUrl || "?download=1";
   return `<!DOCTYPE html>
 <html lang="${esc(R.lang)}">
@@ -582,7 +623,9 @@ function buildPaperDocumentHtml(opts: {
       background: #ffffff;
       border-radius: 4px;
       box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08);
-      padding: 48px 52px;
+      --pad-top: 48px;
+      --pad-side: 52px;
+      padding: var(--pad-top) var(--pad-side);
     }
     .top-row {
       display: flex;
@@ -591,23 +634,25 @@ function buildPaperDocumentHtml(opts: {
       gap: 24px;
       margin-bottom: 36px;
     }
+    .logo-wrap {
+      font-size: 26px;
+      font-weight: 700;
+      color: #1f2937;
+    }
     .logo-wrap img {
-      max-height: 76px;
-      max-width: 240px;
+      max-height: 90px;
+      max-width: 220px;
       object-fit: contain;
       display: block;
     }
     .sender-info {
       text-align: right;
-      color: #334155;
-      font-size: 12.5px;
+      color: #111827;
+      font-size: 13.5px;
       line-height: 1.45;
     }
     .sender-info .company-name {
       font-weight: 700;
-      font-size: 15px;
-      color: var(--ink);
-      margin-bottom: 2px;
     }
     .meta-grid {
       display: grid;
@@ -618,28 +663,27 @@ function buildPaperDocumentHtml(opts: {
     }
     .meta-label {
       color: var(--accent);
-      font-size: 11.5px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
+      font-size: 12.5px;
+      font-weight: 500;
       margin-bottom: 4px;
     }
     .meta-value {
-      font-size: 13px;
-      color: var(--ink);
-      font-weight: 500;
+      font-size: 13.5px;
+      color: #111827;
+      line-height: 1.45;
     }
     .meta-sub {
-      margin-top: 12px;
+      margin-top: 18px;
     }
     .amount-due-box {
       text-align: right;
     }
     .amount-due-box .big-amount {
-      font-size: 26px;
-      font-weight: 800;
-      color: var(--ink);
+      font-size: 36px;
+      font-weight: 500;
+      color: #000000;
       letter-spacing: -0.02em;
+      line-height: 1.15;
     }
     .accent-rule {
       border: 0;
@@ -653,13 +697,10 @@ function buildPaperDocumentHtml(opts: {
     }
     table.line-table thead th {
       color: var(--accent);
-      font-size: 11.5px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
+      font-size: 12.5px;
+      font-weight: 500;
       padding: 12px 8px;
       text-align: left;
-      border-bottom: 1px solid var(--border);
     }
     table.line-table thead th.num,
     table.line-table tbody td.num {
@@ -667,17 +708,23 @@ function buildPaperDocumentHtml(opts: {
       white-space: nowrap;
     }
     table.line-table tbody td {
-      padding: 14px 8px;
-      border-bottom: 1px solid #f1f5f9;
+      padding: 13px 8px;
+      border-bottom: 1px solid #d8dee6;
+      font-size: 13.5px;
+      color: #111827;
       vertical-align: top;
     }
     .line-name {
-      font-weight: 600;
-      color: var(--ink);
+      font-weight: 500;
+      color: #111827;
       overflow-wrap: anywhere;
     }
+    table.line-table :is(th, td):first-child { padding-left: 0; }
+    table.line-table :is(th, td):last-child { padding-right: 0; }
+    .line-taxes { color: #64748b; font-size: 11.5px; margin-top: 4px; }
     .line-desc {
-      color: #475569;
+      color: #4b5563;
+      font-size: 12.5px;
       white-space: pre-wrap;
       margin-top: 2px;
       overflow-wrap: anywhere;
@@ -694,53 +741,59 @@ function buildPaperDocumentHtml(opts: {
       margin-bottom: 36px;
     }
     .totals-table {
-      width: 320px;
+      width: 340px;
       border-collapse: collapse;
     }
     .totals-table td {
-      padding: 6px 8px;
-      font-size: 13px;
+      padding: 6px 0;
+      font-size: 13.5px;
     }
     .totals-table td.label {
-      text-align: right;
-      color: #475569;
+      color: #334155;
     }
     .totals-table td.val {
       text-align: right;
-      font-weight: 600;
-      color: var(--ink);
+      color: #111827;
       white-space: nowrap;
     }
     .totals-table tr.total-row td {
-      border-top: 1px solid var(--border);
+      border-top: 1px solid #cbd5e1;
       padding-top: 10px;
-      font-weight: 700;
+      font-weight: 600;
     }
     .totals-table tr.amount-due-row td {
-      border-top: 1px solid var(--ink);
-      border-bottom: 3px double var(--ink);
-      padding-top: 10px;
-      padding-bottom: 10px;
-      font-size: 15px;
-      font-weight: 800;
-      color: var(--ink);
+      border-top: 3px double #cbd5e1;
+      border-bottom: 1px solid #cbd5e1;
+      padding: 10px 0;
+      font-weight: 600;
     }
     .footer-section {
       margin-top: 28px;
       page-break-inside: avoid;
     }
+    .notes-terms {
+      display: grid;
+      grid-auto-flow: column;
+      grid-auto-columns: 1fr;
+      gap: 22px;
+      margin-top: 32px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+    .proposal-section { border-top: 2px solid var(--accent); padding-top: 14px; margin-bottom: 20px; }
+    .proposal-section .proposal-heading { color: var(--accent); font-size: 15px; font-weight: 700; margin-bottom: 8px; }
+    .proposal-section .footer-text { color: #334155; font-size: 13.5px; }
     .footer-heading {
       color: var(--accent);
-      font-size: 11.5px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      margin-bottom: 6px;
+      font-size: 12.5px;
+      font-weight: 500;
+      margin-bottom: 4px;
     }
     .footer-text {
-      color: #334155;
+      color: #1f2937;
       white-space: pre-wrap;
-      font-size: 12.5px;
+      font-size: 13px;
+      line-height: 1.55;
       overflow-wrap: anywhere;
     }
     /* Proposal sections: sanitised rich text (src/shared/rich-text.ts). */
@@ -751,13 +804,38 @@ function buildPaperDocumentHtml(opts: {
     .rich-text blockquote { border-left: 3px solid var(--accent); padding-left: 10px; color: var(--muted); }
     .rich-text img { display: block; max-width: 100%; height: auto; margin: 8px 0; }
     .rich-text a { color: var(--accent); }
-    /* Classic: a framed letterhead with a thin accent rule; Simple: no accent fills, ink headings. */
-    .tpl-classic .paper { border-top: 6px solid var(--accent); }
-    .tpl-classic .accent-rule { border-top-width: 1px; }
-    .tpl-classic .meta-label, .tpl-classic table.line-table thead th, .tpl-classic .footer-heading { letter-spacing: 0.08em; }
-    .tpl-classic .sender-info .company-name { color: var(--accent); }
-    .tpl-simple .accent-rule { border-top: 1px solid var(--border); }
-    .tpl-simple .meta-label, .tpl-simple table.line-table thead th, .tpl-simple .footer-heading { color: var(--muted); }
+    .amount-due-row td.label { color: var(--accent) !important; }
+    /* The templates, as documents.css has them. */
+    .tpl-classic .paper { display: grid; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: auto auto auto 1fr; column-gap: 32px; }
+    .tpl-classic .top-row, .tpl-classic .meta-grid { display: contents; }
+    .tpl-classic .logo-wrap { grid-area: 1 / 2; justify-self: end; text-align: right; }
+    .tpl-classic .sender-info { grid-area: 1 / 1; text-align: left; min-height: 90px; margin-bottom: 48px; }
+    .tpl-classic .meta-grid > :nth-child(1) { grid-area: 2 / 1 / span 3; margin-bottom: 28px; }
+    .tpl-classic .meta-grid > :nth-child(1) > .meta-label { position: absolute; clip-path: inset(50%); }
+    .tpl-classic .meta-grid > :nth-child(3) { grid-area: 2 / 2; }
+    .tpl-classic .meta-grid > :nth-child(2) { grid-area: 3 / 2; }
+    .tpl-classic .meta-grid > :nth-child(2), .tpl-classic .meta-grid > :nth-child(3), .tpl-classic .amount-due-box { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; align-items: center; padding: 3px 0; }
+    .tpl-classic .meta-sub { display: contents; }
+    .tpl-classic .meta-grid > :nth-child(n + 2) .meta-label { margin: 0; }
+    .tpl-classic .meta-grid > :nth-child(n + 2) .meta-value { text-align: right; }
+    .tpl-classic .amount-due-box { grid-area: 4 / 2; align-self: start; border-top: 2px solid var(--accent); margin-top: 8px; padding-top: 8px; }
+    .tpl-classic .amount-due-box .meta-label { text-align: left; }
+    .tpl-classic .amount-due-box .big-amount { font-size: 18px; font-weight: 700; letter-spacing: 0; }
+    .tpl-classic .paper-body { grid-area: 5 / 1 / auto / span 2; min-width: 0; margin-top: 28px; }
+    .tpl-band .top-row { background: var(--accent); margin: calc(-1 * var(--pad-top)) calc(-1 * var(--pad-side)) 34px; padding: 30px var(--pad-side); min-height: 120px; border-radius: 4px 4px 0 0; }
+    .tpl-band .top-row .sender-info { color: inherit; }
+    .banner { display: block; grid-column: 1 / -1; width: calc(100% + 2 * var(--pad-side)); max-width: none; aspect-ratio: 816 / 190; object-fit: cover; margin: -34px calc(-1 * var(--pad-side)) 34px; }
+    .band-name { font-size: 13.5px; line-height: 1.45; min-width: 0; overflow-wrap: anywhere; }
+    .band-name strong { display: block; font-size: 26px; font-weight: 500; line-height: 1.25; }
+    .tpl-band .meta-label, .tpl-band table.line-table:not(.schedule) thead th, .tpl-band .footer-heading { font-weight: 700; }
+    .tpl-band .paper:not(:has(.statement-table)) { display: grid; grid-template-columns: minmax(0, 1fr) 190px; }
+    .tpl-band .paper:not(:has(.statement-table)) > .top-row { grid-column: 1 / -1; }
+    .tpl-band .paper:not(:has(.statement-table)) > .paper-body { grid-area: 3 / 1; min-width: 0; padding-right: 28px; }
+    .tpl-band .paper:not(:has(.statement-table)) > .meta-grid { grid-area: 3 / 2; display: flex; flex-direction: column; align-items: stretch; gap: 22px; margin: 0; padding-left: 24px; border-left: 1px dotted #94a3b8; text-align: right; }
+    .tpl-band .paper:not(:has(.statement-table)) .amount-due-box { order: -1; }
+    .tpl-band .paper:not(:has(.statement-table)) .amount-due-box .big-amount { font-size: 28px; overflow-wrap: anywhere; }
+    .tpl-band .paper:not(:has(.statement-table)) .meta-grid > :nth-child(2) { order: 1; }
+    .tpl-band .paper:not(:has(.statement-table)) .accent-rule { display: none; }
     .sheet + .sheet { margin-top: 24px; }
     @media print {
       body {
@@ -770,13 +848,14 @@ function buildPaperDocumentHtml(opts: {
       }
       .paper {
         box-shadow: none;
-        padding: 20px;
+        --pad-top: 20px;
+        --pad-side: 20px;
         max-width: 100%;
       }
     }
   </style>
 </head>
-<body class="${papers ? "multi" : `tpl-${esc(opts.template ?? "modern")}`}" data-autoprint="${autoPrint ? "1" : "0"}">
+<body class="${papers ? "multi" : `tpl-${esc(opts.template ?? "simple")}`}" data-autoprint="${autoPrint ? "1" : "0"}">
   <div class="print-toolbar no-print">
     <span class="doc-label">${esc(title)}</span>
     <div class="toolbar-actions">
@@ -788,8 +867,8 @@ function buildPaperDocumentHtml(opts: {
     papers
       ? papers
           .map(
-            (p) => `<div class="sheet tpl-${esc(p.template ?? "modern")}">
-    <div class="paper" style="--accent: ${esc(p.accentColor || "#334155")}; font-family: ${esc(paperFontStack(p.font))}">
+            (p) => `<div class="sheet tpl-${esc(p.template ?? "simple")}">
+    <div class="paper" style="--accent: ${esc(p.accentColor || "#334155")}; font-family: ${esc(documentFontStack(p.font))}">
       ${p.bodyHtml}
     </div>
   </div>`,
@@ -943,6 +1022,8 @@ function invoicePaperParts(db: DatabaseClient, sourceId: string): PaperParts | n
           ${clientPerson ? `<div>${esc(clientPerson)}</div>` : ""}
           ${addressLinesHtml(billedToLines)}
           ${clientTaxId ? `<div>${esc(clientTaxId)}</div>` : ""}
+          ${client?.phone ? `<div>${esc(client.phone)}</div>` : ""}
+          ${client?.email ? `<div class="line-desc">${esc(client.email)}</div>` : ""}
         </div>
       </div>
       <div>
@@ -976,6 +1057,7 @@ function invoicePaperParts(db: DatabaseClient, sourceId: string): PaperParts | n
       </div>
     </div>
 
+    <div class="paper-body">
     <hr class="accent-rule" />
     <table class="line-table">
       <thead>
@@ -994,6 +1076,7 @@ function invoicePaperParts(db: DatabaseClient, sourceId: string): PaperParts | n
             <td>
               ${l.name ? `<div class="line-name">${esc(l.name)}</div>` : ""}
               ${l.description ? `<div class="line-desc">${esc(l.description)}</div>` : ""}
+              ${lineTaxText(l) ? `<div class="line-taxes">${esc(lineTaxText(l))}</div>` : ""}
             </td>
             <td class="num">${esc(fmtRate(l.unitCost, currency))}</td>
             <td class="num">${esc(shownQty(l.qty))}</td>
@@ -1014,7 +1097,7 @@ function invoicePaperParts(db: DatabaseClient, sourceId: string): PaperParts | n
           discountTotal > 0
             ? `<tr>
                 <td class="label">${esc(discountLabel(R.t, inv.discountValue))}</td>
-                <td class="val">-${esc(fmtMoney(discountTotal, currency))}</td>
+                <td class="val" style="color: #dc2626">-${esc(fmtMoney(discountTotal, currency))}</td>
               </tr>`
             : ""
         }
@@ -1022,6 +1105,22 @@ function invoicePaperParts(db: DatabaseClient, sourceId: string): PaperParts | n
         <tr class="total-row">
           <td class="label">${esc(R.t("total"))}</td>
           <td class="val">${esc(fmtMoney(totalAmount, currency))}</td>
+        </tr>
+        <tr>
+          <td class="label">${esc(R.t("amountPaid"))}</td>
+          <td class="val">${esc(fmtMoney(paidSplit.applied, currency))}</td>
+        </tr>
+        ${
+          paidSplit.overpaid > 0
+            ? `<tr>
+                <td class="label">${esc(R.t("overpaid"))}</td>
+                <td class="val" style="color: #b45309">${esc(fmtMoney(paidSplit.overpaid, currency))}</td>
+              </tr>`
+            : ""
+        }
+        <tr class="amount-due-row">
+          <td class="label">${esc(R.t("amountDue"))} (${esc(currency)})</td>
+          <td class="val">${esc(fmtMoney(outstandingAmount, currency))}</td>
         </tr>
         ${(() => {
           const d = depositOf(
@@ -1032,36 +1131,25 @@ function invoicePaperParts(db: DatabaseClient, sourceId: string): PaperParts | n
           );
           return d
             ? `<tr>
-                <td class="label">${esc(depositLabel(d))}</td>
-                <td class="val">${esc(fmtMoney(d.amount, currency))}</td>
+                <td class="label">${esc(depositLabel(d, paidAmount, currency))}</td>
+                <td class="val" style="font-weight: 600">${esc(fmtMoney(d.amount, currency))}</td>
               </tr>`
             : "";
         })()}
-        <tr>
-          <td class="label">${esc(R.t("amountPaid"))}</td>
-          <td class="val">${esc(fmtMoney(paidSplit.applied, currency))}</td>
-        </tr>
-        ${
-          paidSplit.overpaid > 0
-            ? `<tr>
-                <td class="label">${esc(R.t("overpaid"))}</td>
-                <td class="val">${esc(fmtMoney(paidSplit.overpaid, currency))}</td>
-              </tr>`
-            : ""
-        }
-        <tr class="amount-due-row">
-          <td class="label">${esc(R.t("amountDue"))} (${esc(currency)})</td>
-          <td class="val">${esc(fmtMoney(outstandingAmount, currency))}</td>
-        </tr>
       </table>
     </div>
 
     ${(() => {
-      const rows = scheduleTextLines(db, inv, currency);
+      const rows = scheduleTextRows(db, inv, currency);
       return rows.length
         ? `<div class="footer-section">
             <div class="footer-heading">${esc(R.t("paymentSchedule"))}</div>
-            <div class="footer-text">${rows.map(esc).join("\n")}</div>
+            <table class="line-table schedule">
+              <thead><tr>${scheduleHeaders()
+                .map((text) => `<th>${esc(text)}</th>`)
+                .join("")}</tr></thead>
+              <tbody>${rows.map((cells) => `<tr>${cells.map((text) => `<td>${esc(text)}</td>`).join("")}</tr>`).join("")}</tbody>
+            </table>
           </div>`
         : "";
     })()}
@@ -1080,23 +1168,8 @@ function invoicePaperParts(db: DatabaseClient, sourceId: string): PaperParts | n
         : ""
     }
 
-    ${
-      inv.notes
-        ? `<div class="footer-section">
-            <div class="footer-heading">${esc(R.t("notes"))}</div>
-            <div class="footer-text">${esc(inv.notes)}</div>
-          </div>`
-        : ""
-    }
-
-    ${
-      inv.terms
-        ? `<div class="footer-section">
-            <div class="footer-heading">${esc(R.t("terms"))}</div>
-            <div class="footer-text">${esc(inv.terms)}</div>
-          </div>`
-        : ""
-    }
+    ${notesAndTermsHtml(inv.notes, inv.terms)}
+    </div>
   `;
 
   return {
@@ -1204,8 +1277,8 @@ export function renderEstimatePdfHtml(
   const validUntil = estimateValidUntil(rawObj);
   const sectionsHtml = proposalSectionsOf(rawObj)
     .map(
-      (sec) => `<div class="footer-section">
-            <div class="footer-heading">${esc(proposalSectionTitle(sec, R.t))}</div>
+      (sec) => `<div class="proposal-section">
+            <div class="proposal-heading">${esc(proposalSectionTitle(sec, R.t))}</div>
             <div class="footer-text rich-text">${sanitizeRichText(sec.content, { imageSrc: (id) => `/api/files/${encodeURIComponent(id)}/content` })}</div>
           </div>`,
     )
@@ -1223,6 +1296,8 @@ export function renderEstimatePdfHtml(
           ${clientPerson ? `<div>${esc(clientPerson)}</div>` : ""}
           ${addressLinesHtml(billedToLines)}
           ${clientTaxId ? `<div>${esc(clientTaxId)}</div>` : ""}
+          ${client?.phone ? `<div>${esc(client.phone)}</div>` : ""}
+          ${client?.email ? `<div class="line-desc">${esc(client.email)}</div>` : ""}
         </div>
       </div>
       <div>
@@ -1249,8 +1324,9 @@ export function renderEstimatePdfHtml(
       </div>
     </div>
 
-    <hr class="accent-rule" />
+    <div class="paper-body">
     ${sectionsHtml}
+    <hr class="accent-rule" />
     <table class="line-table">
       <thead>
         <tr>
@@ -1268,6 +1344,7 @@ export function renderEstimatePdfHtml(
             <td>
               ${l.name ? `<div class="line-name">${esc(l.name)}</div>` : ""}
               ${l.description ? `<div class="line-desc">${esc(l.description)}</div>` : ""}
+              ${lineTaxText(l) ? `<div class="line-taxes">${esc(lineTaxText(l))}</div>` : ""}
             </td>
             <td class="num">${esc(fmtRate(l.unitCost, currency))}</td>
             <td class="num">${esc(shownQty(l.qty))}</td>
@@ -1288,11 +1365,15 @@ export function renderEstimatePdfHtml(
           discountTotal > 0
             ? `<tr>
                 <td class="label">${esc(discountLabel(R.t, est.discountValue))}</td>
-                <td class="val">-${esc(fmtMoney(discountTotal, currency))}</td>
+                <td class="val" style="color: #dc2626">-${esc(fmtMoney(discountTotal, currency))}</td>
               </tr>`
             : ""
         }
         ${taxTotal > 0 ? taxRowsHtml(lines, currency, sender.taxNumbers) : ""}
+        <tr class="total-row">
+          <td class="label">${esc(R.t("total"))}</td>
+          <td class="val">${esc(fmtMoney(totalAmount, currency))}</td>
+        </tr>
         <tr class="amount-due-row">
           <td class="label">${esc(totalLabel)} (${esc(currency)})</td>
           <td class="val">${esc(fmtMoney(totalAmount, currency))}</td>
@@ -1301,30 +1382,15 @@ export function renderEstimatePdfHtml(
           estDeposit
             ? `<tr>
                 <td class="label">${esc(depositLabel(estDeposit))}</td>
-                <td class="val">${esc(fmtMoney(estDeposit.amount, currency))}</td>
+                <td class="val" style="font-weight: 600">${esc(fmtMoney(estDeposit.amount, currency))}</td>
               </tr>`
             : ""
         }
       </table>
     </div>
 
-    ${
-      est.notes
-        ? `<div class="footer-section">
-            <div class="footer-heading">${esc(R.t("notes"))}</div>
-            <div class="footer-text">${esc(est.notes)}</div>
-          </div>`
-        : ""
-    }
-
-    ${
-      est.terms
-        ? `<div class="footer-section">
-            <div class="footer-heading">${esc(R.t("terms"))}</div>
-            <div class="footer-text">${esc(est.terms)}</div>
-          </div>`
-        : ""
-    }
+    ${notesAndTermsHtml(est.notes, est.terms)}
+    </div>
   `;
 
   return buildPaperDocumentHtml({
@@ -1613,6 +1679,7 @@ export function renderClientStatementHtml(
       </div>
     </div>
 
+    <div class="paper-body">
     <hr class="accent-rule" />
     ${sectionHtml(st)}
     ${others
@@ -1631,6 +1698,7 @@ export function renderClientStatementHtml(
           </div>`
         : ""
     }
+    </div>
   `;
 
   return buildPaperDocumentHtml({
@@ -2110,10 +2178,10 @@ function hyphenatePdfWord(word: string, maxWidthPt: number, fontSize: number, bo
  * A header label wrapped to its column at its own size: between words, and a single word wider than
  * the column (a German or Swedish compound) is hyphenated rather than shrunk.
  */
-function wrapPdfLabel(text: string, maxWidthPt: number, fontSize: number): string[] {
-  return wrapPdfText(text, maxWidthPt, fontSize, true).flatMap((line) =>
-    pdfTextWidth(line, fontSize, true) > maxWidthPt
-      ? hyphenatePdfWord(line, maxWidthPt, fontSize, true)
+function wrapPdfLabel(text: string, maxWidthPt: number, fontSize: number, bold = false): string[] {
+  return wrapPdfText(text, maxWidthPt, fontSize, bold).flatMap((line) =>
+    pdfTextWidth(line, fontSize, bold) > maxWidthPt
+      ? hyphenatePdfWord(line, maxWidthPt, fontSize, bold)
       : [line],
   );
 }
@@ -2338,6 +2406,8 @@ class PdfDocumentBuilder {
   }
 
   newPage() {
+    // Modern's side column is on the first page only: the rest use the full width.
+    R.right = 564;
     this.pages.push([]);
     this.mcids.push([]);
     this.currentY = this.pageHeight - 44;
@@ -2363,6 +2433,7 @@ class PdfDocumentBuilder {
     lines: string[],
     x: number,
     opts: { fontSize: number; color: [number, number, number]; lineHeight: number },
+    maxWidth = R.right - x,
   ) {
     let drawn = 0;
     const startPages = this.pages.length;
@@ -2377,7 +2448,7 @@ class PdfDocumentBuilder {
         this.drawText(line, x, this.currentY, {
           fontSize: opts.fontSize,
           color: opts.color,
-          maxWidth: this.pageWidth - 48 - x,
+          maxWidth,
         });
       this.currentY -= opts.lineHeight;
       drawn += 1;
@@ -2435,8 +2506,9 @@ class PdfDocumentBuilder {
   ) {
     const bold = Boolean(opts?.bold);
     let fontSize = opts?.fontSize ?? 10;
+    const widthOf = (value: string) => pdfTextWidth(value, fontSize, bold);
     if (opts?.maxWidth) {
-      const width = pdfTextWidth(String(text ?? ""), fontSize, bold);
+      const width = widthOf(String(text ?? ""));
       if (width > opts.maxWidth)
         fontSize = Math.max(MIN_PDF_FONT_SIZE, (fontSize * opts.maxWidth) / width);
     }
@@ -2445,9 +2517,9 @@ class PdfDocumentBuilder {
     const clean = pdfDisplayText(text);
     let drawX = x;
     if (opts?.align === "right") {
-      drawX = x - pdfTextWidth(clean, fontSize, bold);
+      drawX = x - widthOf(clean);
     } else if (opts?.align === "center") {
-      drawX = x - pdfTextWidth(clean, fontSize, bold) / 2;
+      drawX = x - widthOf(clean) / 2;
     }
     const fontRef = bold ? "/F2" : "/F1";
     if (opts?.tag) this.begin(opts.tag, opts.attrs ? { attrs: opts.attrs } : undefined);
@@ -2495,6 +2567,16 @@ class PdfDocumentBuilder {
     });
   }
 
+  /** Fills w × h points with the middle of a decorative image, cropped as CSS `cover` does. */
+  drawCover(img: PdfImage, x: number, y: number, w: number, h: number) {
+    const scale = Math.max(w / img.width, h / img.height);
+    const [iw, ih] = [img.width * scale, img.height * scale];
+    const box = [x, y, w, h].map((v) => v.toFixed(2)).join(" ");
+    this.pushCmd(`q ${box} re W n`);
+    this.drawImage(img, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih);
+    this.pushCmd("Q");
+  }
+
   drawRect(x: number, y: number, w: number, h: number, color: [number, number, number]) {
     const [r, g, b] = color;
     this.pushCmd(
@@ -2509,10 +2591,12 @@ class PdfDocumentBuilder {
     y2: number,
     lineWidth = 1,
     color: [number, number, number] = [0.886, 0.91, 0.941],
+    dash: number[] = [],
   ) {
     const [r, g, b] = color;
+    const dashed = dash.length ? `[${dash.join(" ")}] 0 d ` : "";
     this.pushCmd(
-      `/Artifact BMC ${lineWidth.toFixed(2)} w ${r.toFixed(3)} ${g.toFixed(3)} ${b.toFixed(3)} RG ${x1.toFixed(2)} ${y1.toFixed(2)} m ${x2.toFixed(2)} ${y2.toFixed(2)} l S EMC`,
+      `/Artifact BMC ${dashed}${lineWidth.toFixed(2)} w ${r.toFixed(3)} ${g.toFixed(3)} ${b.toFixed(3)} RG ${x1.toFixed(2)} ${y1.toFixed(2)} m ${x2.toFixed(2)} ${y2.toFixed(2)} l S${dashed && " [] 0 d"} EMC`,
     );
   }
 
@@ -2693,9 +2777,38 @@ const INK_RGB: [number, number, number] = [0.118, 0.161, 0.231]; // #1e293b
 const MUTED_RGB: [number, number, number] = [0.392, 0.455, 0.545]; // #64748b
 const BORDER_RGB: [number, number, number] = [0.886, 0.91, 0.941]; // #e2e8f0
 
+/**
+ * The PDF is drawn to match the document on screen (PaperDocumentSheet and documents.css): these are
+ * the sheet's CSS pixels, scaled from its 748px of content to the page's 516pt. A CSS weight of 500
+ * is drawn regular, 600 and up bold.
+ */
+const pt = (cssPx: number) => Math.round(((cssPx * 516) / 748) * 10) / 10;
+const TEXT_RGB = hexToRgb("#111827");
+const RULE_RGB = hexToRgb("#cbd5e1");
+const BODY_TEXT = { fontSize: pt(13.5), color: TEXT_RGB };
+const SMALL_TEXT = { fontSize: pt(12.5), color: MUTED_RGB };
+
+/** A label in the accent colour, bold in Modern. */
+function labelStyle() {
+  return { fontSize: pt(12.5), color: R.accent, bold: R.template === "band" };
+}
+
+/** The rule above the lines. Modern's lines start beside the details, without one. */
+function drawDivider(pdf: PdfDocumentBuilder) {
+  // A proposal can end just above the footer. Keep the divider, headings and a row together.
+  pdf.ensureSpace(pt(28) + TABLE_HEADER_GAP + 26);
+  if (R.right < 564) {
+    pdf.y -= pt(8);
+    return;
+  }
+  pdf.drawRect(48, pdf.y, 516, pt(3), R.accent);
+  pdf.y -= pt(28);
+}
+
 /** A builder in the document's font (set before the builder is created: it picks its font objects then). */
 function startPdf(sender: SenderInfo): PdfDocumentBuilder {
   R.font = pdfFontFor(sender.font);
+  R.right = 564;
   return new PdfDocumentBuilder();
 }
 
@@ -2703,160 +2816,173 @@ function startPdf(sender: SenderInfo): PdfDocumentBuilder {
 const SENDER_LEFT_RIGHT = 330;
 const SENDER_RIGHT_LEFT = 342;
 
-function drawSenderHeader(pdf: PdfDocumentBuilder, sender: SenderInfo, docLabel: string) {
+/** `heading` prints the document's name under the logo, for documents whose details don't say it. */
+function drawSenderHeader(
+  pdf: PdfDocumentBuilder,
+  sender: SenderInfo,
+  docLabel: string,
+  { heading = false } = {},
+) {
   R.accent = hexToRgb(sender.primaryColor);
+  R.template = sender.template;
   const name = sender.companyName;
-  const template = sender.template ?? "modern";
   pdf.title = name ? `${docLabel} — ${name}` : docLabel;
-  let leftBottom = 718;
-  if (template === "classic") {
-    // Classic: a full-width accent band along the top edge of the page.
-    pdf.drawRect(0, 780, 612, 12, R.accent);
+  if (R.template === "band") {
+    drawBand(pdf, sender, heading ? docLabel : null);
+    return;
   }
+  // Classic has the address at the left, for a window envelope, and the logo at the right.
+  const classic = R.template === "classic";
+  let logoBottom = 752;
   if (sender.logoImage) {
-    // The logo (Settings → Brand → Show Logo), fitted in a 160 × 56 pt box at the top left.
+    // The logo (Settings → Brand → Show Logo), at its own size up to 220 × 90 CSS pixels.
     const img = sender.logoImage;
-    const scale = Math.min(160 / img.width, 56 / img.height);
+    const scale = Math.min(pt(220) / img.width, pt(90) / img.height, 516 / 748);
     const w = img.width * scale;
     const h = img.height * scale;
-    pdf.drawImage(img, 48, 752 - h, w, h, name || "Logo");
-    leftBottom = 752 - h - 18;
-    pdf.drawText(docLabel.toLocaleUpperCase(R.locale), 48, leftBottom, {
-      fontSize: 10,
-      bold: true,
-      color: template === "simple" ? MUTED_RGB : R.accent,
-      tag: "H1",
-    });
-  } else if (name && template === "modern") {
-    // Modern: company initial monogram in the brand colour.
-    pdf.drawRect(48, 718, 34, 34, R.accent);
-    // The first grapheme that shows: a direction mark doesn't, and a letter keeps its vowel signs.
-    const visible = /[^\s\p{Default_Ignorable_Code_Point}]/u;
-    const graphemes = new Intl.Segmenter().segment(pdfDisplayText(name));
-    const first = Array.from(graphemes, (g) => g.segment).find((g) => visible.test(g));
-    const initial = (first ?? "").toUpperCase();
-    // The monogram repeats the name next to it: decoration, not content.
-    pdf.artifact(
-      () =>
-        pdf.drawText(initial, 65, 728, {
-          fontSize: 20,
-          bold: true,
-          color: [1, 1, 1],
-          align: "center",
-        }),
-      "Layout",
-    );
-    // A long name wraps beside the monogram rather than running into the address on the right.
-    const below = pdf.drawWrapped(name, 92, 738, SENDER_LEFT_RIGHT - 92, {
-      fontSize: 16,
-      lineHeight: 18,
-      bold: true,
-      color: R.accent,
-    });
-    leftBottom = below + 2;
-    pdf.drawText(docLabel.toLocaleUpperCase(R.locale), 92, leftBottom, {
-      fontSize: 10,
-      bold: true,
-      color: MUTED_RGB,
-      maxWidth: SENDER_LEFT_RIGHT - 92,
-      tag: "H1",
-    });
+    pdf.drawImage(img, classic ? 564 - w : 48, 752 - h, w, h, name || "Logo");
+    logoBottom = 752 - h;
   } else if (name) {
-    const below = pdf.drawWrapped(name, 48, 738, SENDER_LEFT_RIGHT - 48, {
-      fontSize: 16,
-      lineHeight: 18,
+    const below = pdf.drawWrapped(name, classic ? 564 : 48, 735, SENDER_LEFT_RIGHT - 48, {
+      fontSize: pt(26),
+      lineHeight: 21,
       bold: true,
-      color: template === "simple" ? INK_RGB : R.accent,
+      color: hexToRgb("#1f2937"),
+      align: classic ? "right" : "left",
     });
-    leftBottom = below + 2;
-    pdf.drawText(docLabel.toLocaleUpperCase(R.locale), 48, leftBottom, {
-      fontSize: 10,
+    logoBottom = below + 16;
+  }
+  if (heading) {
+    logoBottom -= 18;
+    pdf.drawText(docLabel, classic ? 564 : 48, logoBottom, {
+      ...labelStyle(),
+      fontSize: 11,
       bold: true,
-      color: MUTED_RGB,
-      maxWidth: SENDER_LEFT_RIGHT - 48,
-      tag: "H1",
-    });
-  } else {
-    pdf.drawText(docLabel.toLocaleUpperCase(R.locale), 48, 732, {
-      fontSize: 16,
-      bold: true,
-      color: R.accent,
+      align: classic ? "right" : "left",
       maxWidth: SENDER_LEFT_RIGHT - 48,
       tag: "H1",
     });
   }
 
-  // Right sender address block: only the fields that are configured.
+  // Sender address block: only the fields that are configured, wrapping long lines on its own side.
   let sy = 742;
-  const addressLines = [
-    sender.ownerName,
-    sender.street,
-    sender.street2,
-    senderCityLine(sender),
-    sender.country,
-    [sender.phone, sender.email].filter(Boolean).join("  |  "),
-    sender.taxNumber ? `${sender.taxName || R.t("tax")} #${sender.taxNumber}` : "",
-  ].filter(Boolean);
-  // The address block keeps to the right of the page (from SENDER_RIGHT_LEFT), wrapping long lines.
-  const rightWidth = 564 - SENDER_RIGHT_LEFT;
+  const x = classic ? 48 : 564;
+  const width = 564 - SENDER_RIGHT_LEFT;
+  const style = {
+    ...BODY_TEXT,
+    lineHeight: pt(19.6),
+    align: classic ? ("left" as const) : ("right" as const),
+  };
   pdf.tag("P", () => {
-    if (name) {
-      sy = pdf.drawWrapped(name, 564, sy, rightWidth, {
-        fontSize: 11,
-        lineHeight: 14,
-        bold: true,
-        color: INK_RGB,
-        align: "right",
-      });
-    }
-    for (const line of addressLines) {
-      sy = pdf.drawWrapped(line, 564, sy, rightWidth, {
-        fontSize: 9.5,
-        lineHeight: 13,
-        color: MUTED_RGB,
-        align: "right",
-      });
-    }
+    if (name) sy = pdf.drawWrapped(name, x, sy, width, { ...style, bold: true });
+    for (const line of [sender.ownerName, sender.phone, sender.email, ...senderAddress(sender)])
+      if (line) sy = pdf.drawWrapped(line, x, sy, width, style);
   });
 
-  pdf.y = Math.min(648, sy - 10, leftBottom - 24);
+  // Classic's address keeps the height of a logo, so the client's stays in the envelope's window.
+  pdf.y = Math.min(sy + 10, logoBottom, classic ? 742 - pt(82) : 742) - pt(56);
+}
+
+/** The sender's address and tax number, one line each. */
+function senderAddress(sender: SenderInfo): string[] {
+  return [
+    [sender.street, sender.street2].filter(Boolean).join(", "),
+    senderCityLine(sender),
+    sender.country,
+    sender.taxNumber ? `${sender.taxName || R.t("tax")} # ${sender.taxNumber}` : "",
+  ].filter(Boolean);
+}
+
+/** Modern's band: the name and contact details at the left, the address at the right. */
+function drawBand(pdf: PdfDocumentBuilder, sender: SenderInfo, docLabel: string | null) {
+  const color = hexToRgb(inkOnAccent(sender.primaryColor));
+  const lineHeight = pt(19.6);
+  const nameSize = pt(26);
+  const nameHeight = pt(32.5);
+  const leftWidth = SENDER_LEFT_RIGHT - 48;
+  const rightWidth = 564 - SENDER_RIGHT_LEFT;
+  const wrap = (lines: string[], width: number) =>
+    lines.filter(Boolean).flatMap((line) => wrapPdfText(line, width, BODY_TEXT.fontSize));
+  const name = sender.companyName ? wrapPdfText(sender.companyName, leftWidth, nameSize) : [];
+  const contact = wrap([sender.phone, sender.email], leftWidth);
+  const address = wrap([sender.ownerName, ...senderAddress(sender)], rightWidth);
+  const content = Math.max(
+    name.length * nameHeight + contact.length * lineHeight,
+    address.length * lineHeight,
+  );
+  const height = Math.max(pt(120), content + pt(60));
+  pdf.drawRect(0, 792 - height, 612, height, R.accent);
+  const top = 792 - pt(30);
+  const text = { fontSize: BODY_TEXT.fontSize, color };
+  pdf.tag("P", () => {
+    let y = top - nameSize * 0.95;
+    for (const line of name) {
+      pdf.drawText(line, 48, y, { fontSize: nameSize, color, maxWidth: leftWidth });
+      y -= nameHeight;
+    }
+    y = top - name.length * nameHeight - pt(14);
+    for (const line of contact) {
+      pdf.drawText(line, 48, y, { ...text, maxWidth: leftWidth });
+      y -= lineHeight;
+    }
+  });
+  pdf.tag("P", () => {
+    for (const [i, line] of address.entries())
+      pdf.drawText(line, 564, top - pt(14) - i * lineHeight, {
+        ...text,
+        align: "right",
+        maxWidth: rightWidth,
+      });
+  });
+  let bottom = 792 - height;
+  if (sender.bannerImage) {
+    const bannerHeight = 612 / BANNER_RATIO;
+    bottom -= bannerHeight;
+    pdf.drawCover(sender.bannerImage, 0, bottom, 612, bannerHeight);
+  }
+  pdf.y = bottom - pt(48);
+  if (docLabel) {
+    pdf.drawText(docLabel, 48, pdf.y, { ...labelStyle(), fontSize: 11, maxWidth: 516, tag: "H1" });
+    pdf.y -= pt(40);
+  }
 }
 
 /**
- * The header grid under the sender block: column 1 (who it's for, 48–220), columns 2 and 3 (label
- * and value pairs) and column 4 (the big amount, right-aligned at 564). Each column has a fixed band
- * with a 12pt gap to the next, so a long translated label or a 999,999,999.99 amount can't run into
- * its neighbour: labels wrap at their own size, values and the big amount shrink to their band.
+ * The header grid under the sender block: column 1 (who it's for), columns 2 and 3 (label and value
+ * pairs) and column 4 (the big amount, right-aligned at 564), in the sheet's 1.3 : 1 : 1 : 1.3. Each
+ * column has a fixed band with a gap to the next, so a long translated label or a 999,999,999.99
+ * amount can't run into its neighbour: labels wrap at their own size, values and the big amount
+ * shrink to their band.
  */
-const META_COLUMN_1: [number, number] = [48, 172];
-const META_COLUMN_2: [number, number] = [232, 106];
-const META_COLUMN_3: [number, number] = [350, 94];
-const META_AMOUNT_WIDTH = 108;
-const META_LABEL_SIZE = 8.5;
+const META_COLUMN_1: [number, number] = [48, 134];
+const META_COLUMN_2: [number, number] = [196, 103];
+const META_COLUMN_3: [number, number] = [313, 103];
+const META_AMOUNT_WIDTH = 134;
 const META_LABEL_LEAD = 10;
 
-type MetaCell = { label: string; value: string; bold?: boolean; fontSize?: number };
+/** `heading` tags the cell as the document's heading (its number), for screen readers. */
+type MetaCell = { label: string; value: string; heading?: boolean; fontSize?: number };
 
-/** Column 1 of the header grid: its label, then each line wrapped to the column. Returns the y below. */
+/** Column 1 of the header grid: its label, then who the document is for (the first line bold). */
 function drawMetaParty(
   pdf: PdfDocumentBuilder,
   top: number,
   label: string,
-  lines: Array<{ text: string; fontSize: number; bold?: boolean; color: [number, number, number] }>,
+  lines: string[],
+  email?: string | null,
 ): number {
   const [x, width] = META_COLUMN_1;
+  const lineHeight = pt(20.25);
   pdf.begin("P");
   let y = pdf.drawWrapped(label, x, top, width, {
-    fontSize: META_LABEL_SIZE,
+    ...labelStyle(),
     lineHeight: META_LABEL_LEAD,
-    bold: true,
-    color: R.accent,
   });
-  y -= 14 - META_LABEL_LEAD;
-  for (const line of lines) {
-    if (!line.text) continue;
-    y = pdf.drawWrapped(line.text, x, y, width, { ...line, lineHeight: 13 });
+  y -= pt(22) - META_LABEL_LEAD;
+  for (const [i, line] of lines.filter(Boolean).entries()) {
+    y = pdf.drawWrapped(line, x, y, width, { ...BODY_TEXT, bold: i === 0, lineHeight });
   }
+  if (email) y = pdf.drawWrapped(email, x, y, width, { ...SMALL_TEXT, lineHeight });
   pdf.end();
   return y;
 }
@@ -2873,7 +2999,9 @@ function drawMetaGrid(
   amount: { label: string; value: string },
 ): number {
   const columns = [META_COLUMN_2, META_COLUMN_3];
-  const wrapLabel = (text: string, width: number) => wrapPdfLabel(text, width, META_LABEL_SIZE);
+  const label = labelStyle();
+  const wrapLabel = (text: string, width: number) =>
+    wrapPdfLabel(text, width, label.fontSize, label.bold);
   const amountLabel = wrapLabel(amount.label, META_AMOUNT_WIDTH);
   // Where each row starts and how far its labels push its values down.
   const layout: Array<{ top: number; extra: number }> = [];
@@ -2884,7 +3012,7 @@ function drawMetaGrid(
     const lines = Math.max(...heights, i === 0 ? amountLabel.length : 1);
     const extra = (lines - 1) * META_LABEL_LEAD;
     layout.push({ top: rowTop, extra });
-    rowTop -= 36 + extra;
+    rowTop -= pt(56.6) + extra;
   }
   let bottom = top;
   for (const [c, [x, width]] of columns.entries()) {
@@ -2893,46 +3021,178 @@ function drawMetaGrid(
       if (!row[0] && !row[1]) continue;
       const cell = row[c];
       const { top: y, extra } = layout[r++];
-      bottom = Math.min(bottom, y - extra - 28);
+      bottom = Math.min(bottom, y - extra - pt(22) - pt(20.25));
       if (!cell) continue;
-      pdf.begin("P");
+      pdf.begin(cell.heading ? "H1" : "P");
       for (const [j, line] of wrapLabel(cell.label, width).entries()) {
-        pdf.drawText(line, x, y - j * META_LABEL_LEAD, {
-          fontSize: META_LABEL_SIZE,
-          bold: true,
-          color: R.accent,
-          maxWidth: width,
-        });
+        pdf.drawText(line, x, y - j * META_LABEL_LEAD, { ...label, maxWidth: width });
       }
-      pdf.drawText(cell.value, x, y - 14 - extra, {
-        fontSize: cell.fontSize ?? 10,
-        bold: cell.bold,
-        color: INK_RGB,
+      pdf.drawText(cell.value, x, y - pt(22) - extra, {
+        ...BODY_TEXT,
+        fontSize: cell.fontSize ?? BODY_TEXT.fontSize,
         maxWidth: width,
       });
       pdf.end();
     }
   }
   const extra = layout[0]?.extra ?? (amountLabel.length - 1) * META_LABEL_LEAD;
+  // As on screen (amountFit): 36px, or less when the figure is long.
+  const size = Math.min(pt(36), META_AMOUNT_WIDTH / (Math.max(8, amount.value.length) * 0.62));
+  const baseline = top - extra - 6.2 - size * 0.92;
   pdf.begin("P");
   for (const [j, line] of amountLabel.entries()) {
     pdf.drawText(line, 564, top - j * META_LABEL_LEAD, {
-      fontSize: META_LABEL_SIZE,
-      bold: true,
-      color: R.accent,
+      ...label,
       align: "right",
       maxWidth: META_AMOUNT_WIDTH,
     });
   }
-  pdf.drawText(amount.value, 564, top - 22 - extra, {
-    fontSize: 20,
-    bold: true,
-    color: INK_RGB,
+  pdf.drawText(amount.value, 564, baseline, {
+    fontSize: size,
+    color: [0, 0, 0],
     align: "right",
     maxWidth: META_AMOUNT_WIDTH,
   });
   pdf.end();
-  return Math.min(bottom, top - 50 - extra);
+  return Math.min(bottom, baseline - 14);
+}
+
+type MetaRows = Array<[MetaCell | null, MetaCell | null]>;
+type Party = { label: string; lines: string[]; email?: string | null };
+
+/**
+ * The document's details under its header, as its template places them: a grid (Simple), the client
+ * at the left with a small table at the right (Classic), or a column at the right with the rest of
+ * the document beside it (Modern). `sideColumn` false keeps the grid in Modern, for a statement's
+ * wide table.
+ */
+function drawDetails(
+  pdf: PdfDocumentBuilder,
+  party: Party,
+  rows: MetaRows,
+  amount: { label: string; value: string },
+  { sideColumn = true } = {},
+) {
+  const top = pdf.y;
+  if (R.template === "classic") {
+    pdf.y = drawClassicDetails(pdf, top, party, rows, amount) - pt(20);
+  } else {
+    if (R.template === "band" && sideColumn && drawSideDetails(pdf, top, party, rows, amount))
+      return;
+    const left = drawMetaParty(pdf, top, party.label, party.lines, party.email);
+    pdf.y = Math.min(left, drawMetaGrid(pdf, top, rows, amount)) - pt(20);
+  }
+}
+
+/** The cells in Classic's and Modern's order: the number's column, then the dates'. */
+const detailCells = (rows: MetaRows): MetaCell[] =>
+  [...rows.map((r) => r[1]), ...rows.map((r) => r[0])].filter((c) => c !== null);
+
+function drawClassicDetails(
+  pdf: PdfDocumentBuilder,
+  top: number,
+  party: Party,
+  rows: MetaRows,
+  amount: { label: string; value: string },
+): number {
+  const lineHeight = pt(20.25);
+  let left = top;
+  pdf.tag("P", () => {
+    for (const [i, line] of party.lines.filter(Boolean).entries())
+      left = pdf.drawWrapped(line, 48, left, 250, { ...BODY_TEXT, bold: i === 0, lineHeight });
+    if (party.email)
+      left = pdf.drawWrapped(party.email, 48, left, 250, { ...SMALL_TEXT, lineHeight });
+  });
+  const x = 564 - pt(300);
+  let y = top;
+  const row = (cell: MetaCell, style: { fontSize: number; bold?: boolean }) =>
+    pdf.tag(cell.heading ? "H1" : "P", () => {
+      const valueWidth = Math.min(130, pdfTextWidth(cell.value, style.fontSize, style.bold));
+      const labelWidth = pt(300) - valueWidth - 10;
+      const label = labelStyle();
+      const lines = wrapPdfLabel(cell.label, labelWidth, label.fontSize);
+      for (const [i, line] of lines.entries())
+        pdf.drawText(line, x, y - i * META_LABEL_LEAD, { ...label, maxWidth: labelWidth });
+      pdf.drawText(cell.value, 564, y, {
+        color: TEXT_RGB,
+        ...style,
+        align: "right",
+        maxWidth: 130,
+      });
+      y -= (lines.length - 1) * META_LABEL_LEAD + pt(25.5);
+    });
+  for (const cell of detailCells(rows)) row(cell, BODY_TEXT);
+  y += pt(8);
+  pdf.drawRect(x, y, pt(300), pt(2), R.accent);
+  y -= pt(26);
+  row(amount, { fontSize: pt(18), bold: true });
+  return Math.min(left, y);
+}
+
+function drawSideDetails(
+  pdf: PdfDocumentBuilder,
+  top: number,
+  party: Party,
+  rows: MetaRows,
+  amount: { label: string; value: string },
+) {
+  // As on the sheet: a column of 190px, 24px inside its dotted line, 28px from the lines.
+  const edge = 564 - pt(190);
+  const width = pt(166);
+  const right = { ...BODY_TEXT, align: "right" as const, lineHeight: pt(20.25) };
+  const size = Math.min(pt(36), width / (Math.max(8, amount.value.length) * 0.62));
+  const amountOffset = size * 0.92 - pt(13);
+  const gap = pt(17);
+  const cells = detailCells(rows);
+  const labelLines = (label: string) => wrapPdfLabel(label, width, labelStyle().fontSize, true);
+  // A tall billing address below a banner can push the due date off the page. Use the statement grid then.
+  const partyLineCount =
+    party.lines
+      .filter(Boolean)
+      .flatMap((line, i) => wrapPdfText(line, width, right.fontSize, i === 0)).length +
+    (party.email ? wrapPdfText(party.email, width, SMALL_TEXT.fontSize).length : 0);
+  const labelHeight = [amount, party, ...cells].reduce(
+    (height, c) => height + pt(22) + (labelLines(c.label).length - 1) * META_LABEL_LEAD,
+    0,
+  );
+  const valueHeight =
+    amountOffset + pt(18) + (partyLineCount + cells.length - 1) * right.lineHeight;
+  if (top - labelHeight - valueHeight - (1 + cells.length) * gap < 64) return false;
+  let y = top;
+  const cell = (label: string, tag: string, value: () => void) =>
+    pdf.tag(tag, () => {
+      for (const line of labelLines(label)) {
+        pdf.drawText(line, 564, y, { ...labelStyle(), align: "right", maxWidth: width });
+        y -= META_LABEL_LEAD;
+      }
+      y -= pt(22) - META_LABEL_LEAD;
+      value();
+      y -= gap;
+    });
+  cell(amount.label, "P", () => {
+    y -= amountOffset;
+    pdf.drawText(amount.value, 564, y, {
+      fontSize: size,
+      color: [0, 0, 0],
+      align: "right",
+      maxWidth: width,
+    });
+    y -= pt(18);
+  });
+  cell(party.label, "P", () => {
+    for (const [i, line] of party.lines.filter(Boolean).entries())
+      y = pdf.drawWrapped(line, 564, y, width, { ...right, bold: i === 0 });
+    if (party.email) y = pdf.drawWrapped(party.email, 564, y, width, { ...right, ...SMALL_TEXT });
+  });
+  for (const c of cells) {
+    cell(c.label, c.heading ? "H1" : "P", () => {
+      pdf.drawText(c.value, 564, y, { ...BODY_TEXT, align: "right", maxWidth: width });
+      y -= right.lineHeight;
+    });
+  }
+  pdf.drawLine(edge, top + pt(14), edge, 64, pt(1), hexToRgb("#94a3b8"), [pt(1), pt(2.5)]);
+  R.right = edge - pt(28);
+  return true;
 }
 
 /**
@@ -2941,98 +3201,115 @@ function drawMetaGrid(
  * shrinks rather than running into the next column.
  */
 const LINE_COLUMNS = {
-  description: [48, 270],
-  rate: [410, 84],
-  qty: [468, 50],
-  total: [564, 88],
+  description: [48, 278],
+  rate: [414, 82],
+  qty: [476, 54],
+  total: [564, 80],
 } as const satisfies Record<string, readonly [number, number]>;
+
+/** The same beside Modern's side column (R.right). */
+function lineColumns(): Record<keyof typeof LINE_COLUMNS, readonly [number, number]> {
+  if (R.right === 564) return LINE_COLUMNS;
+  return {
+    description: [48, R.right - 48 - 190],
+    rate: [R.right - 114, 66],
+    qty: [R.right - 74, 32],
+    total: [R.right, 68],
+  };
+}
+
+/** From a table's headings to its first row, and from a row's rule to the next row (baselines). */
+const TABLE_HEADER_GAP = pt(41);
+const TABLE_ROW_GAP = pt(26);
 
 /** Line-item table header; also redrawn at the top of each continuation page. */
 function drawLineTableHeader(pdf: PdfDocumentBuilder) {
-  const th = { fontSize: 8.5, bold: true, color: R.accent, tag: "TH", attrs: thScope("Column") };
-  const right = (key: "rate" | "qty" | "total") => ({
-    ...th,
-    align: "right" as const,
-    maxWidth: LINE_COLUMNS[key][1],
-  });
+  const th = { ...labelStyle(), tag: "TH", attrs: thScope("Column") };
   pdf.tag("TR", () => {
-    pdf.drawText(upper("description"), 48, pdf.y, { ...th, maxWidth: LINE_COLUMNS.description[1] });
-    pdf.drawText(upper("rate"), LINE_COLUMNS.rate[0], pdf.y, right("rate"));
-    pdf.drawText(upper("qty"), LINE_COLUMNS.qty[0], pdf.y, right("qty"));
-    pdf.drawText(upper("lineTotal"), LINE_COLUMNS.total[0], pdf.y, right("total"));
+    const [x, maxWidth] = lineColumns().description;
+    pdf.drawText(R.t("description"), x, pdf.y, { ...th, maxWidth });
+    for (const [key, label] of [
+      ["rate", "rate"],
+      ["qty", "qty"],
+      ["total", "lineTotal"],
+    ] as const) {
+      const [right, width] = lineColumns()[key];
+      pdf.drawText(R.t(label), right, pdf.y, { ...th, align: "right", maxWidth: width });
+    }
   });
-  pdf.y -= 8;
-  pdf.drawLine(48, pdf.y, 564, pdf.y, 0.75, BORDER_RGB);
-  pdf.y -= 14;
+  pdf.y -= TABLE_HEADER_GAP;
+}
+
+/** The rule under a table row whose last baseline was `last`, then the next row's baseline. */
+function endTableRow(pdf: PdfDocumentBuilder, last: number) {
+  pdf.y = last - pt(16);
+  pdf.drawLine(48, pdf.y, R.right, pdf.y, pt(1), hexToRgb("#d8dee6"));
+  pdf.y -= TABLE_ROW_GAP;
 }
 
 /** One line-item row; a row taller than a page continues on the next page instead of clipping. */
 function drawLineItemRow(
   pdf: PdfDocumentBuilder,
-  line: { name: string; description: string; qty: number; unitCost: number; amount: number },
+  line: {
+    name: string;
+    description: string;
+    qty: number;
+    unitCost: number;
+    amount: number;
+  } & LineTaxNames,
   currency: string,
 ) {
-  const [descX, descWidth] = LINE_COLUMNS.description;
-  const nameLines = line.name ? wrapPdfText(line.name, descWidth, 10, true) : [];
-  const descLines = wrapPdfText(line.description || "", descWidth, 9.5);
-  const rowHeight = (nameLines.length ? nameLines.length * 13 + 1 : 0) + descLines.length * 12 + 10;
-  const items = [
-    ...nameLines.map((text) => ({
-      text,
-      h: 13,
-      fontSize: 10,
-      bold: true,
-      color: INK_RGB,
-    })),
-    ...descLines
-      .filter(Boolean)
-      .map((text) => ({ text, h: 12, fontSize: 9.5, bold: false, color: MUTED_RGB })),
-  ];
+  const layout = () => {
+    const [descX, descWidth] = lineColumns().description;
+    const wrapped = (text: string, style: { fontSize: number; color: PdfColor }, h: number) =>
+      text
+        ? wrapPdfText(text, descWidth, style.fontSize)
+            .filter(Boolean)
+            .map((t) => ({ ...style, text: t, h }))
+        : [];
+    const items = [
+      ...wrapped(line.name, BODY_TEXT, 11.6),
+      ...wrapped(line.description, { fontSize: pt(12.5), color: hexToRgb("#4b5563") }, 11.4),
+      ...wrapped(lineTaxText(line), { fontSize: pt(11.5), color: MUTED_RGB }, 11.4),
+    ];
+    return { descX, descWidth, items };
+  };
+  let { descX, descWidth, items } = layout();
+  // Room for the row, wrapped again when it starts a new page: in Modern those are wider.
+  const makeRoom = (height: number) => {
+    pdf.ensureSpace(height);
+    ({ descX, descWidth, items } = layout());
+  };
+  const rowHeight = items.reduce((sum, item) => sum + item.h, 0) + pt(16);
+  let last = pdf.y;
   const drawItems = (slice: typeof items) => {
-    for (const item of slice) {
-      pdf.drawText(item.text, descX, pdf.y, {
-        fontSize: item.fontSize,
-        bold: item.bold,
-        color: item.color,
-        maxWidth: descWidth,
-      });
-      pdf.y -= item.h;
+    for (const { text, h, ...style } of slice) {
+      pdf.drawText(text, descX, pdf.y, { ...style, maxWidth: descWidth });
+      last = pdf.y;
+      pdf.y -= h;
     }
   };
   const drawNumbers = (rowTop: number) => {
-    pdf.drawText(pdfRate(line.unitCost, currency), LINE_COLUMNS.rate[0], rowTop, {
-      fontSize: 9.5,
-      color: INK_RGB,
-      align: "right",
-      maxWidth: LINE_COLUMNS.rate[1],
-      tag: "TD",
-    });
-    pdf.drawText(String(shownQty(line.qty)), LINE_COLUMNS.qty[0], rowTop, {
-      fontSize: 9.5,
-      color: INK_RGB,
-      align: "right",
-      maxWidth: LINE_COLUMNS.qty[1],
-      tag: "TD",
-    });
-    pdf.drawText(pdfMoney(line.amount, currency), LINE_COLUMNS.total[0], rowTop, {
-      fontSize: 9.5,
-      bold: true,
-      color: INK_RGB,
-      align: "right",
-      maxWidth: LINE_COLUMNS.total[1],
-      tag: "TD",
-    });
+    for (const [key, text] of [
+      ["rate", pdfRate(line.unitCost, currency)],
+      ["qty", String(shownQty(line.qty))],
+      ["total", pdfMoney(line.amount, currency)],
+    ] as const) {
+      const [right, maxWidth] = lineColumns()[key];
+      pdf.drawText(text, right, rowTop, { ...BODY_TEXT, align: "right", maxWidth, tag: "TD" });
+    }
   };
-  // Usable height on a continuation page after the running title (22pt), table header (22pt) and footer margin (64pt).
-  if (rowHeight + 20 <= pdf.pageHeight - 152) {
-    pdf.ensureSpace(rowHeight + 20);
+  // Usable height on a continuation page after the running title (22pt), table header and footer margin (64pt).
+  if (rowHeight + 20 <= pdf.pageHeight - 130 - TABLE_HEADER_GAP) {
+    makeRoom(rowHeight);
     const rowTop = pdf.y;
+    last = rowTop;
     pdf.begin("TR");
     pdf.tag("TD", () => drawItems(items));
     drawNumbers(rowTop);
     pdf.end();
   } else {
-    pdf.ensureSpace(40);
+    makeRoom(40);
     let idx = 0;
     let first = true;
     while (idx < items.length || first) {
@@ -3056,27 +3333,114 @@ function drawLineItemRow(
       first = false;
     }
   }
-
-  pdf.y -= 4;
-  pdf.drawLine(48, pdf.y, 564, pdf.y, 0.5, BORDER_RGB);
-  pdf.y -= 14;
+  endTableRow(pdf, last);
 }
 
-/** A headed block of wrapped text (notes, terms, proposal sections) that can flow across pages. */
+/** The totals under a table, as on the sheet: labels on the left, amounts on the right. */
+type TotalRow = {
+  label: string;
+  value: string;
+  /** "total" has a thin rule above; "due" a double rule above, one below, and its label in the accent. */
+  kind?: "total" | "due";
+  /** Bold amount beside a regular label (a deposit). */
+  boldValue?: boolean;
+  color?: PdfColor;
+};
+
+function drawTotals(pdf: PdfDocumentBuilder, rows: TotalRow[]) {
+  const rowPitch = pt(28);
+  pdf.ensureSpace(rows.length * rowPitch + 55);
+  const left = R.right - pt(340);
+  pdf.y -= pt(37);
+  pdf.begin("Table");
+  for (const row of rows) {
+    const bold = Boolean(row.kind);
+    const boldValue = bold || row.boldValue;
+    if (row.kind) {
+      const rule = pdf.y + rowPitch - pt(15);
+      pdf.drawLine(left, rule, R.right, rule, pt(1), RULE_RGB);
+      if (row.kind === "due")
+        pdf.drawLine(left, rule - pt(2), R.right, rule - pt(2), pt(1), RULE_RGB);
+      pdf.y = rule - pt(row.kind === "due" ? 26 : 24);
+    }
+    const valueWidth = Math.min(110, pdfTextWidth(row.value, BODY_TEXT.fontSize, boldValue));
+    const rowTop = pdf.y;
+    pdf.begin("TR");
+    pdf.begin("TH", { attrs: ROW_HEADER });
+    const below = pdf.drawWrapped(row.label, left, rowTop, R.right - left - valueWidth - 10, {
+      fontSize: BODY_TEXT.fontSize,
+      lineHeight: 11.4,
+      bold,
+      color:
+        row.kind === "due"
+          ? labelStyle().color
+          : row.kind === "total"
+            ? INK_RGB
+            : hexToRgb("#334155"),
+    });
+    pdf.end();
+    pdf.drawText(row.value, R.right, rowTop, {
+      ...BODY_TEXT,
+      color: row.color ?? TEXT_RGB,
+      bold: boldValue,
+      align: "right",
+      maxWidth: 110,
+      tag: "TD",
+    });
+    pdf.end();
+    pdf.y = below + 11.4 - rowPitch;
+    if (row.kind === "due") {
+      const rule = below + 11.4 - pt(13);
+      pdf.drawLine(left, rule, R.right, rule, pt(1), RULE_RGB);
+      pdf.y = rule - pt(23);
+    }
+  }
+  pdf.end();
+}
+
+/** Text under a label (Notes, Terms), over the full width and across pages. */
 function drawTextSection(pdf: PdfDocumentBuilder, heading: string, text: string) {
-  const lines = wrapPdfText(text, 510, 9);
-  pdf.ensureSpace(Math.min(lines.length, 3) * 12 + 24);
-  pdf.drawText(heading.toLocaleUpperCase(R.locale), 48, pdf.y, {
-    fontSize: 8.5,
-    bold: true,
-    color: R.accent,
-    tag: "H2",
-  });
-  pdf.y -= 13;
-  pdf.tag("P", () =>
-    pdf.drawParagraph(lines, 48, { fontSize: 9, color: MUTED_RGB, lineHeight: 12 }),
-  );
-  pdf.y -= 10;
+  const wrap = () => wrapPdfText(text, R.right - 54, FOOTER_TEXT.fontSize);
+  pdf.ensureSpace(Math.min(wrap().length, 3) * FOOTER_TEXT.lineHeight + 24);
+  const lines = wrap();
+  pdf.drawText(heading, 48, pdf.y, { ...labelStyle(), tag: "H2" });
+  pdf.y -= pt(22);
+  pdf.tag("P", () => pdf.drawParagraph(lines, 48, FOOTER_TEXT));
+  pdf.y -= pt(20);
+}
+const FOOTER_TEXT = { fontSize: pt(13), color: hexToRgb("#1f2937"), lineHeight: pt(20.15) };
+
+/** Notes and terms under a rule: side by side as on the sheet, or stacked when they don't fit the page. */
+function drawFooter(pdf: PdfDocumentBuilder, notes?: string | null, terms?: string | null) {
+  const sections = [
+    notes ? { heading: R.t("notes"), text: notes } : null,
+    terms ? { heading: R.t("terms"), text: terms } : null,
+  ].filter((s) => s !== null);
+  if (!sections.length) return;
+  const layout = () => {
+    const width = (R.right - 48 - pt(22)) / 2;
+    const columns = sections.map((s) => wrapPdfText(s.text, width, FOOTER_TEXT.fontSize));
+    return { width, columns, lines: Math.max(...columns.map((c) => c.length)) };
+  };
+  pdf.ensureSpace(pt(69) + FOOTER_TEXT.lineHeight * Math.min(layout().lines, 3));
+  const { width, columns, lines } = layout();
+  pdf.y -= pt(17);
+  pdf.drawLine(48, pdf.y, R.right, pdf.y, pt(1), BORDER_RGB);
+  pdf.y -= pt(30);
+  const height = lines * FOOTER_TEXT.lineHeight;
+  if (sections.length === 1 || pdf.y - pt(22) - height < 64) {
+    for (const s of sections) drawTextSection(pdf, s.heading, s.text);
+    return;
+  }
+  const top = pdf.y;
+  for (const [i, s] of sections.entries()) {
+    const x = 48 + i * (width + pt(22));
+    pdf.y = top;
+    pdf.drawText(s.heading, x, pdf.y, { ...labelStyle(), maxWidth: width, tag: "H2" });
+    pdf.y -= pt(22);
+    pdf.tag("P", () => pdf.drawParagraph(columns[i], x, FOOTER_TEXT, width));
+  }
+  pdf.y = top - pt(22) - height;
 }
 
 /**
@@ -3089,15 +3453,24 @@ function drawRichTextSection(
   content: string,
   images: Map<string, PdfImage> | null,
 ) {
-  pdf.ensureSpace(48);
-  pdf.drawText(heading.toLocaleUpperCase(R.locale), 48, pdf.y, {
-    fontSize: 8.5,
-    bold: true,
-    color: R.accent,
-    tag: "H2",
+  pdf.ensureSpace(60);
+  pdf.drawRect(48, pdf.y, R.right - 48, pt(2), R.accent);
+  pdf.y -= pt(28);
+  const fontSize = pt(15);
+  pdf.tag("H2", () => {
+    for (const line of wrapPdfText(heading, R.right - 48, fontSize, true)) {
+      pdf.ensureSpace(19);
+      pdf.drawText(line, 48, pdf.y, {
+        fontSize,
+        bold: true,
+        color: R.accent,
+        maxWidth: R.right - 48,
+      });
+      pdf.y -= 19;
+    }
   });
-  pdf.y -= 14;
-  drawRichTextBody(pdf, content, images);
+  drawRichTextBody(pdf, content, images, hexToRgb("#334155"));
+  pdf.y -= pt(10);
 }
 
 /**
@@ -3108,6 +3481,7 @@ function drawRichTextBody(
   pdf: PdfDocumentBuilder,
   content: string,
   images: Map<string, PdfImage> | null,
+  color: PdfColor = MUTED_RGB,
 ) {
   let inList = false;
   for (const block of richTextBlocks(content)) {
@@ -3121,16 +3495,16 @@ function drawRichTextBody(
         // a note stands in its place, with its alt text.
         const note = block.alt ? `${R.t("imageNotShown")}: ${block.alt}` : R.t("imageNotShown");
         pdf.tag("P", () =>
-          pdf.drawParagraph(wrapPdfText(`[${note}]`, 510, 9), 48, {
+          pdf.drawParagraph(wrapPdfText(`[${note}]`, R.right - 54, 9), 48, {
             fontSize: 9,
-            color: MUTED_RGB,
+            color,
             lineHeight: 12,
           }),
         );
         pdf.y -= 4;
         continue;
       }
-      const scale = Math.min(1, 516 / img.width, 420 / img.height);
+      const scale = Math.min(1, (R.right - 48) / img.width, 420 / img.height);
       const w = img.width * scale;
       const h = img.height * scale;
       pdf.ensureSpace(h + 8);
@@ -3140,7 +3514,7 @@ function drawRichTextBody(
       continue;
     }
     if (block.kind === "heading") {
-      const lines = wrapPdfText(block.text, 510, 10.5, true);
+      const lines = wrapPdfText(block.text, R.right - 54, 10.5, true);
       pdf.ensureSpace(lines.length * 14 + 4);
       pdf.tag("H3", () => {
         for (const line of lines) {
@@ -3148,7 +3522,7 @@ function drawRichTextBody(
             fontSize: 10.5,
             bold: true,
             color: INK_RGB,
-            maxWidth: 510,
+            maxWidth: R.right - 54,
           });
           pdf.y -= 14;
         }
@@ -3158,12 +3532,12 @@ function drawRichTextBody(
     }
     if (block.kind === "listItem") {
       const indent = 48 + block.depth * 14;
-      const lines = wrapPdfText(block.text, 510 - (indent - 48) - 14, 9);
+      const lines = wrapPdfText(block.text, R.right - 54 - (indent - 48) - 14, 9);
       pdf.ensureSpace(12);
       pdf.tag("LI", () => {
-        pdf.drawText(block.marker, indent, pdf.y, { fontSize: 9, color: MUTED_RGB, tag: "Lbl" });
+        pdf.drawText(block.marker, indent, pdf.y, { fontSize: 9, color, tag: "Lbl" });
         pdf.tag("LBody", () =>
-          pdf.drawParagraph(lines, indent + 14, { fontSize: 9, color: MUTED_RGB, lineHeight: 12 }),
+          pdf.drawParagraph(lines, indent + 14, { fontSize: 9, color, lineHeight: 12 }),
         );
       });
       pdf.y -= 2;
@@ -3171,9 +3545,9 @@ function drawRichTextBody(
     }
     const x = block.kind === "quote" ? 60 : 48;
     pdf.tag(block.kind === "quote" ? "BlockQuote" : "P", () =>
-      pdf.drawParagraph(wrapPdfText(block.text, 510 - (x - 48), 9), x, {
+      pdf.drawParagraph(wrapPdfText(block.text, R.right - 54 - (x - 48), 9), x, {
         fontSize: 9,
-        color: MUTED_RGB,
+        color,
         lineHeight: 12,
       }),
     );
@@ -3191,14 +3565,14 @@ const SCHEDULE_STATUS: Record<InstallmentStatus, DocumentStringKey> = {
 };
 
 /**
- * An invoice's payment schedule as text lines, one per installment ("1 of 3 · Jan 15, 2027 · $500.00 ·
- * Paid"), in the client's language. Empty without a schedule.
+ * An invoice's payment schedule, one row per installment ("1 of 3", "Jan 15, 2027", "$500.00",
+ * "Paid"), in the client's language. Empty without a schedule.
  */
-function scheduleTextLines(
+function scheduleTextRows(
   db: DatabaseClient,
   inv: typeof invoices.$inferSelect,
   currency: string,
-): string[] {
+): string[][] {
   const schedule = invoiceSchedule(db, inv);
   if (!schedule) return [];
   const count = schedule.installments.length;
@@ -3208,7 +3582,12 @@ function scheduleTextLines(
       i.paidMinor > 0 && i.dueMinor > 0
         ? ` (${fmtMoney(formatCurrencyMinor(i.dueMinor, currency), currency)} ${R.t("remaining").toLocaleLowerCase(R.locale)})`
         : "";
-    return `${R.t("installment")} ${R.t("installmentOf", { n: i.position, count })} · ${fmtDate(i.dueDate)} · ${fmtMoney(formatCurrencyMinor(i.amountMinor, currency), currency)} · ${status}${left}`;
+    return [
+      R.t("installmentOf", { n: i.position, count }),
+      fmtDate(i.dueDate),
+      fmtMoney(formatCurrencyMinor(i.amountMinor, currency), currency),
+      `${status}${left}`,
+    ];
   });
 }
 
@@ -3225,8 +3604,90 @@ function depositOf(
   return { amount: Number(formatCurrencyMinor(amountMinor, currencyCode)), percent };
 }
 
-function depositLabel(d: { percent: number }): string {
-  return `${R.t("depositRequested")}${d.percent > 0 ? ` (${d.percent}%)` : ""}`;
+/** An estimate's deposit is requested; an invoice's is due, partially paid or paid (`paid` so far). */
+function depositLabel(
+  d: { amount: number; percent: number },
+  paid?: number,
+  currency?: string,
+): string {
+  const key =
+    paid === undefined
+      ? "depositRequested"
+      : (
+          {
+            none: "depositRequested",
+            due: "depositDue",
+            partial: "depositPartiallyPaid",
+            paid: "depositPaid",
+          } as const
+        )[depositProgress(currencyMinor(d.amount, currency), currencyMinor(paid, currency)).status];
+  return `${R.t(key)}${d.percent > 0 ? ` (${d.percent}%)` : ""}`;
+}
+
+function discountRows(amount: number, percent: unknown, currency: string): TotalRow[] {
+  if (amount <= 0) return [];
+  return [
+    {
+      label: discountLabel(R.t, percent as Parameters<typeof discountLabel>[1]),
+      value: `-${pdfMoney(amount, currency)}`,
+      color: hexToRgb("#dc2626"),
+    },
+  ];
+}
+
+function taxRows(
+  total: number,
+  lines: TaxedLine[],
+  currency: string,
+  sender: SenderInfo,
+): TotalRow[] {
+  if (total <= 0) return [];
+  return taxGroups(lines, currency, sender.taxNumbers).map((tax) => ({
+    label: tax.label,
+    value: pdfMoney(tax.amount, currency),
+  }));
+}
+
+function scheduleHeaders() {
+  return [R.t("installment"), R.t("dueDate"), R.t("amount"), R.t("status")];
+}
+
+/** The payment schedule under the totals: installment, due date, amount and status. */
+function drawSchedule(pdf: PdfDocumentBuilder, rows: string[][]) {
+  if (!rows.length) return;
+  const width = R.right - 48;
+  const columns = [0, 112, 232, 352].map((x) => 48 + (x * width) / 516);
+  const row = (cells: string[], style: Parameters<PdfDocumentBuilder["drawText"]>[3]) =>
+    pdf.tag("TR", () => {
+      for (const [i, text] of cells.entries()) {
+        const maxWidth = (columns[i + 1] ?? R.right + 12) - columns[i] - 12;
+        pdf.drawText(text, columns[i], pdf.y, { ...style, maxWidth });
+      }
+    });
+  pdf.ensureSpace(90);
+  pdf.y -= pt(15);
+  pdf.drawText(R.t("paymentSchedule"), 48, pdf.y, { ...labelStyle(), tag: "H2" });
+  pdf.y -= pt(33);
+  const header = () => {
+    // The sheet uses ui-paper-table, whose headings keep the accent and case in every template.
+    row(scheduleHeaders(), {
+      fontSize: pt(12.5),
+      color: R.accent,
+      tag: "TH",
+      attrs: thScope("Column"),
+    });
+    pdf.y -= TABLE_HEADER_GAP;
+  };
+  pdf.begin("Table");
+  header();
+  pdf.tableHeader = header;
+  for (const cells of rows) {
+    pdf.ensureSpace(pt(16));
+    row(cells, { ...BODY_TEXT, tag: "TD" });
+    endTableRow(pdf, pdf.y);
+  }
+  pdf.tableHeader = null;
+  pdf.end();
 }
 
 /** Valid-until date of an estimate, from whichever field the document was saved with. */
@@ -3279,7 +3740,7 @@ function renderInvoicePdfBuffer(
   if (!inv) return null;
 
   const effectiveSourceId = inv.sourceId;
-  const sender = withLogo(withDocumentAccent(getSenderInfo(db), inv.rawJson), options);
+  const sender = withImages(withDocumentAccent(getSenderInfo(db), inv.rawJson), options);
   const client = inv.clientSourceId
     ? db.select().from(clients).where(eq(clients.sourceId, inv.clientSourceId)).get()
     : undefined;
@@ -3364,44 +3825,33 @@ function renderInvoicePdfBuffer(
   drawSenderHeader(pdf, sender, docNo);
   pdf.runningTitle = docNo;
 
-  // Meta grid
-  const metaTop = pdf.y;
-  const cy = drawMetaParty(pdf, metaTop, upper("billedTo"), [
-    { text: clientOrg, fontSize: 10.5, bold: true, color: INK_RGB },
-    { text: clientPerson, fontSize: 9.5, color: INK_RGB },
-    ...billedToLines.map((text) => ({ text, fontSize: 9.5, color: MUTED_RGB })),
-    { text: clientTaxId, fontSize: 9.5, color: MUTED_RGB },
-  ]);
-  const gridBottom = drawMetaGrid(
+  const party = {
+    label: R.t("billedTo"),
+    lines: [clientOrg, clientPerson, ...billedToLines, clientTaxId, client?.phone ?? ""],
+    email: client?.email,
+  };
+  const terms = paymentTermsText(inv);
+  drawDetails(
     pdf,
-    metaTop,
+    party,
     [
       [
-        { label: upper("dateOfIssue"), value: fmtDate(inv.createDate) },
-        { label: upper("invoiceNumber"), value: inv.invoiceNumber || inv.sourceId, bold: true },
+        { label: R.t("dateOfIssue"), value: fmtDate(inv.createDate) },
+        { label: R.t("invoiceNumber"), value: inv.invoiceNumber || inv.sourceId, heading: true },
       ],
       [
-        { label: upper("dueDate"), value: fmtDate(inv.dueDate || inv.createDate) },
-        inv.poNumber ? { label: upper("poNumber"), value: inv.poNumber } : null,
+        { label: R.t("dueDate"), value: fmtDate(inv.dueDate || inv.createDate) },
+        inv.poNumber ? { label: R.t("poNumber"), value: inv.poNumber } : null,
       ],
-      [
-        paymentTermsText(inv)
-          ? { label: upper("paymentTermsLabel"), value: paymentTermsText(inv)! }
-          : null,
-        null,
-      ],
+      [terms ? { label: R.t("paymentTermsLabel"), value: terms } : null, null],
     ],
     {
-      label: `${upper("amountDue")} (${currency})`,
+      label: `${R.t("amountDue")} (${currency})`,
       value: pdfMoney(outstandingAmount, currency),
     },
   );
 
-  pdf.y = Math.min(cy, gridBottom) - 10;
-
-  // Accent divider bar
-  pdf.drawRect(48, pdf.y, 516, 2.5, R.accent);
-  pdf.y -= 18;
+  drawDivider(pdf);
 
   // Table header
   pdf.begin("Table");
@@ -3415,187 +3865,47 @@ function renderInvoicePdfBuffer(
   pdf.tableHeader = null;
   pdf.end();
 
-  // Totals block
-  pdf.ensureSpace(130);
-  pdf.y -= 4;
-  const labelX = 450;
-  const valX = 564;
-  pdf.begin("Table");
-
-  pdf.begin("TR");
-  pdf.drawText(R.t("subtotal"), labelX, pdf.y, {
-    fontSize: 9.5,
-    color: MUTED_RGB,
-    align: "right",
-    tag: "TH",
-    attrs: ROW_HEADER,
-  });
-  pdf.drawText(pdfMoney(subtotal, currency), valX, pdf.y, {
-    fontSize: 9.5,
-    bold: true,
-    color: INK_RGB,
-    align: "right",
-    tag: "TD",
-  });
-  pdf.end();
-  pdf.y -= 15;
-
-  if (discountTotal > 0) {
-    pdf.begin("TR");
-    pdf.drawText(discountLabel(R.t, inv.discountValue), labelX, pdf.y, {
-      fontSize: 9.5,
-      color: MUTED_RGB,
-      align: "right",
-      tag: "TH",
-      attrs: ROW_HEADER,
-    });
-    pdf.drawText(`-${pdfMoney(discountTotal, currency)}`, valX, pdf.y, {
-      fontSize: 9.5,
-      bold: true,
-      color: INK_RGB,
-      align: "right",
-      tag: "TD",
-    });
-    pdf.end();
-    pdf.y -= 15;
-  }
-
-  for (const tax of taxTotal > 0 ? taxGroups(lines, currency, sender.taxNumbers) : []) {
-    pdf.begin("TR");
-    pdf.drawText(tax.label, labelX, pdf.y, {
-      fontSize: 9.5,
-      color: MUTED_RGB,
-      align: "right",
-      tag: "TH",
-      attrs: ROW_HEADER,
-    });
-    pdf.drawText(pdfMoney(tax.amount, currency), valX, pdf.y, {
-      fontSize: 9.5,
-      bold: true,
-      color: INK_RGB,
-      align: "right",
-      tag: "TD",
-    });
-    pdf.end();
-    pdf.y -= 15;
-  }
-
-  pdf.drawLine(320, pdf.y + 8, 564, pdf.y + 8, 0.75, BORDER_RGB);
-  pdf.begin("TR");
-  pdf.drawText(R.t("total"), labelX, pdf.y - 4, {
-    fontSize: 10,
-    bold: true,
-    color: INK_RGB,
-    align: "right",
-    tag: "TH",
-    attrs: ROW_HEADER,
-  });
-  pdf.drawText(pdfMoney(totalAmount, currency), valX, pdf.y - 4, {
-    fontSize: 10,
-    bold: true,
-    color: INK_RGB,
-    align: "right",
-    tag: "TD",
-  });
-  pdf.end();
-  pdf.y -= 19;
-
-  const invDeposit = depositOf(
+  const deposit = depositOf(
     rawObj,
     totalAmount,
     currency,
     invoiceLateFeeMinor(db, effectiveSourceId),
   );
-  if (invDeposit) {
-    pdf.begin("TR");
-    pdf.drawText(depositLabel(invDeposit), labelX, pdf.y, {
-      fontSize: 9.5,
-      color: MUTED_RGB,
-      align: "right",
-      tag: "TH",
-      attrs: ROW_HEADER,
-    });
-    pdf.drawText(pdfMoney(invDeposit.amount, currency), valX, pdf.y, {
-      fontSize: 9.5,
-      bold: true,
-      color: INK_RGB,
-      align: "right",
-      tag: "TD",
-    });
-    pdf.end();
-    pdf.y -= 15;
-  }
-
-  pdf.begin("TR");
-  pdf.drawText(R.t("amountPaid"), labelX, pdf.y, {
-    fontSize: 9.5,
-    color: MUTED_RGB,
-    align: "right",
-    tag: "TH",
-    attrs: ROW_HEADER,
-  });
-  pdf.drawText(pdfMoney(paidSplit.applied, currency), valX, pdf.y, {
-    fontSize: 9.5,
-    bold: true,
-    color: INK_RGB,
-    align: "right",
-    tag: "TD",
-  });
-  pdf.end();
-  pdf.y -= 12;
-  // Paid above the total became the client's credit (FreshBooks shows the total as paid).
-  if (paidSplit.overpaid > 0) {
-    pdf.y -= 3;
-    pdf.begin("TR");
-    pdf.drawText(R.t("overpaid"), labelX, pdf.y, {
-      fontSize: 9.5,
-      color: MUTED_RGB,
-      align: "right",
-      tag: "TH",
-      attrs: ROW_HEADER,
-    });
-    pdf.drawText(pdfMoney(paidSplit.overpaid, currency), valX, pdf.y, {
-      fontSize: 9.5,
-      bold: true,
-      color: INK_RGB,
-      align: "right",
-      tag: "TD",
-    });
-    pdf.end();
-    pdf.y -= 12;
-  }
-
-  // Amount Due row with top rule + double underline
-  pdf.drawLine(320, pdf.y, 564, pdf.y, 1.0, INK_RGB);
-  pdf.y -= 15;
-  pdf.begin("TR");
-  pdf.drawText(`${R.t("amountDue")} (${currency})`, labelX, pdf.y, {
-    fontSize: 11,
-    bold: true,
-    color: INK_RGB,
-    align: "right",
-    tag: "TH",
-    attrs: ROW_HEADER,
-  });
-  pdf.drawText(pdfMoney(outstandingAmount, currency), valX, pdf.y, {
-    fontSize: 11,
-    bold: true,
-    color: INK_RGB,
-    align: "right",
-    tag: "TD",
-  });
-  pdf.end();
-  pdf.y -= 6;
-  pdf.drawLine(320, pdf.y, 564, pdf.y, 1.0, INK_RGB);
-  pdf.drawLine(320, pdf.y - 2.5, 564, pdf.y - 2.5, 1.0, INK_RGB);
-  pdf.y -= 24;
-  pdf.end();
+  drawTotals(pdf, [
+    { label: R.t("subtotal"), value: pdfMoney(subtotal, currency) },
+    ...discountRows(discountTotal, inv.discountValue, currency),
+    ...taxRows(taxTotal, lines, currency, sender),
+    { label: R.t("total"), value: pdfMoney(totalAmount, currency), kind: "total" },
+    { label: R.t("amountPaid"), value: pdfMoney(paidSplit.applied, currency) },
+    // Paid above the total became the client's credit (FreshBooks shows the total as paid).
+    ...(paidSplit.overpaid > 0
+      ? [
+          {
+            label: R.t("overpaid"),
+            value: pdfMoney(paidSplit.overpaid, currency),
+            color: hexToRgb("#b45309"),
+          },
+        ]
+      : []),
+    {
+      label: `${R.t("amountDue")} (${currency})`,
+      value: pdfMoney(outstandingAmount, currency),
+      kind: "due",
+    },
+    ...(deposit
+      ? [
+          {
+            label: depositLabel(deposit, paidAmount, currency),
+            value: pdfMoney(deposit.amount, currency),
+            boldValue: true,
+          },
+        ]
+      : []),
+  ]);
 
   // Payment schedule, then Notes & Terms
-  const scheduleRows = scheduleTextLines(db, inv, currency);
-  if (scheduleRows.length) drawTextSection(pdf, R.t("paymentSchedule"), scheduleRows.join("\n"));
-  if (inv.notes) drawTextSection(pdf, R.t("notes"), inv.notes);
-  if (inv.terms) drawTextSection(pdf, R.t("terms"), inv.terms);
+  drawSchedule(pdf, scheduleTextRows(db, inv, currency));
+  drawFooter(pdf, inv.notes, inv.terms);
 
   return pdf.toBuffer();
 }
@@ -3609,7 +3919,7 @@ function renderEstimatePdfBuffer(
   if (!est) return null;
 
   const effectiveSourceId = est.sourceId;
-  const sender = withLogo(withDocumentAccent(getSenderInfo(db), est.rawJson), options);
+  const sender = withImages(withDocumentAccent(getSenderInfo(db), est.rawJson), options);
   const client = est.clientSourceId
     ? db.select().from(clients).where(eq(clients.sourceId, est.clientSourceId)).get()
     : undefined;
@@ -3696,39 +4006,32 @@ function renderEstimatePdfBuffer(
   drawSenderHeader(pdf, sender, docNo);
   pdf.runningTitle = docNo;
 
-  const metaTop = pdf.y;
-  const cy = drawMetaParty(pdf, metaTop, upper("preparedFor"), [
-    { text: clientOrg, fontSize: 10.5, bold: true, color: INK_RGB },
-    { text: clientPerson, fontSize: 9.5, color: INK_RGB },
-    ...billedToLines.map((text) => ({ text, fontSize: 9.5, color: MUTED_RGB })),
-    { text: clientTaxIdLine(est, client), fontSize: 9.5, color: MUTED_RGB },
-  ]);
-  const gridBottom = drawMetaGrid(
+  const party = {
+    label: R.t("preparedFor"),
+    lines: [
+      clientOrg,
+      clientPerson,
+      ...billedToLines,
+      clientTaxIdLine(est, client),
+      client?.phone ?? "",
+    ],
+    email: client?.email,
+  };
+  drawDetails(
     pdf,
-    metaTop,
+    party,
     [
       [
-        { label: upper("dateOfIssue"), value: fmtDate(est.createDate) },
-        {
-          label: numberLabel.toLocaleUpperCase(R.locale),
-          value: est.estimateNumber || est.sourceId,
-          bold: true,
-        },
+        { label: R.t("dateOfIssue"), value: fmtDate(est.createDate) },
+        { label: numberLabel, value: est.estimateNumber || est.sourceId, heading: true },
       ],
       [
-        validUntil ? { label: upper("validUntil"), value: fmtDate(validUntil) } : null,
-        est.poNumber ? { label: upper("poNumber"), value: est.poNumber } : null,
+        validUntil ? { label: R.t("validUntil"), value: fmtDate(validUntil) } : null,
+        est.poNumber ? { label: R.t("poNumber"), value: est.poNumber } : null,
       ],
     ],
-    {
-      label: `${totalLabel.toLocaleUpperCase(R.locale)} (${currency})`,
-      value: pdfMoney(totalAmount, currency),
-    },
+    { label: `${totalLabel} (${currency})`, value: pdfMoney(totalAmount, currency) },
   );
-
-  pdf.y = Math.min(cy, gridBottom) - 10;
-  pdf.drawRect(48, pdf.y, 516, 2.5, R.accent);
-  pdf.y -= 18;
 
   for (const section of proposalSectionsOf(rawObj)) {
     drawRichTextSection(
@@ -3738,6 +4041,7 @@ function renderEstimatePdfBuffer(
       options.proposalImages ?? null,
     );
   }
+  drawDivider(pdf);
 
   pdf.begin("Table");
   drawLineTableHeader(pdf);
@@ -3749,117 +4053,24 @@ function renderEstimatePdfBuffer(
   pdf.tableHeader = null;
   pdf.end();
 
-  pdf.ensureSpace(100);
-  const labelX = 450;
-  const valX = 564;
-  pdf.begin("Table");
-
-  pdf.begin("TR");
-  pdf.drawText(R.t("subtotal"), labelX, pdf.y, {
-    fontSize: 9.5,
-    color: MUTED_RGB,
-    align: "right",
-    tag: "TH",
-    attrs: ROW_HEADER,
-  });
-  pdf.drawText(pdfMoney(subtotal, currency), valX, pdf.y, {
-    fontSize: 9.5,
-    bold: true,
-    color: INK_RGB,
-    align: "right",
-    tag: "TD",
-  });
-  pdf.end();
-  pdf.y -= 15;
-
-  if (discountTotal > 0) {
-    pdf.begin("TR");
-    pdf.drawText(discountLabel(R.t, est.discountValue), labelX, pdf.y, {
-      fontSize: 9.5,
-      color: MUTED_RGB,
-      align: "right",
-      tag: "TH",
-      attrs: ROW_HEADER,
-    });
-    pdf.drawText(`-${pdfMoney(discountTotal, currency)}`, valX, pdf.y, {
-      fontSize: 9.5,
-      bold: true,
-      color: INK_RGB,
-      align: "right",
-      tag: "TD",
-    });
-    pdf.end();
-    pdf.y -= 15;
-  }
-
-  for (const tax of taxTotal > 0 ? taxGroups(lines, currency, sender.taxNumbers) : []) {
-    pdf.begin("TR");
-    pdf.drawText(tax.label, labelX, pdf.y, {
-      fontSize: 9.5,
-      color: MUTED_RGB,
-      align: "right",
-      tag: "TH",
-      attrs: ROW_HEADER,
-    });
-    pdf.drawText(pdfMoney(tax.amount, currency), valX, pdf.y, {
-      fontSize: 9.5,
-      bold: true,
-      color: INK_RGB,
-      align: "right",
-      tag: "TD",
-    });
-    pdf.end();
-    pdf.y -= 15;
-  }
-
-  pdf.drawLine(320, pdf.y, 564, pdf.y, 1.0, INK_RGB);
-  pdf.y -= 15;
-  pdf.begin("TR");
-  pdf.drawText(`${totalLabel} (${currency})`, labelX, pdf.y, {
-    fontSize: 11,
-    bold: true,
-    color: INK_RGB,
-    align: "right",
-    tag: "TH",
-    attrs: ROW_HEADER,
-  });
-  pdf.drawText(pdfMoney(totalAmount, currency), valX, pdf.y, {
-    fontSize: 11,
-    bold: true,
-    color: INK_RGB,
-    align: "right",
-    tag: "TD",
-  });
-  pdf.end();
-  pdf.y -= 6;
-  pdf.drawLine(320, pdf.y, 564, pdf.y, 1.0, INK_RGB);
-  pdf.drawLine(320, pdf.y - 2.5, 564, pdf.y - 2.5, 1.0, INK_RGB);
-  pdf.y -= 24;
-
   const estDeposit = depositOf(rawObj, totalAmount, currency);
-  if (estDeposit) {
-    pdf.begin("TR");
-    pdf.drawText(depositLabel(estDeposit), labelX, pdf.y, {
-      fontSize: 9.5,
-      color: MUTED_RGB,
-      align: "right",
-      tag: "TH",
-      attrs: ROW_HEADER,
-    });
-    pdf.drawText(pdfMoney(estDeposit.amount, currency), valX, pdf.y, {
-      fontSize: 9.5,
-      bold: true,
-      color: INK_RGB,
-      align: "right",
-      tag: "TD",
-    });
-    pdf.end();
-    pdf.y -= 24;
-  }
-  pdf.end();
-
-  if (est.notes) drawTextSection(pdf, R.t("notes"), est.notes);
-  if (est.terms) drawTextSection(pdf, R.t("terms"), est.terms);
+  drawTotals(pdf, [
+    { label: R.t("subtotal"), value: pdfMoney(subtotal, currency) },
+    ...discountRows(discountTotal, est.discountValue, currency),
+    ...taxRows(taxTotal, lines, currency, sender),
+    { label: R.t("total"), value: pdfMoney(totalAmount, currency), kind: "total" },
+    { label: `${totalLabel} (${currency})`, value: pdfMoney(totalAmount, currency), kind: "due" },
+    ...(estDeposit
+      ? [
+          {
+            label: depositLabel(estDeposit),
+            value: pdfMoney(estDeposit.amount, currency),
+            boldValue: true,
+          },
+        ]
+      : []),
+  ]);
+  drawFooter(pdf, est.notes, est.terms);
 
   return pdf.toBuffer();
 }
@@ -3874,7 +4085,7 @@ function renderClientStatementPdfBuffer(
   if (!client) return null;
 
   const effectiveClientId = client.sourceId;
-  const sender = withLogo(getSenderInfo(db), options);
+  const sender = withImages(getSenderInfo(db), options);
   applyClientLanguage(sender, client);
   const [st, ...others] = loadClientStatements(
     db,
@@ -3897,53 +4108,44 @@ function renderClientStatementPdfBuffer(
     client.sourceId;
 
   const pdf = startPdf(sender);
-  drawSenderHeader(pdf, sender, R.t("statementOfAccount"));
+  drawSenderHeader(pdf, sender, R.t("statementOfAccount"), { heading: true });
   pdf.runningTitle = R.t("statementOfAccount");
 
-  const metaTop = pdf.y;
-  const cy = drawMetaParty(pdf, metaTop, upper("statementFor"), [
-    { text: clientName, fontSize: 10.5, bold: true, color: INK_RGB },
-    ...addressLines(clientAddress(client), R.locale).map((text) => ({
-      text,
-      fontSize: 9.5,
-      color: MUTED_RGB,
-    })),
-  ]);
-  const gridBottom = drawMetaGrid(
+  const party = {
+    label: R.t("statementFor"),
+    lines: [clientName, ...addressLines(clientAddress(client), R.locale)],
+  };
+  drawDetails(
     pdf,
-    metaTop,
+    party,
     [
       [
-        { label: upper("statementDate"), value: fmtDate(todayISO(sender.timezone)) },
-        { label: upper("totalInvoiced"), value: pdfMoney(totalInvoiced, currency) },
+        { label: R.t("statementDate"), value: fmtDate(todayISO(sender.timezone)) },
+        { label: R.t("totalInvoiced"), value: pdfMoney(totalInvoiced, currency) },
       ],
       [
-        periodText ? { label: upper("period"), value: periodText, fontSize: 9 } : null,
-        { label: upper("totalPaid"), value: pdfMoney(totalPaid, currency) },
+        periodText ? { label: R.t("period"), value: periodText, fontSize: 9 } : null,
+        { label: R.t("totalPaid"), value: pdfMoney(totalPaid, currency) },
       ],
       [
         null,
         st.refundedMinor !== 0
           ? {
-              label: upper("totalRefunds"),
+              label: R.t("totalRefunds"),
               value: pdfMoney(fromMinorNum(st.refundedMinor, currency), currency),
             }
           : null,
       ],
     ],
-    { label: `${upper("balanceDue")} (${currency})`, value: pdfMoney(balanceDue, currency) },
+    { label: `${R.t("balanceDue")} (${currency})`, value: pdfMoney(balanceDue, currency) },
+    { sideColumn: false },
   );
-
-  pdf.y = Math.min(cy - 10, gridBottom - 4);
-  pdf.drawRect(48, pdf.y, 516, 2.5, R.accent);
-  pdf.y -= 18;
+  drawDivider(pdf);
 
   // One currency's rows and balance: the client's own currency, then each other one.
   const drawSection = (x: ClientStatement) => {
     const th = {
-      fontSize: 8.5,
-      bold: true,
-      color: R.accent,
+      ...labelStyle(),
       tag: "TH",
       attrs: thScope("Column"),
     };
@@ -3958,23 +4160,24 @@ function renderClientStatementPdfBuffer(
     } as const;
     pdf.begin("Table");
     pdf.tag("TR", () => {
-      pdf.drawText(upper("date"), col.date[0], pdf.y, { ...th, maxWidth: col.date[1] });
-      pdf.drawText(upper("document"), col.document[0], pdf.y, {
+      pdf.drawText(R.t("date"), col.date[0], pdf.y, { ...th, maxWidth: col.date[1] });
+      pdf.drawText(R.t("document"), col.document[0], pdf.y, {
         ...th,
         maxWidth: col.document[1],
       });
-      pdf.drawText(upper("invoiceDue"), col.due[0], pdf.y, { ...th, maxWidth: col.due[1] });
+      pdf.drawText(R.t("invoiceDue"), col.due[0], pdf.y, {
+        ...th,
+        maxWidth: col.due[1],
+      });
       for (const key of ["amount", "payment", "balance"] as const) {
-        pdf.drawText(upper(key), col[key][0], pdf.y, {
+        pdf.drawText(R.t(key), col[key][0], pdf.y, {
           ...th,
           align: "right",
           maxWidth: col[key][1],
         });
       }
     });
-    pdf.y -= 8;
-    pdf.drawLine(48, pdf.y, 564, pdf.y, 0.75, BORDER_RGB);
-    pdf.y -= 14;
+    pdf.y -= TABLE_HEADER_GAP;
 
     const drawRow = (
       date: string,
@@ -3987,52 +4190,42 @@ function renderClientStatementPdfBuffer(
       pdf.ensureSpace(26);
       pdf.tag("TR", () => {
         pdf.drawText(date, col.date[0], pdf.y, {
-          fontSize: 9,
-          color: MUTED_RGB,
+          ...BODY_TEXT,
           maxWidth: col.date[1],
           tag: "TD",
         });
         // By grapheme, so a letter keeps its vowel signs and an emoji isn't cut in half.
         const shown = Array.from(new Intl.Segmenter().segment(label), (g) => g.segment);
         pdf.drawText(shown.slice(0, 40).join(""), col.document[0], pdf.y, {
-          fontSize: 9.5,
-          bold: true,
-          color: INK_RGB,
+          ...BODY_TEXT,
           maxWidth: col.document[1],
           tag: "TD",
         });
         pdf.drawText(due, col.due[0], pdf.y, {
-          fontSize: 9,
-          color: MUTED_RGB,
+          ...BODY_TEXT,
           maxWidth: col.due[1],
           tag: "TD",
         });
         pdf.drawText(charge, col.amount[0], pdf.y, {
-          fontSize: 9,
-          color: INK_RGB,
+          ...BODY_TEXT,
           align: "right",
           maxWidth: col.amount[1],
           tag: "TD",
         });
         pdf.drawText(credit, col.payment[0], pdf.y, {
-          fontSize: 9,
-          color: INK_RGB,
+          ...BODY_TEXT,
           align: "right",
           maxWidth: col.payment[1],
           tag: "TD",
         });
         pdf.drawText(pdfMoney(balance, x.currency), col.balance[0], pdf.y, {
-          fontSize: 9.5,
-          bold: true,
-          color: INK_RGB,
+          ...BODY_TEXT,
           align: "right",
           maxWidth: col.balance[1],
           tag: "TD",
         });
       });
-      pdf.y -= 6;
-      pdf.drawLine(48, pdf.y, 564, pdf.y, 0.5, BORDER_RGB);
-      pdf.y -= 13;
+      endTableRow(pdf, pdf.y);
     };
     if (x.start) {
       drawRow(
@@ -4072,69 +4265,27 @@ function renderClientStatementPdfBuffer(
 
     pdf.end();
 
-    pdf.ensureSpace(140);
-    pdf.y -= 6;
-    const labelX = 450;
-    const valX = 564;
-    const drawSummaryRow = (label: string, minor: number) => {
-      pdf.begin("TR");
-      pdf.drawText(label, labelX, pdf.y, {
-        fontSize: 9.5,
-        color: MUTED_RGB,
-        align: "right",
-        maxWidth: labelX - 48,
-        tag: "TH",
-        attrs: ROW_HEADER,
-      });
-      pdf.drawText(pdfMoney(fromMinorNum(minor, x.currency), x.currency), valX, pdf.y, {
-        fontSize: 9.5,
-        bold: true,
-        color: INK_RGB,
-        align: "right",
-        maxWidth: valX - labelX - 8,
-        tag: "TD",
-      });
-      pdf.end();
-      pdf.y -= 15;
-    };
-    pdf.begin("Table");
-    if (x.start) drawSummaryRow(R.t("openingBalance"), x.openingMinor);
-    drawSummaryRow(R.t("totalInvoiced"), x.invoicedMinor);
-    drawSummaryRow(R.t("totalPaymentsReceived"), x.paidMinor);
-    if (x.refundedMinor !== 0) drawSummaryRow(R.t("totalRefunds"), x.refundedMinor);
-    if (x.creditedMinor !== 0) drawSummaryRow(R.t("creditsIssued"), x.creditedMinor);
-    pdf.drawLine(320, pdf.y, 564, pdf.y, 1.0, INK_RGB);
-    pdf.y -= 15;
-    pdf.begin("TR");
-    pdf.drawText(`${R.t("balanceDue")} (${x.currency})`, labelX, pdf.y, {
-      fontSize: 11,
-      bold: true,
-      color: INK_RGB,
-      align: "right",
-      maxWidth: labelX - 48,
-      tag: "TH",
-      attrs: ROW_HEADER,
-    });
-    pdf.drawText(pdfMoney(fromMinorNum(x.closingMinor, x.currency), x.currency), valX, pdf.y, {
-      fontSize: 11,
-      bold: true,
-      color: INK_RGB,
-      align: "right",
-      maxWidth: valX - labelX - 8,
-      tag: "TD",
-    });
-    pdf.end();
-    pdf.y -= 6;
-    pdf.drawLine(320, pdf.y, 564, pdf.y, 1.0, INK_RGB);
-    pdf.drawLine(320, pdf.y - 2.5, 564, pdf.y - 2.5, 1.0, INK_RGB);
-    if (x.creditBalanceMinor !== 0) {
-      pdf.y -= 18;
-      drawSummaryRow(`${R.t("creditBalance")} (${x.currency})`, x.creditBalanceMinor);
-      pdf.y -= 9;
-    } else {
-      pdf.y -= 24;
-    }
-    pdf.end();
+    const money = (minor: number) => pdfMoney(fromMinorNum(minor, x.currency), x.currency);
+    drawTotals(pdf, [
+      ...(x.start ? [{ label: R.t("openingBalance"), value: money(x.openingMinor) }] : []),
+      { label: R.t("totalInvoiced"), value: money(x.invoicedMinor) },
+      { label: R.t("totalPaymentsReceived"), value: money(x.paidMinor) },
+      ...(x.refundedMinor !== 0
+        ? [{ label: R.t("totalRefunds"), value: money(x.refundedMinor) }]
+        : []),
+      ...(x.creditedMinor !== 0
+        ? [{ label: R.t("creditsIssued"), value: money(x.creditedMinor) }]
+        : []),
+      { label: `${R.t("balanceDue")} (${x.currency})`, value: money(x.closingMinor), kind: "due" },
+      ...(x.creditBalanceMinor !== 0
+        ? [
+            {
+              label: `${R.t("creditBalance")} (${x.currency})`,
+              value: money(x.creditBalanceMinor),
+            },
+          ]
+        : []),
+    ]);
   };
   drawSection(st);
   for (const o of others) {
@@ -4151,11 +4302,7 @@ function renderClientStatementPdfBuffer(
 
   if (sender.taxNumber) {
     pdf.tag("P", () => {
-      pdf.drawText(upper("taxRegistration"), 48, pdf.y, {
-        fontSize: 8.5,
-        bold: true,
-        color: R.accent,
-      });
+      pdf.drawText(R.t("taxRegistration"), 48, pdf.y, labelStyle());
       pdf.y -= 13;
       pdf.drawText(`${sender.taxName || R.t("tax")} # ${sender.taxNumber}`, 48, pdf.y, {
         fontSize: 9,
@@ -4466,11 +4613,11 @@ function renderAgreementPdfBuffer(
   input: AgreementPdfInput,
   options: PdfOptions = {},
 ): Buffer | null {
-  const sender = withLogo(getSenderInfo(db), options);
+  const sender = withImages(getSenderInfo(db), options);
   applyClientLanguage(sender, { language: input.language });
   const at = agreementTranslator(input.language);
   const pdf = startPdf(sender);
-  drawSenderHeader(pdf, sender, at("agreement"));
+  drawSenderHeader(pdf, sender, at("agreement"), { heading: true });
   pdf.runningTitle = at("agreementNo", { number: input.number });
   pdf.title = `${input.title} — ${pdf.runningTitle}`;
 

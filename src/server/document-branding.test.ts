@@ -8,6 +8,7 @@ import { parseJpeg, parsePng } from "./services/pdf-image";
 import { pdfDisplayText } from "./services/pdf-service";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "./test-utils";
 import { readablePdf } from "./pdf-test-text";
+import { requestedBusiness } from "./business-id";
 
 let t: ReturnType<typeof createTestApp> | undefined;
 afterEach(() => {
@@ -351,6 +352,53 @@ describe("Brand Appearance on documents", () => {
     expect((await t!.request("GET", "/api/business-profile")).json.documentBrand.showLogo).toBe(
       false,
     );
+  });
+
+  it("puts the banner under Modern's band everywhere, and nowhere in the other templates", async () => {
+    await setup();
+    await t!.storage.put("uploads/banner", await tinyPng(), "image/png");
+    t!.db
+      .insert(files)
+      .values({
+        sourceId: "banner-1",
+        originalFilename: "banner.png",
+        localPath: "uploads/banner",
+        mediaType: "image/png",
+        storageStatus: "stored",
+        rawJson: {},
+      })
+      .run();
+    const save = (bannerFileSourceId: string) =>
+      t!.request("PUT", "/api/settings/business", { bannerFileSourceId });
+    expect((await save("banner-1")).status).toBe(200);
+    expect(await pdfText()).not.toContain("/Subtype /Image");
+    expect(await htmlView()).not.toContain("<img");
+
+    await t!.request("PUT", "/api/settings/brand", { template: "band" });
+    expect(await pdfText()).toContain("/Width 2 /Height 1");
+    const src = /<img class="banner" src="([^"]+)"/
+      .exec(await htmlView())![1]
+      .replaceAll("&amp;", "&");
+    // Another tab switched to a different business before the print window loaded its images.
+    const request = new Request(new URL(src, "https://books.example.com"), {
+      headers: { Cookie: "bosbooks_business=biz_abcdef0123" },
+    });
+    expect(requestedBusiness(request)).toBeNull();
+    const { bannerUrl } = (await portal()).business;
+    expect(src).toBe(bannerUrl);
+    const served = await t!.app.request(`https://books.example.com${bannerUrl}`);
+    expect(served.headers.get("content-type")).toBe("image/png");
+    // There is no logo: asking for it doesn't give the banner.
+    expect((await t!.app.request("https://books.example.com/api/public/logo")).status).toBe(404);
+
+    // The public image can be cached for five minutes. A replacement needs a different URL.
+    await uploadLogo(await tinyPng());
+    expect((await save("logo-1")).status).toBe(200);
+    expect((await portal()).business.bannerUrl).not.toBe(bannerUrl);
+
+    await save("");
+    expect(await pdfText()).not.toContain("/Subtype /Image");
+    expect((await portal()).business.bannerUrl).toBe("");
   });
 
   it("downscales a large PNG or JPEG logo once for PDFs and keeps the copy in R2 (#536)", async () => {

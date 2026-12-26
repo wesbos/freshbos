@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { createDatabase, WORKER_SCHEMA_DDL } from "../../../db/client";
 import { migrateDatabase } from "../../../db/migrations";
 import { clients, estimates, invoices, payments } from "../../../db/schema";
-import { readablePdf } from "../../../server/pdf-test-text";
+import { pdfTextBoxes, readablePdf } from "../../../server/pdf-test-text";
 import {
   generateClientStatementPdfBuffer,
   generateEstimatePdfBuffer,
@@ -55,6 +55,57 @@ function setup() {
 }
 
 describe("pdf-service", () => {
+  it("keeps the sheet's payment schedule columns and headings in print and PDF", () => {
+    const db = setup();
+    db.update(invoices)
+      .set({
+        rawJson: {
+          templateStyle: "classic",
+          styleOverride: true,
+          paymentSchedule: {
+            mode: "amount",
+            installments: [
+              { dueDate: "2026-02-01", value: "50" },
+              { dueDate: "2026-03-01", value: "50" },
+            ],
+          },
+        },
+      })
+      .run();
+    const html = renderInvoicePdfHtml(db, "inv-1")!;
+    expect(html).toContain("<th>Installment</th><th>Due Date</th><th>Amount</th><th>Status</th>");
+    expect(html).toContain("<td>1 of 2</td>");
+    const boxes = pdfTextBoxes(generateInvoicePdfBuffer(db, "inv-1")!);
+    expect(boxes.some((b) => b.text === "Payment Schedule")).toBe(true);
+    expect(boxes.find((b) => b.text === "Installment")).toMatchObject({
+      bold: false,
+      fontSize: 8.6,
+    });
+  });
+
+  it("moves the line headings past the page break when proposal text fills the page", () => {
+    const db = setup();
+    const content =
+      "<ul><li>Research</li><li>Design</li></ul>" +
+      "<p>Each phase includes time for review and feedback.</p>".repeat(29);
+    db.insert(estimates)
+      .values({
+        sourceId: "proposal",
+        estimateNumber: "AN-1234",
+        currencyCode: "EUR",
+        amount: "100.00",
+        createDate: "2026-09-30",
+        rawJson: {
+          documentType: "proposal",
+          proposalSections: [{ title: "Timeline", content }],
+          lines: [{ name: "Design", qty: 1, unit_cost: 100, amount: 100 }],
+        },
+      })
+      .run();
+    const boxes = pdfTextBoxes(generateEstimatePdfBuffer(db, "proposal")!);
+    expect(boxes.filter((b) => b.text === "Line Total").map((b) => b.page)).toEqual([2]);
+  });
+
   it("escapes payment notes and types in the invoice HTML view", () => {
     const db = setup();
     const html = renderInvoicePdfHtml(db, "inv-1") ?? "";
@@ -82,7 +133,7 @@ describe("pdf-service", () => {
       .run();
     const html = renderInvoicePdfHtml(db, "inv-over") ?? "";
     const row = (label: string) =>
-      html.match(new RegExp(`${label}</td>\\s*<td class="val">([^<]+)</td>`))?.[1];
+      html.match(new RegExp(`${label}</td>\\s*<td class="val"[^>]*>([^<]+)</td>`))?.[1];
     expect(row("Amount Paid")).toBe("$200.00");
     expect(row("Overpaid")).toBe("$50.00");
     // A partly paid invoice has no Overpaid row.
@@ -141,9 +192,9 @@ describe("pdf-service", () => {
     expect(html).toContain("Build the &lt;thing&gt;");
     expect(html).toContain("Deposit requested (25%)");
     const pdf = readablePdf(generateEstimatePdfBuffer(db, "est-1")!);
-    expect(pdf).toContain("VALID UNTIL");
+    expect(pdf).toContain("Valid Until");
     expect(pdf).toContain("PO-4711");
-    expect(pdf).toContain("SCOPE");
+    expect(pdf).toContain("Scope");
     expect(pdf).toContain(String.raw`Deposit requested \(25%\)`);
   });
 
@@ -178,8 +229,8 @@ describe("pdf-service", () => {
     expect(html).toContain("Mon calendrier");
     expect(html).not.toMatch(/>Overview<|>Scope</);
     const pdf = readablePdf(generateEstimatePdfBuffer(db, "est-fr")!);
-    expect(pdf).not.toContain("OVERVIEW");
-    expect(pdf).not.toContain("(SCOPE)");
+    expect(pdf).not.toContain("(Overview)");
+    expect(pdf).not.toContain("(Scope)");
   });
 
   it("repeats the header and numbers pages on long invoices", () => {
@@ -203,7 +254,7 @@ describe("pdf-service", () => {
     const pdf = readablePdf(generateInvoicePdfBuffer(db, "inv-long")!);
     expect(pdf).toContain(String.raw`Invoice #0002 \(continued\)`);
     expect(pdf).toMatch(/Page 1 of [2-9]/);
-    expect((pdf.match(/\(LINE TOTAL\)/g) ?? []).length).toBeGreaterThan(1);
+    expect((pdf.match(/\(Line Total\)/g) ?? []).length).toBeGreaterThan(1);
   });
 
   it("prints the client's full address everywhere: line 2 and postal code included", () => {
