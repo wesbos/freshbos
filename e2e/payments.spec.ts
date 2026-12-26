@@ -89,6 +89,14 @@ test("an overpayment becomes credit, and the credit is refunded", async ({ page 
   const row = credits.getByRole("row").filter({ hasText: "Overpayment" });
   await expect(row).toContainText("$12.50");
   await expect(row).toContainText("$17.50");
+  await expect(row.locator(".badge")).toHaveText("Partially Refunded");
+  await row.getByRole("button", { name: "Refund", exact: true }).click();
+  await refund.getByRole("button", { name: "Record Refund" }).click();
+  await expect(row.locator(".badge")).toHaveText("Refunded");
+  await page.goto("/payments");
+  await page.getByRole("tab", { name: /^Credit Notes/ }).click();
+  const credit = page.getByRole("row", { name: client.organization });
+  await expect(credit.locator(".badge.gray")).toHaveText("Refunded");
 });
 
 test("credit note applied to an invoice", async ({ page }) => {
@@ -97,7 +105,7 @@ test("credit note applied to an invoice", async ({ page }) => {
 
   await page.goto(`/clients/${client.sourceId}`);
   await page.getByText("Credits", { exact: true }).first().click();
-  await page.getByRole("button", { name: "+ New Credit" }).click();
+  await page.getByTitle("New Credit").click();
   const newCredit = page.getByRole("dialog", { name: /^New Credit for / });
   await newCredit.getByLabel("Amount", { exact: true }).fill("50");
   await newCredit.getByRole("button", { name: "Save Credit" }).click();
