@@ -1,5 +1,5 @@
-/* BosBooks website. Colours follow the app (src/client/styles.css): navy text, blue accent,
-   green primary action. Light and dark follow the visitor's system setting. */
+/* BosBooks website. Colours follow the app (src/client/styles.css): navy text, Cobalt2 blue
+   accent, yellow primary action with navy text. Light and dark follow the visitor's system setting. */
 :root {
   color-scheme: light dark;
   --bg: #fafbfc;
@@ -9,13 +9,14 @@
   --text-secondary: #334155;
   --text-muted: #536275;
   --border: #d8dee6;
-  --accent: #0067c0;
-  --accent-hover: #00559f;
-  --accent-soft: #e6f2ff;
-  --green: #2b8400;
-  --green-hover: #237002;
-  --hero-from: #0067c0;
-  --hero-to: #094785;
+  --accent: #0050a4;
+  --accent-hover: #003f82;
+  --accent-soft: #edf4fc;
+  --primary: #ffc600;
+  --primary-hover: #ff9d00;
+  --on-primary: #193549;
+  --hero-from: #0050a4;
+  --hero-to: #003f82;
   --shadow: 0 1px 2px rgb(10 31 68 / 0.06), 0 8px 24px rgb(10 31 68 / 0.08);
   --radius: 12px;
   --max: 1160px;
@@ -33,11 +34,11 @@
     --text-secondary: #c9d1dc;
     --text-muted: #9aa4b2;
     --border: #2a2f37;
-    --accent: #52a5ff;
-    --accent-hover: #74b8ff;
-    --accent-soft: #132840;
-    --hero-from: #094785;
-    --hero-to: #05264a;
+    --accent: #3aa0ff;
+    --accent-hover: #6bb8ff;
+    --accent-soft: #0f2338;
+    --hero-from: #003f82;
+    --hero-to: #002a5c;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px rgb(0 0 0 / 0.35);
   }
 }
@@ -216,7 +217,7 @@ pre code {
 
 .site-nav a.btn-primary,
 .site-nav a.btn-primary:hover {
-  color: #fff;
+  color: var(--on-primary);
 }
 
 /* Buttons */
@@ -235,13 +236,13 @@ pre code {
 }
 
 .btn-primary {
-  background: var(--green);
-  color: #fff;
+  background: var(--primary);
+  color: var(--on-primary);
 }
 
 .btn-primary:hover {
-  background: var(--green-hover);
-  color: #fff;
+  background: var(--primary-hover);
+  color: var(--on-primary);
 }
 
 .btn-secondary {
@@ -279,6 +280,10 @@ pre code {
 }
 
 /* Hero */
+.hero :focus-visible {
+  outline-color: #ffc600;
+}
+
 .hero {
   background: linear-gradient(160deg, var(--hero-from), var(--hero-to));
   color: #fff;

@@ -3,36 +3,45 @@
 :root {
   color-scheme: light dark;
 
-  --sidebar-bg-light: #0067c0;
-  --sidebar-bg-dark: #094785;
-  --sidebar-bg-2-light: #00559f;
-  --sidebar-bg-2-dark: #07386b;
-  --sidebar-hover-light: rgba(0, 44, 106, 0.38);
-  --sidebar-hover-dark: rgba(5, 38, 74, 0.45);
-  --sidebar-active-light: #002c6a;
-  --sidebar-active-dark: #05264a;
+  /* Cobalt2 blues. The current page gets a yellow bar (--sidebar-accent), not a filled row. */
+  --sidebar-bg-light: #0050a4;
+  --sidebar-bg-dark: #003f82;
+  --sidebar-bg-2-light: #003f82;
+  --sidebar-bg-2-dark: #003574;
+  --sidebar-hover-light: rgba(0, 30, 70, 0.3);
+  --sidebar-hover-dark: rgba(0, 20, 50, 0.4);
+  --sidebar-active-light: #004690;
+  --sidebar-active-dark: #003574;
+  --sidebar-accent: #ffc600;
   --sidebar-border-light: transparent;
   --sidebar-border-dark: transparent;
   --sidebar-text: #ffffff;
   --sidebar-text-dim: rgba(255, 255, 255, 0.88);
 
-  --accent-light: #0067c0;
-  --accent-dark: #52a5ff;
-  --accent-hover-light: #00559f;
-  --accent-hover-dark: #74b8ff;
-  --accent-solid-light: #0067c0;
-  --accent-solid-dark: #0067c0;
-  --accent-solid-hover-light: #00559f;
-  --accent-solid-hover-dark: #0b78d6;
-  --accent-soft-light: #e6f2ff;
-  --accent-soft-dark: #132840;
-  --accent-border-light: #9ec5fe;
-  --accent-border-dark: #1f4d80;
+  /* Cobalt2 blue: #0050a4 (its selection blue) in light, a lighter #0088ff in dark. */
+  --accent-light: #0050a4;
+  --accent-dark: #3aa0ff;
+  --accent-hover-light: #003f82;
+  --accent-hover-dark: #6bb8ff;
+  --accent-solid-light: #0050a4;
+  --accent-solid-dark: #0050a4;
+  --accent-solid-hover-light: #003f82;
+  --accent-solid-hover-dark: #005bb8;
+  --accent-soft-light: #edf4fc;
+  --accent-soft-dark: #0f2338;
+  --accent-border-light: #9cc0e8;
+  --accent-border-dark: #1d4a7a;
+  /* Primary buttons: Cobalt2 yellow with navy text, orange on hover. Yellow is never text. */
+  --primary-light: #ffc600;
+  --primary-dark: #ffc600;
+  --primary-hover-light: #ff9d00;
+  --primary-hover-dark: #ff9d00;
+  --on-primary: #193549;
 
   --ui-green-light: #2b8400;
   --ui-green-dark: #2b8400;
   --ui-green-hover-light: #237002;
-  --ui-green-hover-dark: #339900;
+  --ui-green-hover-dark: #237002;
   --ui-green-active-light: #1c5c01;
   --ui-green-active-dark: #226a00;
   --ui-navy-light: #0a1f44;
@@ -111,7 +120,7 @@
   --warning-text-light: #3d2a00;
   --warning-text-dark: #fde68a;
 
-  --blue-light: #0067c0;
+  --blue-light: #0050a4;
   --blue-dark: #7cc4ff;
   --blue-soft-light: #d2dee8;
   --blue-soft-dark: #13253a;
@@ -138,7 +147,7 @@
   --toast-error-bg-light: #c5221f;
   --toast-error-bg-dark: #b91c1c;
   --floating-pill-bg-light: #0a1f44;
-  --floating-pill-bg-dark: #0067c0;
+  --floating-pill-bg-dark: #0050a4;
   --scrim-light: rgba(10, 31, 68, 0.45);
   --scrim-dark: rgba(0, 0, 0, 0.72);
   --auth-bg-top-light: #f1f5f9;
@@ -167,6 +176,8 @@
   --accent-solid-hover: var(--accent-solid-hover-light);
   --accent-soft: var(--accent-soft-light);
   --accent-border: var(--accent-border-light);
+  --primary: var(--primary-light);
+  --primary-hover: var(--primary-hover-light);
 
   --ui-green: var(--ui-green-light);
   --ui-green-hover: var(--ui-green-hover-light);
@@ -266,6 +277,8 @@
     --accent-solid-hover: var(--accent-solid-hover-dark);
     --accent-soft: var(--accent-soft-dark);
     --accent-border: var(--accent-border-dark);
+    --primary: var(--primary-dark);
+    --primary-hover: var(--primary-hover-dark);
     --ui-green: var(--ui-green-dark);
     --ui-green-hover: var(--ui-green-hover-dark);
     --ui-green-active: var(--ui-green-active-dark);
@@ -361,6 +374,8 @@
     );
     --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
     --accent-border: light-dark(var(--accent-border-light), var(--accent-border-dark));
+    --primary: light-dark(var(--primary-light), var(--primary-dark));
+    --primary-hover: light-dark(var(--primary-hover-light), var(--primary-hover-dark));
     --ui-green: light-dark(var(--ui-green-light), var(--ui-green-dark));
     --ui-green-hover: light-dark(var(--ui-green-hover-light), var(--ui-green-hover-dark));
     --ui-green-active: light-dark(var(--ui-green-active-light), var(--ui-green-active-dark));
@@ -684,6 +699,7 @@ a {
 .nav-item.active {
   background: var(--sidebar-active);
   color: #fff;
+  box-shadow: inset 3px 0 0 var(--sidebar-accent);
   font-weight: 700;
 }
 .nav-item svg {
@@ -757,7 +773,7 @@ a {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--sidebar-accent);
 }
 
 /* Divider before secondary utility links (Apps, Team Members, Items and Services, Bank Connections, Settings) */
@@ -775,6 +791,7 @@ a {
 .nav-item.nav-secondary.active {
   background: var(--sidebar-active);
   color: #fff;
+  box-shadow: inset 3px 0 0 var(--sidebar-accent);
   font-weight: 700;
 }
 
@@ -1291,16 +1308,16 @@ a {
 }
 .btn.primary,
 .btn-primary {
-  background: var(--ui-green);
-  border-color: var(--ui-green);
-  color: #ffffff;
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
   font-weight: 700;
   box-shadow: 0 1px 2px rgba(10, 31, 68, 0.12);
 }
 .btn.primary:hover,
 .btn-primary:hover {
-  background: var(--ui-green-hover);
-  border-color: var(--ui-green-hover);
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 .btn.danger {
   color: var(--red);
@@ -1337,8 +1354,8 @@ a {
   box-shadow: 0 1px 2px rgba(10, 31, 68, 0.12);
 }
 .btn-split > button {
-  background: var(--ui-green);
-  color: #fff;
+  background: var(--primary);
+  color: var(--on-primary);
   border: 0;
   padding: 9px 16px;
   font-size: 14px;
@@ -1349,11 +1366,11 @@ a {
   gap: 7px;
 }
 .btn-split > button:hover {
-  background: var(--ui-green-hover);
+  background: var(--primary-hover);
 }
 .btn-split > .split-caret {
   padding: 9px 11px;
-  border-left: 1px solid rgba(255, 255, 255, 0.35);
+  border-left: 1px solid rgba(25, 53, 73, 0.3);
 }
 
 /* Square 26x26px green [+] quick-add button next to section headers */
@@ -1361,8 +1378,8 @@ a {
   width: 26px;
   height: 26px;
   border-radius: 5px;
-  background: var(--ui-green);
-  color: #ffffff;
+  background: var(--primary);
+  color: var(--on-primary);
   border: 0;
   display: inline-grid;
   place-items: center;
@@ -1372,7 +1389,7 @@ a {
   flex: none;
 }
 .ui-quick-add-btn:hover {
-  background: var(--ui-green-hover);
+  background: var(--primary-hover);
 }
 .ui-quick-add-btn svg {
   width: 16px;
@@ -4254,14 +4271,14 @@ table.report tr.indent td:first-child {
   font-size: 12.5px;
 }
 .btn-green {
-  background: var(--ui-green);
-  border-color: var(--ui-green);
-  color: #fff;
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
   font-weight: 600;
 }
 .btn-green:hover {
-  background: var(--ui-green-hover);
-  border-color: var(--ui-green-hover);
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 .btn:disabled,
 .btn[disabled] {
