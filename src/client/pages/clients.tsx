@@ -77,6 +77,12 @@ import {
   toThousandths,
 } from "../../shared/money";
 import { invoiceBadgeLabel } from "./invoices";
+import { useEstimateBulkActions } from "./documents/estimate-bulk-actions";
+import { useInvoiceBulkActions } from "./documents/invoice-bulk-actions";
+import { useTemplateBulkActions } from "./documents/recurring-template-actions";
+import { useExpenseBulkActions } from "./expense-bulk-actions";
+import { useProjectListActions } from "./ops/project-list-actions";
+import { useTimeEntryBulkActions } from "./ops/time-entry-bulk-actions";
 import { clientCsvRowToBody, unknownClientCsvHeaders } from "../lib/client-csv";
 import { fetchClientsNamed, useClientsByIds } from "../lib/client-picker";
 import { clientCsvRow } from "../lib/client-csv";
@@ -1403,7 +1409,12 @@ type TemplateRow = GenericRow & {
   description?: string | null;
   nextDate?: string | null;
   autoBill?: boolean | null;
+  visibilityState?: number | null;
 };
+
+/** When a project was made, or "" for one that doesn't say. */
+const projectCreated = (p: GenericRow): string =>
+  String((p as { createdAt?: string | null }).createdAt ?? p.rawJson?.created_at ?? "");
 
 type DetailFolderTab =
   | "invoices"
@@ -1466,6 +1477,15 @@ export function ClientDetailPage() {
   });
   const retainersQuery = useResourceList<GenericRow>("retainers");
   const checkoutLinksQuery = useResourceList<GenericRow>("checkoutLinks");
+
+  // The tabs' actions for ticked rows: the same as on each record's own list (#1390).
+  const invoiceBulk = useInvoiceBulkActions({ list: "mixed" });
+  const estimateBulk = useEstimateBulkActions({ list: "active" });
+  const expenseBulk = useExpenseBulkActions();
+  const timeBulk = useTimeEntryBulkActions(timeEntriesQuery.dataUpdatedAt, clientId);
+  const projectActions = useProjectListActions();
+  const canEditProjects = can("POST", "/api/resources/projects");
+  const templateBulkActions = useTemplateBulkActions<GenericRow>();
 
   const updateClient = useUpdateResource("clients");
   const deleteClient = useDeleteResource("clients");
@@ -2552,6 +2572,7 @@ export function ClientDetailPage() {
           title={`Invoices for ${name}`}
           rows={clientInvoices}
           columns={invoiceColumns}
+          bulkActions={invoiceBulk.bulkActions}
           defaultSortKey="date"
           rowKey={(i) => i.sourceId}
           loading={invoicesQuery.isLoading}
@@ -2584,6 +2605,9 @@ export function ClientDetailPage() {
         <DataTable<GenericRow>
           title={`Recurring Templates for ${name}`}
           rows={clientRecurring}
+          bulkActions={templateBulkActions}
+          // Archived templates are listed with the rest: the table would hide them.
+          getVisibilityState={() => 0}
           columns={[
             {
               key: "title",
@@ -2598,7 +2622,13 @@ export function ClientDetailPage() {
                       r.sourceNumber ||
                       r.sourceId
                     }
-                    secondary={t.autoBill ? `Charges the ${savedMethodWords(savedKind)}` : name}
+                    secondary={[
+                      // An archived template still bills, so its status doesn't say it's archived.
+                      Number(t.visibilityState ?? 0) === 2 ? "Archived" : "",
+                      t.autoBill ? `Charges the ${savedMethodWords(savedKind)}` : name,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   />
                 );
               },
@@ -2865,6 +2895,8 @@ export function ClientDetailPage() {
         <DataTable<EstimateRow>
           title={`${w("Estimates")} for ${name}`}
           rows={clientEstimates}
+          bulkActions={estimateBulk.bulkActions}
+          defaultSortKey="date"
           columns={[
             {
               key: "num",
@@ -2876,6 +2908,8 @@ export function ClientDetailPage() {
             {
               key: "date",
               header: "Issued Date",
+              sortable: true,
+              sortValue: (e) => e.createDate ?? "",
               render: (e) => formatDateShort(e.createDate),
             },
             {
@@ -2913,6 +2947,8 @@ export function ClientDetailPage() {
         <DataTable<ExpenseRow>
           title={`Expenses for ${name}`}
           rows={clientExpenses}
+          bulkActions={expenseBulk.bulkActions}
+          defaultSortKey="date"
           columns={[
             {
               key: "vendor",
@@ -2927,6 +2963,8 @@ export function ClientDetailPage() {
             {
               key: "date",
               header: "Date",
+              sortable: true,
+              sortValue: (e) => e.date ?? "",
               render: (e) => formatDateShort(e.date),
             },
             {
@@ -2952,6 +2990,13 @@ export function ClientDetailPage() {
         <DataTable<GenericRow>
           title={`Projects for ${name}`}
           rows={clientProjects}
+          onBulkArchive={
+            canEditProjects
+              ? (list) => list.forEach((p) => void projectActions.archiveProject(p))
+              : undefined
+          }
+          onBulkDelete={canEditProjects ? projectActions.deleteProjects : undefined}
+          defaultSortKey="date"
           columns={[
             {
               key: "title",
@@ -2959,9 +3004,17 @@ export function ClientDetailPage() {
               render: (p) => <StackedCell primary={p.title || p.sourceId} secondary={name} />,
             },
             {
-              key: "due",
-              header: "Due Date",
-              render: (p) => formatDate(p.dueDate),
+              key: "date",
+              header: "Created",
+              subHeader: "Due Date",
+              sortable: true,
+              sortValue: projectCreated,
+              render: (p) => (
+                <StackedCell
+                  primary={formatDateShort(projectCreated(p).slice(0, 10))}
+                  secondary={formatDateShort(p.dueDate)}
+                />
+              ),
             },
             {
               key: "status",
@@ -3008,6 +3061,8 @@ export function ClientDetailPage() {
         <DataTable<GenericRow>
           title={`Time Tracking for ${name}`}
           rows={clientTimeEntries}
+          bulkActions={timeBulk.bulkActions}
+          defaultSortKey="date"
           columns={[
             {
               key: "note",
@@ -3033,6 +3088,8 @@ export function ClientDetailPage() {
             {
               key: "date",
               header: "Date",
+              sortable: true,
+              sortValue: (t) => entryDate(t) || t.issueDate || "",
               // The business's day (local start), as Time Tracking and Projects show it.
               render: (t) => formatDateShort(entryDate(t) || t.issueDate),
             },
@@ -3069,6 +3126,11 @@ export function ClientDetailPage() {
           emptyMessage={`No time entries logged for ${name}.`}
         />
       )}
+
+      {invoiceBulk.bulkDialogs}
+      {estimateBulk.bulkDialogs}
+      {expenseBulk.bulkDialogs}
+      {timeBulk.bulkDialogs}
 
       {mergeOpen && (
         <MergeClientsModal
