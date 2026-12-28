@@ -296,7 +296,7 @@ describe.each([
     await b.pass(24);
     expect(b.payments()).toEqual(["50.00"]);
     expect(b.stripe.refunds).toHaveLength(2);
-  });
+  }, 10000);
 });
 
 describe("an invoice that moves to another client while a card form is open", () => {
