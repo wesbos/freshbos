@@ -381,6 +381,28 @@ export const timeGroup: CommandGroup = {
         },
       ],
     }),
+    endpointCommand({
+      name: "intake",
+      summary: "Replace one day of imported time entries from an external tracker",
+      method: "PUT",
+      path: "/api/time-intake/:source/:day",
+      args: [
+        {
+          name: "source",
+          description: "Source tracker identifier (e.g. acme-timer)",
+          required: true,
+        },
+        { name: "day", description: "Day (YYYY-MM-DD)", required: true },
+      ],
+      options: [
+        {
+          name: "entries",
+          type: "json",
+          description: "JSON array of time intake entries",
+        },
+      ],
+      bodyMap: { entries: "entries" },
+    }),
   ],
   subgroups: [
     {

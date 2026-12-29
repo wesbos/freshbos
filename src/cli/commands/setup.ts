@@ -52,6 +52,20 @@ export const setupGroup: CommandGroup = {
       path: "/api/system/update",
     }),
     endpointCommand({
+      name: "update-steps-done",
+      summary: "Mark manual post-update steps completed through a release version",
+      method: "POST",
+      path: "/api/system/update",
+      options: [
+        {
+          name: "steps-done",
+          type: "string",
+          description: "Release version whose manual steps are done (e.g. 0.8.54)",
+        },
+      ],
+      bodyMap: { "steps-done": "stepsDone" },
+    }),
+    endpointCommand({
       name: "run-alarm",
       summary: "Trigger the Durable Object alarm immediately (development Worker only)",
       method: "POST",

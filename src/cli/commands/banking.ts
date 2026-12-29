@@ -500,6 +500,46 @@ export const bankingGroup: CommandGroup = {
           sendEmptyObject: true,
         }),
         endpointCommand({
+          name: "reclassify",
+          summary:
+            "Reclassify a bank transaction (category, split, transfer, owner_equity or loan), including in a completed reconciliation",
+          method: "POST",
+          path: "/api/banking/transactions/:transactionId/reclassify",
+          args: [
+            { name: "transactionId", description: "Bank transaction sourceId", required: true },
+          ],
+          options: [
+            {
+              name: "type",
+              type: "string",
+              choices: ["category", "split", "transfer", "owner_equity", "loan"],
+              description: "Reclassification type",
+            },
+            {
+              name: "category",
+              type: "string",
+              description: "Expense category sourceId (for type=category)",
+            },
+            {
+              name: "parts",
+              type: "json",
+              description:
+                'JSON array of split parts (for type=split, e.g. \'[{"categorySourceId":"1","amount":10},{"categorySourceId":"2","amount":20}]\')',
+            },
+            {
+              name: "counterpart",
+              type: "string",
+              description: "Optional counterpart bank transaction sourceId (for type=transfer)",
+            },
+          ],
+          bodyMap: {
+            type: "type",
+            category: "categorySourceId",
+            parts: "parts",
+            counterpart: "counterpartSourceId",
+          },
+        }),
+        endpointCommand({
           name: "ai-category",
           summary: "Get an AI expense category suggestion for a bank transaction",
           method: "GET",

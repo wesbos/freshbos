@@ -280,52 +280,72 @@ export const creditNotesGroup: CommandGroup = {
   name: "credit-notes",
   aliases: ["credits"],
   summary: "Manage client credit notes and credit refunds",
-  commands: resourceCrudCommands({
-    resource: "creditNotes",
-    singular: "credit note",
-    plural: "credit notes",
-    listPath: "/api/credit-notes/list",
-    listOptions: INCOME_TAB_LIST_OPTIONS,
-    listQueryBuilder: incomeTabQuery,
-    listEvery: {},
-    columns: [
-      "sourceId",
-      "creditNumber",
-      "clientSourceId",
-      "date",
-      "status",
-      "currencyCode",
-      "amount",
-    ],
-    includeHistory: true,
-    actions: [
-      {
-        name: "refund",
-        action: "refund_credit",
-        summary: "Refund a client credit note",
-        options: [
-          { name: "amount", type: "number", description: "Refund amount" },
-          { name: "date", type: "string", description: "Refund date (YYYY-MM-DD)" },
-          { name: "note", type: "string", description: "Note" },
-        ],
-        optionMap: { amount: "amount", date: "date", note: "note" },
-      },
-      {
-        name: "delete-refund",
-        action: "delete_refund",
-        summary: "Delete a refund recorded against a credit note",
-        options: [
-          {
-            name: "refund-id",
-            type: "string",
-            description: "Refund ID (from the credit note's refunds list)",
-          },
-        ],
-        optionMap: { "refund-id": "refundId" },
-      },
-      ...archiveLifecycleActions("credit note"),
-    ],
-  }),
+  commands: [
+    ...resourceCrudCommands({
+      resource: "creditNotes",
+      singular: "credit note",
+      plural: "credit notes",
+      listPath: "/api/credit-notes/list",
+      listOptions: INCOME_TAB_LIST_OPTIONS,
+      listQueryBuilder: incomeTabQuery,
+      listEvery: {},
+      columns: [
+        "sourceId",
+        "creditNumber",
+        "clientSourceId",
+        "date",
+        "status",
+        "currencyCode",
+        "amount",
+      ],
+      includeHistory: true,
+      actions: [
+        {
+          name: "refund",
+          action: "refund_credit",
+          summary: "Refund a client credit note",
+          options: [
+            { name: "amount", type: "number", description: "Refund amount" },
+            { name: "date", type: "string", description: "Refund date (YYYY-MM-DD)" },
+            { name: "note", type: "string", description: "Note" },
+          ],
+          optionMap: { amount: "amount", date: "date", note: "note" },
+        },
+        {
+          name: "delete-refund",
+          action: "delete_refund",
+          summary: "Delete a refund recorded against a credit note",
+          options: [
+            {
+              name: "refund-id",
+              type: "string",
+              description: "Refund ID (from the credit note's refunds list)",
+            },
+          ],
+          optionMap: { "refund-id": "refundId" },
+        },
+        ...archiveLifecycleActions("credit note"),
+      ],
+    }),
+    endpointCommand({
+      name: "print",
+      summary: "Download combined printable HTML for up to 50 credit notes",
+      method: "GET",
+      path: "/api/credit-notes/print",
+      options: [
+        { name: "ids", type: "string", description: "Comma-separated credit note sourceIds" },
+        {
+          name: "auto-print",
+          type: "boolean",
+          description: "Include print dialog trigger (?print=1)",
+        },
+      ],
+      queryMap: { ids: "ids", "auto-print": "print" },
+      booleanQueryStyle: "1",
+      binary: true,
+      allowHtml: true,
+    }),
+  ],
 };
 
 export const otherIncomeGroup: CommandGroup = {

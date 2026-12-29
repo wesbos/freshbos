@@ -1,3 +1,4 @@
+import { LONG_OPERATION_TIMEOUT_MS } from "../client";
 import { SETTINGS_SECTIONS } from "../../shared/settings-sections";
 import type { CommandGroup } from "../types";
 import { endpointCommand, liftIntoRecord } from "./crud";
@@ -241,5 +242,48 @@ export const appsGroup: CommandGroup = {
         }),
       ],
     },
+  ],
+};
+
+export const pluginsGroup: CommandGroup = {
+  name: "plugins",
+  aliases: ["plugin"],
+  summary: "List, configure, disconnect and sync sandboxed BosBooks plugins",
+  commands: [
+    endpointCommand({
+      name: "list",
+      summary: "List available plugins and your connections",
+      method: "GET",
+      path: "/api/plugins",
+      columns: ["id", "name", "version", "connected"],
+    }),
+    endpointCommand({
+      name: "save",
+      summary: "Save your key and settings for a plugin (prefer --data @- for keys)",
+      method: "PUT",
+      path: "/api/plugins/:id",
+      args: [{ name: "id", description: "Plugin ID (e.g. toggl)", required: true }],
+      options: [
+        { name: "key", type: "string", description: "Plugin API key (omit to keep saved key)" },
+        { name: "settings", type: "json", description: "JSON object of plugin settings" },
+      ],
+      bodyMap: { key: "key", settings: "settings" },
+    }),
+    endpointCommand({
+      name: "disconnect",
+      summary: "Disconnect your saved plugin key and settings",
+      method: "DELETE",
+      path: "/api/plugins/:id",
+      args: [{ name: "id", description: "Plugin ID", required: true }],
+    }),
+    endpointCommand({
+      name: "sync",
+      summary: "Run a plugin sync immediately",
+      method: "POST",
+      path: "/api/plugins/:id/sync",
+      args: [{ name: "id", description: "Plugin ID", required: true }],
+      sendEmptyObject: true,
+      timeoutMs: LONG_OPERATION_TIMEOUT_MS,
+    }),
   ],
 };

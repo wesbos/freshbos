@@ -19,7 +19,7 @@ import { apiGroup, portalGroup, publicGroup, resourcesGroup } from "./portal";
 import { projectsGroup, timeGroup } from "./projects";
 import { recurringGroup, retainersGroup } from "./recurring";
 import { reportsGroup } from "./reports";
-import { appsGroup, settingsGroup, webhooksGroup } from "./settings";
+import { appsGroup, pluginsGroup, settingsGroup, webhooksGroup } from "./settings";
 import { setupGroup } from "./setup";
 import { notificationsGroup, teamGroup } from "./team";
 
@@ -55,6 +55,7 @@ export const COMMAND_REGISTRY: readonly CommandGroup[] = [
   settingsGroup,
   webhooksGroup,
   appsGroup,
+  pluginsGroup,
   backupsGroup,
   importGroup,
   demoGroup,

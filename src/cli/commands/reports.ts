@@ -508,5 +508,25 @@ export const reportsGroup: CommandGroup = {
         return body;
       },
     }),
+    endpointCommand({
+      name: "locked-months",
+      summary: "List locked months whose figures changed since they were locked",
+      method: "GET",
+      path: "/api/reports/locked-months",
+    }),
+    endpointCommand({
+      name: "locked-months-keep",
+      summary: "Accept current figures for changed locked months at the checked version",
+      method: "POST",
+      path: "/api/reports/locked-months",
+      options: [
+        {
+          name: "snapshot-version",
+          type: "string",
+          description: "Version string returned by reports locked-months (mapped to version)",
+        },
+      ],
+      bodyMap: { "snapshot-version": "version" },
+    }),
   ],
 };
