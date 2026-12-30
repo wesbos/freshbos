@@ -701,6 +701,26 @@ describe("alarm scheduling", () => {
     expect(step).toHaveBeenCalledWith(expect.objectContaining({ vars: expect.anything() }));
     expect(alarm).toBe(next);
   });
+
+  it("records that a receipt sent instead of an invoice couldn't be delivered", async () => {
+    const database = createDatabase(":memory:");
+    database.sqlite.exec(WORKER_SCHEMA_DDL);
+    migrateDatabase(database.sqlite);
+    const { object } = await start(database);
+    // Email isn't set up any more.
+    database.sqlite.exec(`
+      INSERT INTO invoices (source_id, raw_json)
+        VALUES ('i-1', '{"autobill":{"status":"paid","receiptOnly":{"clientSourceId":null,"cc":""}}}');
+      INSERT INTO notification_emails (dedupe_key, kind, recipient, to_email, entity_type,
+          entity_source_id, subject, body, status, next_attempt_at, created_at, updated_at)
+        VALUES ('client:receipt_only:p-1', 'payment_receipt', 'client', 'ap@example.com', 'invoice',
+          'i-1', 'Receipt', 'Paid', 'pending', '2020-01-01', '2020-01-01', '2020-01-01');
+    `);
+    await object.alarm();
+    expect(
+      database.sqlite.prepare("SELECT type FROM app_events WHERE type LIKE 'recurring.%'").all(),
+    ).toEqual([{ type: "recurring.send_failed" }]);
+  });
 });
 
 describe("which business an object is", () => {

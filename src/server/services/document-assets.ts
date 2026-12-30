@@ -80,6 +80,9 @@ export function rememberRequestOrigin(db: DatabaseClient, url: string | null | u
   }
 }
 
+/** APP_URL, or null when it isn't set. */
+export const configuredAppUrl = (db: DatabaseClient): string | null => assetsOf(db).appUrl;
+
 /** Base URL for links people open in a browser, or null when it isn't known. */
 export function documentBaseUrl(db: DatabaseClient): string | null {
   const assets = assetsOf(db);

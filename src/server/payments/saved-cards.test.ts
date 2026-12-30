@@ -2,7 +2,10 @@ import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as schema from "../../db/schema";
-import { deliverNotificationEmails } from "../notifications/notification-emails";
+import {
+  deliverNotificationEmails,
+  listNotificationEmails,
+} from "../notifications/notification-emails";
 import { runProfile } from "../recurring/recurring";
 import { createTypedResource } from "../repositories/resources";
 import { getOrCreatePublicToken } from "../services/auth-store";
@@ -38,7 +41,9 @@ type Call = {
 
 /** A stand-in for the parts of Stripe's API that BosBooks calls. */
 function fakeStripe(
-  opts: { charge?: "succeed" | "decline" | "authenticate" | "lost-once" | "unreachable" } = {},
+  opts: {
+    charge?: "succeed" | "processing" | "decline" | "authenticate" | "lost-once" | "unreachable";
+  } = {},
 ) {
   const calls: Call[] = [];
   let sessions = 0;
@@ -123,7 +128,10 @@ function fakeStripe(
             { status: 402 },
           );
         }
-        return Response.json({ id: "pi_auto_1", status: "succeeded" });
+        return Response.json({
+          id: "pi_auto_1",
+          status: opts.charge === "processing" ? "processing" : "succeeded",
+        });
       }
       if (method === "POST" && /^\/v1\/payment_methods\/[^/]+\/detach$/.test(u.pathname)) {
         return Response.json({ id: u.pathname.split("/")[3], customer: null });
@@ -137,18 +145,22 @@ function fakeStripe(
   };
 }
 
-async function setup(opts: { email?: boolean } = {}) {
-  const t = createTestApp({ stripeSecretKey: "sk_test_x", stripeWebhookSecret: WEBHOOK_SECRET });
+async function setup(opts: { email?: boolean; appUrl?: null } = {}) {
+  const t = createTestApp({
+    stripeSecretKey: "sk_test_x",
+    stripeWebhookSecret: WEBHOOK_SECRET,
+    ...(opts.appUrl === null ? { appUrl: null } : {}),
+  });
   apps.push(t);
   expect(
     (await t.request("POST", "/api/setup", { business: TEST_BUSINESS, owner: TEST_OWNER })).status,
   ).toBe(200);
   writeSettingsSection(t.db, "payments", { stripe: true });
-  const sends: Array<{ to: string[]; subject: string }> = [];
+  const sends: Array<{ to: string[]; cc?: string[]; subject: string }> = [];
   if (opts.email) {
     const binding: EmailBinding = {
       send: vi.fn(async (m) => {
-        sends.push({ to: m.to, subject: m.subject });
+        sends.push({ to: m.to, cc: m.cc, subject: m.subject });
         return { messageId: `<m${sends.length}@example.com>` };
       }),
     };
@@ -579,6 +591,8 @@ describe("auto-bill on recurring invoices", () => {
     const s = await setup({ email: true });
     fakeStripe();
     s.saveCard();
+    // Emailed although the card is charged: this client gets no receipt.
+    writeSettingsSection(s.t.db, "notifications", { clientPaymentReceipt: false });
     const toOwner: string[] = [];
     configureEmailBinding({
       send: async (m) => {
@@ -787,6 +801,352 @@ describe("auto-bill on recurring invoices", () => {
     const results = await s.run(tpl.sourceId);
     expect(results.map((r) => r.autoBill?.status ?? null)).toEqual([null, null, "charging"]);
     expect(stripe.posts("/v1/payment_intents")).toHaveLength(1);
+  });
+});
+
+describe("the emails about a recurring invoice with AutoPay", () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  /**
+   * Issues one invoice, then Stripe confirms the charge (`paid`), after `meanwhile`. `early`: its
+   * webhook comes before its answer. Each email is "to cc cc: subject".
+   */
+  async function issue(
+    opts: {
+      charge?: NonNullable<Parameters<typeof fakeStripe>[0]>["charge"];
+      method?: "card" | "bank" | "none";
+      paid?: number;
+      template?: Record<string, unknown>;
+      setup?: Parameters<typeof setup>[0];
+      before?: (s: Setup) => unknown;
+      early?: boolean;
+      meanwhile?: (s: Setup, invoiceId: string) => unknown;
+    } = {},
+  ) {
+    const s = await setup({ email: true, ...opts.setup });
+    const stripe = fakeStripe({ charge: opts.charge });
+    if (opts.method === "bank")
+      storeSavedCard(s.t.db, s.client.sourceId, {
+        customerId: "cus_1",
+        paymentMethodId: "pm_bank",
+        methodType: "us_bank_account",
+        brand: null,
+        last4: "6789",
+        expMonth: null,
+        expYear: null,
+      });
+    else if (opts.method !== "none") s.saveCard();
+    await opts.before?.(s);
+    if (opts.early) {
+      const stripeFetch = globalThis.fetch;
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        const id = new URLSearchParams(String(init?.body ?? "")).get("metadata[invoice_source_id]");
+        if (id) await s.webhook(succeeded(id));
+        return stripeFetch(url, init);
+      });
+    }
+    const tpl = await s.template({ autoBill: true, sendEmail: true, ...opts.template });
+    const [result] = await s.run(tpl.sourceId);
+    const id = result.invoiceSourceId!;
+    const emails = async () => {
+      await deliverNotificationEmails(s.t.services);
+      return s.sends
+        .splice(0)
+        .map((m) => `${m.to.join(", ")}${m.cc ? ` cc ${m.cc.join(", ")}` : ""}: ${m.subject}`);
+    };
+    const issued = await emails();
+    await opts.meanwhile?.(s, id);
+    if (opts.paid)
+      expect((await s.webhook(succeeded(id, "pi_auto_1", opts.paid))).status).toBe(200);
+    const charges = stripe.posts("/v1/payment_intents").length;
+    return { s, result, id, charges, issued, paid: await emails() };
+  }
+  const credit = (amount: number) => (s: Setup) =>
+    createTypedResource(s.t.db, "creditNotes", { clientSourceId: s.client.sourceId, amount });
+  const INVOICE = "ap@example.com: Invoice 0000001 from Acme Inc.";
+  const receipt = (to: string) => `${to}: Acme Inc. charged your credit card for invoice 0000001`;
+  const RECEIPT = receipt("ap@example.com");
+  const OWN = { to: "books@example.com", cc: "boss@example.com" };
+  const ALL_RECEIPTS = [RECEIPT, receipt("books@example.com"), receipt("boss@example.com")];
+  const OWNER_SENT = "jane@example.com: Recurring Invoice (0000001) was sent to Globex";
+  const OWNER_PAID = "jane@example.com: Globex has paid invoice 0000001";
+  const OWNER_FAILED =
+    "jane@example.com: Globex has had an unsuccessful payment on invoice 0000001";
+
+  it("sends only the receipt when a saved card is charged", async () => {
+    const d = await issue({ paid: 150000 });
+    expect(d.charges).toBe(1);
+    expect(d.issued).toEqual([]);
+    expect(d.paid).toEqual([OWNER_PAID, RECEIPT]);
+    expect(d.s.invoice(d.id)).toMatchObject({ v3Status: "paid", outstanding: "0.00" });
+    // Nothing says it was emailed.
+    expect(d.result.sent).toBe(false);
+    expect(d.s.events("recurring.invoice_sent")).toHaveLength(0);
+    expect(d.s.events("recurring.send_failed")).toHaveLength(0);
+
+    // Until Stripe confirms, it's a sent invoice and not a draft. Credit used on it stays used.
+    const part = await issue({ before: credit(40) });
+    expect(part.issued).toEqual([]);
+    expect(part.s.invoice(part.id)).toMatchObject({
+      displayStatus: "sent",
+      outstanding: "1460.00",
+    });
+    expect(part.result.creditApplied).toBe("40.00");
+    expect(part.s.events("recurring.credit_applied")).toHaveLength(1);
+  });
+
+  it("sends the receipt to the template's own To and Cc too, once each", async () => {
+    const receipts = async (email: Record<string, string>) => {
+      const d = await issue({ paid: 150000, template: { email } });
+      expect(d.issued).toEqual([]);
+      expect(d.paid[0]).toBe(OWNER_PAID);
+      return d.paid.slice(1);
+    };
+    expect(await receipts({ to: OWN.to })).toEqual(ALL_RECEIPTS.slice(0, 2));
+    expect(await receipts({ cc: OWN.cc })).toEqual([RECEIPT, receipt(OWN.cc)]);
+    expect(await receipts(OWN)).toEqual(ALL_RECEIPTS);
+    expect(
+      await receipts({
+        to: "AP@Example.com, books@example.com",
+        cc: "Ap@example.com; Books@example.com",
+      }),
+    ).toEqual(ALL_RECEIPTS.slice(0, 2));
+
+    // The client has no address of its own.
+    const noAddress = await issue({
+      paid: 150000,
+      template: { email: { to: OWN.to } },
+      before: (s) =>
+        s.t.request("PUT", `/api/resources/clients/${s.client.sourceId}`, { email: "" }),
+    });
+    expect(noAddress.issued).toEqual([]);
+    expect(noAddress.paid).toEqual([OWNER_PAID, receipt(OWN.to)]);
+  });
+
+  it("copies nobody on the receipt of an invoice that moved to another client", async () => {
+    const d = await issue({
+      paid: 150000,
+      template: { email: OWN },
+      meanwhile: async (s, id) => {
+        const other = await s.t.request("POST", "/api/resources/clients", {
+          organization: "Initech",
+          email: "initech@example.com",
+        });
+        s.t.db
+          .update(schema.invoices)
+          .set({ clientSourceId: other.json.data.sourceId })
+          .where(eq(schema.invoices.sourceId, id))
+          .run();
+      },
+    });
+    expect(d.paid.filter((m) => !m.startsWith("jane@"))).toEqual([receipt("initech@example.com")]);
+  });
+
+  it("sends each receipt once, and again only to an address that bounced", async () => {
+    const d = await issue({ template: { email: OWN } });
+    let bounce = true;
+    configureEmailBinding({
+      send: async (m) => {
+        if (bounce && m.to.includes("books@example.com")) throw new Error("Mailbox unavailable");
+        d.s.sends.push({ to: m.to, subject: m.subject });
+        return { messageId: "<m@example.com>" };
+      },
+    });
+    const deliver = async (hours: number) => {
+      const now = new Date(Date.now() + hours * 3_600_000);
+      await deliverNotificationEmails({ db: d.s.t.db, sqlite: d.s.t.sqlite }, { now });
+      return d.s.sends.splice(0).map((m) => `${m.to}: ${m.subject}`);
+    };
+    await d.s.webhook(succeeded(d.id));
+    await d.s.webhook(succeeded(d.id));
+    expect(await deliver(0)).toEqual([OWNER_PAID, RECEIPT, receipt(OWN.cc)]);
+    bounce = false;
+    await d.s.webhook({ ...succeeded(d.id), id: "evt_again" });
+    expect(await deliver(1)).toEqual([receipt(OWN.to)]);
+    // Also when the payment itself is reported again.
+    d.s.t.services.recordEvent("invoice.paid", "stripe-webhook", d.s.events("invoice.paid")[0]);
+    expect(await deliver(24)).toEqual([]);
+  });
+
+  it("tells the owner when a receipt sent instead of the invoice can't be delivered", async () => {
+    /** The provider refuses these addresses from now on. Returns the texts it does send. */
+    const refuse = (addresses: string[]) => {
+      const texts: string[] = [];
+      configureEmailBinding({
+        send: async (m) => {
+          if (m.to.some((to) => addresses.includes(to))) throw new Error("Mailbox unavailable");
+          texts.push(m.text);
+          return { messageId: "<m@example.com>" };
+        },
+      });
+      return texts;
+    };
+    const later = (s: Setup, hours: number) =>
+      deliverNotificationEmails(s.t.services, { now: new Date(Date.now() + hours * 3_600_000) });
+
+    const d = await issue({ template: { email: OWN } });
+    const texts = refuse([OWN.to, OWN.cc]);
+    await d.s.webhook(succeeded(d.id));
+    for (const hours of [0, 1]) await later(d.s, hours);
+    // Still being tried.
+    expect(d.s.events("recurring.send_failed")).toHaveLength(0);
+    for (const hours of [2, 3, 4]) await later(d.s, hours);
+    // Each address is in the bell; one email for the invoice, as when it can't be emailed itself.
+    expect(d.s.events("recurring.send_failed").map((e) => e.message)).toEqual(
+      [OWN.to, OWN.cc].map((to) =>
+        expect.stringMatching(
+          `^The receipt, sent instead of the invoice, .* to ${to}\\. .*Mailbox`,
+        ),
+      ),
+    );
+    expect(texts.filter((m) => m.includes("couldn't be emailed"))).toEqual([
+      expect.stringContaining("Visa ending 4242 is being charged for it, so it's marked as sent."),
+    ]);
+
+    // Any other receipt that fails: of a later payment, or after the invoice was emailed.
+    const rest = await issue({ paid: 100000, template: { email: OWN } });
+    refuse(["ap@example.com"]);
+    await rest.s.t.request("POST", "/api/resources/payments", {
+      invoiceSourceId: rest.id,
+      amount: "500.00",
+      date: "2027-01-02",
+      sendClientNotification: true,
+    });
+    const emailed = await issue({ charge: "unreachable" });
+    refuse(["ap@example.com"]);
+    await emailed.s.webhook(succeeded(emailed.id));
+    for (const { s } of [rest, emailed]) {
+      for (const hours of [0, 1, 2, 3]) await later(s, hours);
+      expect(listNotificationEmails(s.t.db, ["failed"])).toHaveLength(1);
+      expect(s.events("recurring.send_failed")).toHaveLength(0);
+    }
+  });
+
+  it("sends the receipts and no invoice when Stripe's webhook comes before its answer", async () => {
+    for (const charge of ["succeed", "processing", "unreachable"] as const) {
+      const d = await issue({ charge, early: true, template: { email: OWN } });
+      expect(
+        d.issued.filter((m) => !m.startsWith("jane@")),
+        charge,
+      ).toEqual(ALL_RECEIPTS);
+      expect(d.result.sent).toBe(false);
+    }
+  });
+
+  it("sends no copies of any other receipt: a later payment, a draft, an emailed invoice", async () => {
+    // The card paid $1,000.00 of it; the rest is recorded by hand.
+    const rest = await issue({ paid: 100000, template: { email: OWN } });
+    expect(rest.paid).toHaveLength(4);
+    const recorded = await rest.s.t.request("POST", "/api/resources/payments", {
+      invoiceSourceId: rest.id,
+      amount: "500.00",
+      date: "2027-01-02",
+      sendClientNotification: true,
+    });
+    expect(recorded.status, JSON.stringify(recorded.json)).toBe(201);
+    await deliverNotificationEmails({ db: rest.s.t.db, sqlite: rest.s.t.sqlite });
+    expect(rest.s.sends.map((m) => m.to)).toEqual([["ap@example.com"]]);
+
+    const EMAILED = "books@example.com cc boss@example.com: Invoice 0000001 from Acme Inc.";
+    const late = await issue({ charge: "unreachable", paid: 150000, template: { email: OWN } });
+    expect(late.issued).toContain(EMAILED);
+    expect(late.paid).toEqual([OWNER_PAID, RECEIPT]);
+
+    const debit = await issue({
+      method: "bank",
+      charge: "processing",
+      early: true,
+      template: { email: OWN },
+    });
+    expect(debit.issued).toContain(EMAILED);
+    expect(debit.issued.filter((m) => /charged|debited/.test(m))).toHaveLength(1);
+
+    const draft = await issue({ paid: 150000, template: { sendEmail: false, email: OWN } });
+    expect(draft.issued).toEqual([]);
+    expect(draft.paid).toEqual([OWNER_PAID, RECEIPT]);
+  });
+
+  it("sends the invoice as well when the money isn't in yet: a bank debit, or no answer", async () => {
+    const debit = await issue({ method: "bank", charge: "processing", paid: 150000 });
+    expect(debit.charges).toBe(1);
+    expect(debit.issued).toEqual([INVOICE, OWNER_SENT]);
+    expect(debit.paid).toEqual([
+      OWNER_PAID,
+      "ap@example.com: Acme Inc. debited your bank account for invoice 0000001",
+    ]);
+    // Stripe can still be processing a card too, and it can fail later.
+    const card = await issue({ charge: "processing" });
+    expect(card.issued).toEqual([INVOICE, OWNER_SENT]);
+
+    const unknown = await issue({ charge: "unreachable", paid: 150000 });
+    expect(unknown.charges).toBe(4);
+    expect(unknown.issued).toEqual([
+      INVOICE,
+      "jane@example.com: The automatic payment on invoice 0000001 is being confirmed",
+      OWNER_SENT,
+    ]);
+    expect(unknown.paid).toEqual([OWNER_PAID, RECEIPT]);
+  });
+
+  it("sends the invoice when no card was charged", async () => {
+    const declined = await issue({ charge: "decline" });
+    expect(declined.charges).toBe(1);
+    expect(declined.issued).toEqual([
+      INVOICE,
+      OWNER_FAILED,
+      "ap@example.com: Failed Payment to Acme Inc.",
+      OWNER_SENT,
+    ]);
+    const noCard = await issue({ method: "none" });
+    expect(noCard.charges).toBe(0);
+    expect(noCard.issued).toEqual([INVOICE, OWNER_FAILED, OWNER_SENT]);
+    const paidByCredit = await issue({ before: credit(1500) });
+    expect(paidByCredit.charges).toBe(0);
+    expect(paidByCredit.issued).toEqual([INVOICE, OWNER_SENT]);
+  });
+
+  it("sends the invoice when nobody would get a receipt with a link to it", async () => {
+    const off = await issue({
+      paid: 150000,
+      template: { email: OWN },
+      before: (s) => writeSettingsSection(s.t.db, "notifications", { clientPaymentReceipt: false }),
+    });
+    expect(off.charges).toBe(1);
+    expect(off.issued).toEqual([
+      "books@example.com cc boss@example.com: Invoice 0000001 from Acme Inc.",
+      OWNER_SENT,
+    ]);
+    expect(off.paid).toEqual([OWNER_PAID]);
+    // Turned off once the card was charged: the invoice wasn't emailed, so the receipt still is.
+    const offSince = await issue({
+      paid: 150000,
+      meanwhile: (s) =>
+        writeSettingsSection(s.t.db, "notifications", { clientPaymentReceipt: false }),
+    });
+    expect(offSince.paid).toEqual([OWNER_PAID, RECEIPT]);
+
+    // No address at all: as before, the owner hears that nothing was sent.
+    const noAddress = await issue({
+      before: (s) =>
+        s.t.request("PUT", `/api/resources/clients/${s.client.sourceId}`, { email: "" }),
+    });
+    expect(noAddress.s.events("recurring.send_failed")).toHaveLength(1);
+
+    const noLink = await issue({ setup: { appUrl: null } });
+    expect(noLink.issued).toEqual([INVOICE, OWNER_SENT]);
+
+    // A receipt text of the business's own, without the link and with it.
+    const ownText = (body: string) => (s: Setup) =>
+      writeSettingsSection(s.t.db, "emails", { templates: { payment_receipt: { body } } });
+    const noLinkInText = await issue({ before: ownText("Paid: {{amount_paid}}") });
+    expect(noLinkInText.issued).toEqual([INVOICE, OWNER_SENT]);
+    const linkInText = await issue({ before: ownText("Paid: {{ link }}"), paid: 150000 });
+    expect(linkInText.issued).toEqual([]);
+    expect(linkInText.paid).toEqual([OWNER_PAID, RECEIPT]);
+
+    // Email isn't set up.
+    const noEmail = await issue({ setup: { email: false } });
+    expect(noEmail.charges).toBe(1);
+    expect(noEmail.s.events("recurring.send_failed")).toHaveLength(1);
   });
 });
 

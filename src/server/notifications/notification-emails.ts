@@ -52,7 +52,7 @@ import {
   usesField,
 } from "../../shared/email-templates";
 import type { EmailTemplateId } from "../../shared/email-templates";
-import { portalUrlFor } from "../services/document-assets";
+import { configuredAppUrl, portalUrlFor } from "../services/document-assets";
 import { emailSafeFileName, emailSafeName } from "../services/email-text";
 import { portalPath } from "../business-context";
 import { clientDocumentLocale } from "../document-locale";
@@ -69,9 +69,10 @@ import {
   sendEmail,
 } from "../services/email-service";
 import { formatMoney, getBusinessProfile, readSettings } from "../settings-store";
-import { cardLabel, listSavedCards } from "../payments/saved-cards";
+import { autoBillStateOf, cardLabel, listSavedCards } from "../payments/saved-cards";
 import { chargeExtrasFor } from "../payments/refunds";
 import { fromThousandths, toThousandths } from "../../shared/money";
+import { templateEmailAddresses } from "../../shared/template-recipients";
 import { isBankMethodType } from "../stripe";
 import { hasPushSubscriptions, queueOwnerPushes } from "./push";
 import { listDocumentAttachments } from "../repositories/files";
@@ -82,6 +83,8 @@ import { ALL_MODULE_KEYS } from "../services/auth-service";
 import type { ModuleKey } from "../services/auth-service";
 import { moduleAllows } from "./event-modules";
 import type { OwnerPush } from "./push";
+
+type RecordEvent = (type: string, source: string, payload: Record<string, unknown>) => void;
 
 /** Settings → Notifications. Stored in the `notifications` settings section. */
 export type NotificationSettings = {
@@ -2427,6 +2430,18 @@ function clientFailedPaymentEmail(
   };
 }
 
+/** Whether the client or `cc` is emailed a receipt with a link to the invoice in its text. */
+export function receiptIsEmailed(db: DatabaseClient, clientSourceId: string | null, cc: string) {
+  const { body } = resolveEmailTemplate(readSettings(db), "payment_receipt");
+  return (
+    isEmailConfigured(db) &&
+    readNotificationSettings(db).clientPaymentReceipt &&
+    (cc !== "" || parseAddress(text(loadClient(db, clientSourceId)?.email)) !== null) &&
+    configuredAppUrl(db) !== null &&
+    (!body.trim() || usesField(body, "link"))
+  );
+}
+
 function paymentMessages(ctx: Context, type: string, p: Record<string, unknown>): QueuedEmail[] {
   const { db } = ctx.deps;
   const online = type !== "payments.create";
@@ -2515,7 +2530,12 @@ function paymentMessages(ctx: Context, type: string, p: Record<string, unknown>)
   }
 
   const clientEmail = parseAddress(text(client?.email));
-  if (clientEmail && (!online || ctx.settings.clientPaymentReceipt)) {
+  // Sent instead of the invoice email, so also to the template's To and Cc, unless the invoice has
+  // moved to another client since.
+  const instead = autoBill ? autoBillStateOf(inv)?.receiptOnly : null;
+  const cc = instead?.clientSourceId === inv.clientSourceId ? instead?.cc : "";
+  const to = templateEmailAddresses({ to: clientEmail, cc });
+  if (to.length && (!online || ctx.settings.clientPaymentReceipt || instead)) {
     // In the client's language and number format, from the payment receipt template.
     const { language, locale, quotes } = clientDocumentLocale(db, client?.sourceId);
     const t = documentTranslator(language);
@@ -2565,16 +2585,20 @@ function paymentMessages(ctx: Context, type: string, p: Record<string, unknown>)
         link: ctx.appLink("") ? shareLinkMarker("invoice", inv.sourceId) : "",
       },
     });
-    out.push({
-      dedupeKey: `client:payment:${key}`,
+    const receipt: QueuedEmail = {
+      dedupeKey: `client:${instead ? "receipt_only" : "payment"}:${key}`,
       kind: "payment_receipt",
       recipient: "client",
-      toEmail: clientEmail,
+      toEmail: to[0],
       clientSourceId: client?.sourceId ?? null,
       entityType: "invoice",
       entitySourceId: inv.sourceId,
       ...email,
-    });
+    };
+    out.push(receipt);
+    // One email each, so an address that bounces is tried again alone.
+    for (const toEmail of to.slice(1))
+      out.push({ ...receipt, toEmail, dedupeKey: `${receipt.dedupeKey}:${toEmail.toLowerCase()}` });
   }
   return out;
 }
@@ -2698,16 +2722,29 @@ export type DeliveryResult = { sent: number; failed: number; retrying: number; s
 
 /**
  * Sends the queued notification emails that are due. Returns when to run next (epoch ms) or null.
+ * Records an event for a receipt that replaced an invoice email and can't be delivered.
  * Never throws.
  */
 export async function deliverNotificationEmails(
-  deps: { db: DatabaseClient; sqlite: SqliteDatabase },
+  deps: Deps & { recordEvent?: RecordEvent },
   opts: { now?: Date; onResult?: (r: DeliveryResult) => void } = {},
 ): Promise<number | null> {
   const { db } = deps;
   const now = opts.now ?? new Date();
   const nowIso = now.toISOString();
   const result: DeliveryResult = { sent: 0, failed: 0, retrying: 0, skipped: 0 };
+  /** Not tried again. Sent instead of the invoice email, so the owner hears, as when that fails. */
+  const gaveUp = (row: typeof notificationEmails.$inferSelect, reason: string) => {
+    if (!row.dedupeKey.startsWith("client:receipt_only:")) return;
+    const inv = loadInvoice(db, row.entitySourceId);
+    const charge = inv && autoBillStateOf(inv);
+    if (!inv || !charge) return;
+    deps.recordEvent?.("recurring.send_failed", "recurring", {
+      invoiceSourceId: inv.sourceId,
+      charging: charge.card,
+      message: `The receipt, sent instead of the invoice, couldn't be delivered to ${row.toEmail}. ${reason}`,
+    });
+  };
   try {
     // Cut off mid-send (the alarm died): the message may have gone out, so it isn't sent again.
     db.update(notificationEmails)
@@ -2779,6 +2816,7 @@ export async function deliverNotificationEmails(
           const retryAt = new Date(Date.now() + RETRY_BASE_MS * 2 ** (attempts - 1));
           finish({ status: "pending", nextAttemptAt: retryAt.toISOString(), lastError: message });
           result.retrying++;
+          continue;
         } else if (err instanceof EmailDeliveryError) {
           finish({ status: "failed", lastError: message });
           result.failed++;
@@ -2787,6 +2825,7 @@ export async function deliverNotificationEmails(
           finish({ status: "skipped", lastError: message });
           result.skipped++;
         }
+        gaveUp(row, message);
       }
     }
   } catch (err) {
