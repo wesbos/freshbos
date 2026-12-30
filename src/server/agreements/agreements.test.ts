@@ -600,6 +600,37 @@ describe("agreements", () => {
     );
   });
 
+  it("when signed, sends a recurring template's draft with the template's own email", async () => {
+    const template = any(
+      createTypedResource(t.db, "recurringProfiles", {
+        clientSourceId: clientId,
+        frequency: "m",
+        nextDate: "2099-01-01",
+        sendEmail: false,
+        lines: [{ name: "Retainer", qty: 1, unitCost: 1500 }],
+        email: { to: "accounts@example.com", subject: "Your retainer invoice" },
+      }),
+    );
+    const { invoiceSourceId } = (
+      await as(owner).request(
+        "POST",
+        `/api/resources/recurringProfiles/${template.sourceId}/actions/generate_now`,
+        {},
+      )
+    ).json;
+    const a = await draft({
+      signers: [{ name: "Sam Client", email: "sam@example.com" }],
+      invoiceSourceId,
+      onSignedSendInvoice: true,
+    });
+    await as(owner).request("POST", `/api/agreements/${a.sourceId}/send`, {});
+    t.setCookie("");
+    await sign(tokenFor("sam@example.com"), { type: "typed", text: "Sam Client" });
+    expect(sends.find((s) => s.subject === "Your retainer invoice")?.to).toEqual([
+      "accounts@example.com",
+    ]);
+  });
+
   it("doesn't email a linked invoice that was archived before the client signed", async () => {
     const invoice = any(
       createTypedResource(t.db, "invoices", {

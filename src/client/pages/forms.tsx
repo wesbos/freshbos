@@ -1223,6 +1223,10 @@ export function InvoiceEditPage() {
           documentType="Invoice"
           attachmentCount={invoiceAttachments.data?.length ?? 0}
           documentNumber={pendingSendDoc.documentNumber}
+          // Moved to another client: not to the recurring template's recipients.
+          invoiceSourceId={
+            sendClient(pendingSendDoc)?.id === inv.clientSourceId ? invoiceId : undefined
+          }
           recipientEmail={sendClient(pendingSendDoc)?.email ?? ""}
           clientSourceId={sendClient(pendingSendDoc)?.id}
           recipientName={emailGreetingName(sendClient(pendingSendDoc))}

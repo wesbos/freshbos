@@ -334,6 +334,50 @@ describe("send_by_email", () => {
   });
 });
 
+describe("a recurring template's recipients in the send dialog", () => {
+  it("are read only by members who may send that invoice", async () => {
+    /** The recipients of a draft for this client, as the member signed in reads them. */
+    const draftFor = async (clientSourceId: string) => {
+      as("owner");
+      const template = await t.request("POST", "/api/resources/recurringProfiles", {
+        clientSourceId,
+        frequency: "m",
+        nextDate: "2099-01-31",
+        sendEmail: false,
+        lines: [{ name: "Hosting", qty: 1, unitCost: 100 }],
+        email: { to: "private@example.com" },
+      });
+      const path = `/api/resources/recurringProfiles/${template.json.data.sourceId}`;
+      const made = await t.request("POST", `${path}/actions/generate_now`, {});
+      return async () => {
+        const id = made.json.invoiceSourceId;
+        const res = await t.request("GET", `/api/emails/templates?invoiceSourceId=${id}`);
+        expect(res.status).toBe(200);
+        return res.json.data.recurring;
+      };
+    };
+    const [forGlobex, forAcme] = [await draftFor(globex), await draftFor(acme)];
+    const recipients = { toEmail: "private@example.com" };
+    expect(await forGlobex()).toEqual(recipients);
+    // The accountant can't send invoices, and Client Access hides Globex from the manager.
+    as("accountant");
+    expect(await forAcme()).toBeNull();
+    as("manager");
+    expect(await forGlobex()).toBeNull();
+    expect(await forAcme()).toEqual(recipients);
+    // Without the Invoices module, a member who may still send estimates.
+    const permit = async (customPermissions: Record<string, unknown> | null) => {
+      as("owner");
+      const path = `/api/team-members/${memberIds.manager!.sourceId}`;
+      expect((await t.request("PUT", path, { customPermissions })).status).toBe(200);
+    };
+    await permit({ modules: { invoices: false } });
+    as("manager");
+    expect(await forAcme()).toBeNull();
+    await permit(null);
+  });
+});
+
 describe("Client Access covers Other Income", () => {
   let globexIncome: string;
   let acmeIncome: string;

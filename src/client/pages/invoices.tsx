@@ -1201,6 +1201,7 @@ export function InvoicesPage() {
           onClose={() => setEmailModalInv(null)}
           documentType="Invoice"
           documentNumber={emailModalInv.invoiceNumber ?? emailModalInv.sourceId}
+          invoiceSourceId={emailModalInv.sourceId}
           recipientEmail={clientMap.get(emailModalInv.clientSourceId ?? "")?.email ?? ""}
           clientSourceId={emailModalInv.clientSourceId}
           recipientName={emailGreetingName(clientMap.get(emailModalInv.clientSourceId ?? ""))}
@@ -2451,6 +2452,7 @@ export function InvoiceDetailPage() {
         }}
         documentType="Invoice"
         documentNumber={inv.invoiceNumber ?? inv.sourceId}
+        invoiceSourceId={inv.sourceId}
         recipientEmail={paperClient?.email || ""}
         clientSourceId={inv.clientSourceId}
         recipientName={emailGreetingName(paperClient)}

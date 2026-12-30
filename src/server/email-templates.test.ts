@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { clients, estimates, invoices } from "../db/schema";
+import { eq } from "drizzle-orm";
+import { clients, estimates, invoices, recurringProfiles, recurringRuns } from "../db/schema";
+import { runProfile } from "./recurring/recurring";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "./test-utils";
 
 let t: ReturnType<typeof createTestApp> | undefined;
@@ -233,6 +235,214 @@ describe("email templates", () => {
     });
     expect(missing.status).toBe(400);
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe("a draft from a recurring template, sent by hand", () => {
+  const OWN = {
+    to: "billing@example.com, sam@example.com",
+    cc: "accounts@example.com",
+    subject: "Hosting for ::month-1 year::",
+    message: "Hi {{client_first_name}}, for ::month::.",
+  };
+
+  /** The draft a template with this email made on Jan 10, 2027. */
+  async function draftFrom(email: Record<string, string>) {
+    const { t, sent } = await setupWithEmail();
+    await t.request("PUT", "/api/settings/emails", {
+      defaultSubject: "General subject",
+      defaultMessage: "General message",
+    });
+    const template = await t.request("POST", "/api/resources/recurringProfiles", {
+      clientSourceId: "c1",
+      frequency: "m",
+      nextDate: "2099-01-31",
+      sendEmail: false,
+      lines: [{ name: "Hosting", qty: 1, unitCost: 100 }],
+      email,
+    });
+    expect(template.status, JSON.stringify(template.json)).toBe(201);
+    const templateId: string = template.json.data.sourceId;
+    const made = await t.request(
+      "POST",
+      `/api/resources/recurringProfiles/${templateId}/actions/generate_now`,
+      {},
+    );
+    const id: string = made.json.invoiceSourceId;
+    expect(sent).toHaveLength(0);
+    t.db.update(recurringRuns).set({ issueDate: "2027-01-10" }).run();
+    t.db.update(invoices).set({ createDate: "2027-01-10" }).where(eq(invoices.sourceId, id)).run();
+    const saved = async (invoiceId = id) =>
+      (await t.request("GET", `/api/emails/templates?invoiceSourceId=${invoiceId}`)).json.data;
+    const send = (body: Record<string, unknown> = {}, invoiceId = id) =>
+      t.request("POST", `/api/resources/invoices/${invoiceId}/actions/send_by_email`, {
+        attachPdf: false,
+        ...body,
+      });
+    return { t, sent, id, templateId, saved, send };
+  }
+
+  it("gives the send dialog the template's own To, Cc, subject and message", async () => {
+    const { saved } = await draftFrom(OWN);
+    expect(await saved()).toMatchObject({
+      invoiceSubject: "General subject",
+      recurring: {
+        toEmail: OWN.to,
+        ccEmail: OWN.cc,
+        // Filled in for the issue date: the dialog shows what the client will read.
+        subject: "Hosting for December 2026",
+        body: "Hi {{client_first_name}}, for January.",
+      },
+    });
+  });
+
+  it("sends them when the call names no recipient or text (Bulk Actions, the API)", async () => {
+    const { send, sent } = await draftFrom(OWN);
+    const res = await send();
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    expect(sent[0].to).toEqual(["billing@example.com", "sam@example.com"]);
+    expect(sent[0].cc).toEqual(["accounts@example.com"]);
+    expect(sent[0].subject).toBe("Hosting for December 2026");
+    expect(sent[0].text).toMatch(/^Hi Jane, for January\./);
+  });
+
+  it("lets what the user typed win, and never adds the template's Cc to a To they chose", async () => {
+    const { send, sent } = await draftFrom(OWN);
+    await send({ to: "jane@example.com", cc: "", subject: "Typed", message: "Typed too" });
+    expect(sent[0].to).toEqual(["jane@example.com"]);
+    expect(sent[0].cc ?? []).toEqual([]);
+    expect(sent[0].subject).toBe("Typed");
+    expect(sent[0].text).toMatch(/^Typed too\n/);
+    await send({ to: ["jane@example.com", "kim@example.com"] });
+    expect(sent[1].to).toEqual(["jane@example.com", "kim@example.com"]);
+    expect(sent[1].cc ?? []).toEqual([]);
+  });
+
+  it("copies nobody when the call says so with an empty Cc", async () => {
+    const { send, sent } = await draftFrom(OWN);
+    await send({ cc: "" });
+    expect(sent[0].to).toEqual(["billing@example.com", "sam@example.com"]);
+    expect(sent[0].cc ?? []).toEqual([]);
+  });
+
+  it("isn't used for a reminder: one for a draft that was marked as sent goes to the client", async () => {
+    const { t, id, sent } = await draftFrom(OWN);
+    await t.request("POST", `/api/resources/invoices/${id}/actions/mark_sent`, {});
+    const res = await t.request("POST", `/api/resources/invoices/${id}/actions/send_reminder`, {});
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    expect(sent[0].to).toEqual(["jane@example.com"]);
+    expect(sent[0].cc ?? []).toEqual([]);
+  });
+
+  it("names the month the invoice's lines name, also after the invoice's date is changed", async () => {
+    const { t, id, send, sent } = await draftFrom(OWN);
+    const moved = { createDate: "2027-02-02", dueDate: "2027-03-04" };
+    const res = await t.request("PUT", `/api/resources/invoices/${id}`, moved);
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    await send();
+    expect(sent[0].subject).toBe("Hosting for December 2026");
+  });
+
+  it("falls back part by part: a template with only a subject keeps the client and the general message", async () => {
+    const { saved, send, sent } = await draftFrom({ subject: OWN.subject });
+    expect((await saved()).recurring).toEqual({ subject: "Hosting for December 2026" });
+    await send();
+    expect(sent[0].to).toEqual(["jane@example.com"]);
+    expect(sent[0].cc ?? []).toEqual([]);
+    expect(sent[0].subject).toBe("Hosting for December 2026");
+    expect(sent[0].text).toMatch(/^General message\n/);
+  });
+
+  it("falls back to the general email without a template email, or when the template was deleted", async () => {
+    const bare = await draftFrom({});
+    expect((await bare.saved()).recurring).toBeNull();
+    bare.t.close();
+
+    const { t, templateId, saved, send, sent } = await draftFrom(OWN);
+    await t.request("DELETE", `/api/resources/recurringProfiles/${templateId}`);
+    expect((await saved()).recurring).toBeNull();
+    await send();
+    expect(sent[0].to).toEqual(["jane@example.com"]);
+    expect(sent[0].subject).toBe("General subject");
+    // Gone from the database altogether, as after a re-import.
+    t.db.delete(recurringProfiles).run();
+    expect((await saved()).recurring).toBeNull();
+  });
+
+  it("leaves an invoice that isn't from a template alone, a copy of the draft included", async () => {
+    const { t, id, saved, send, sent } = await draftFrom(OWN);
+    expect((await saved("i1")).recurring).toBeNull();
+    expect((await saved("no-such-invoice")).recurring).toBeNull();
+    const copy = await t.request("POST", `/api/resources/invoices/${id}/actions/duplicate`, {});
+    const copyId: string = copy.json.sourceId ?? copy.json.data.sourceId;
+    expect((await saved(copyId)).recurring).toBeNull();
+    await send({}, copyId);
+    expect(sent[0].to).toEqual(["jane@example.com"]);
+    expect(sent[0].subject).toBe("General subject");
+  });
+
+  it("never sends another client's invoice to the template's recipients", async () => {
+    const { t, id, saved, send, sent } = await draftFrom(OWN);
+    t.db
+      .insert(clients)
+      .values({ sourceId: "c2", organization: "Globex", email: "globex@example.com", rawJson: {} })
+      .run();
+    t.db.update(invoices).set({ clientSourceId: "c2" }).where(eq(invoices.sourceId, id)).run();
+    expect((await saved()).recurring).toBeNull();
+    await send();
+    expect(sent[0].to).toEqual(["globex@example.com"]);
+    expect(sent[0].subject).toBe("General subject");
+  });
+
+  it("keeps a client's name that looks like a placeholder as it is", async () => {
+    const { t, send, sent } = await draftFrom(OWN);
+    t.db.update(clients).set({ firstName: "::year::" }).run();
+    await send();
+    expect(sent[0].text).toMatch(/^Hi ::year::, for January\./);
+  });
+
+  it("reads the same as when the template sends by itself, in the client's language", async () => {
+    const { t, templateId, send, sent } = await draftFrom(OWN);
+    t.db.update(clients).set({ language: "fr" }).run();
+    await send();
+    expect(sent[0].subject).toBe("Hosting for décembre 2026");
+    t.db.delete(recurringRuns).run();
+    // The same template, now emailing its invoices, for the same date.
+    await t.request("PUT", `/api/resources/recurringProfiles/${templateId}`, { sendEmail: true });
+    const profile = t.db.select().from(recurringProfiles).all()[0]!;
+    await runProfile(
+      { db: t.db, sqlite: t.sqlite },
+      { ...profile, nextDate: "2027-01-10" },
+      { today: "2027-01-10" },
+    );
+    expect(sent).toHaveLength(2);
+    for (const part of ["to", "cc", "subject"]) expect(sent[0][part]).toEqual(sent[1][part]);
+    const words = (email: Record<string, any>) => String(email.text).split("\n")[0];
+    expect(words(sent[0])).toBe(words(sent[1]));
+  });
+
+  it("is used by POST /api/emails/send too, and not when the email is for another client", async () => {
+    const { t, id, sent } = await draftFrom(OWN);
+    t.db
+      .insert(clients)
+      .values({ sourceId: "c2", organization: "Globex", email: "globex@example.com", rawJson: {} })
+      .run();
+    const send = (body: Record<string, unknown>) =>
+      t.request("POST", "/api/emails/send", {
+        entityType: "invoice",
+        entitySourceId: id,
+        attachPdf: false,
+        ...body,
+      });
+    expect((await send({})).status).toBe(200);
+    expect(sent[0].to).toEqual(["billing@example.com", "sam@example.com"]);
+    expect(sent[0].cc).toEqual(["accounts@example.com"]);
+    expect(sent[0].subject).toBe("Hosting for December 2026");
+    await send({ clientSourceId: "c2" });
+    expect(sent[1].to).toEqual(["globex@example.com"]);
+    expect(sent[1].cc ?? []).toEqual([]);
+    await send({ cc: [] });
+    expect(sent[2].cc ?? []).toEqual([]);
   });
 });
 

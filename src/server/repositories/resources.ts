@@ -17261,12 +17261,14 @@ async function executeAsyncResourceAction(
         )
           assertNoLockedInvoiceSettlement(db, sourceId, baseCurrency);
       }
+      const cc = body.ccEmail ?? body.cc;
       const sentRecord = await sendEmail(db, {
         entityType,
         entitySourceId: sourceId,
         clientSourceId: str(body.clientSourceId),
         toEmail: str(body.toEmail ?? body.to ?? body.email),
-        ccEmail: str(body.ccEmail ?? body.cc),
+        // Kept when it's empty: nobody, not even a recurring template's own Cc.
+        ccEmail: cc == null ? null : String(cc),
         subject: str(body.subject),
         body: str(body.body ?? body.message),
         attachPdf: body.attachPdf != null ? Boolean(body.attachPdf) : resource !== "creditNotes",
