@@ -157,6 +157,8 @@ export type ResourceProgress = {
   archivedDeleted?: { count: number; ids: string[] };
   /** Kept here as it is: deleted in FreshBooks but used in BosBooks, or a template that issued here. */
   inUse?: number;
+  /** Credits imported without complete line details, so their tax is unverified. */
+  unverifiedCreditTax?: { count: number; ids: string[] };
   /** Why records were not imported, with a few of their FreshBooks ids (for the summary). */
   notImported?: NotImported[];
   error?: string;
@@ -1283,6 +1285,13 @@ function addBatch(state: StepState, resource: ResourceProgress, result: BatchRes
   for (const failure of result.failed ?? []) {
     resource.failed = (resource.failed ?? 0) + 1;
     note("failed", [failure.id], `Could not be saved: ${failure.message}`);
+  }
+  if (result.unverifiedCreditTax?.length) {
+    // Imported, so not a failure: the summary warns that their tax could not be verified.
+    const ids = result.unverifiedCreditTax;
+    const entry = (resource.unverifiedCreditTax ??= { count: 0, ids: [] });
+    entry.count += ids.length;
+    for (const id of ids) if (entry.ids.length < MAX_EXAMPLE_IDS) entry.ids.push(id);
   }
 }
 

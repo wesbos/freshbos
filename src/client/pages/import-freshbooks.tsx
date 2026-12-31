@@ -47,6 +47,8 @@ type ResourceProgress = {
   archivedDeleted?: { count: number; ids: string[] };
   /** Kept here as it is: deleted in FreshBooks but used in BosBooks, or a template that issued here. */
   inUse?: number;
+  /** Credits imported without complete line details, so their tax is unverified. */
+  unverifiedCreditTax?: { count: number; ids: string[] };
   notImported?: Array<{
     reason: "conflict" | "locked" | "failed" | "in_use";
     message: string;
@@ -710,6 +712,9 @@ function ImportSummary({ job }: { job: Job }) {
   )?.archivedDeleted;
   const files = job.progress.files;
   const missing = notImported.reduce((n, x) => n + x.count, 0) + files.failed;
+  const unverifiedCreditTax = job.progress.resources.find(
+    (r) => r.id === "creditNotes",
+  )?.unverifiedCreditTax;
   return (
     <section aria-label="Import summary" style={{ display: "grid", gap: 10 }}>
       <h3 style={{ margin: 0, fontSize: 15 }}>
@@ -718,7 +723,12 @@ function ImportSummary({ job }: { job: Job }) {
       <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
         {job.totals.imported} record{job.totals.imported === 1 ? "" : "s"} imported
         {job.totals.skipped ? `, ${job.totals.skipped} already imported and left unchanged` : ""}
-        {missing ? `, ${missing} not imported (see below)` : ", nothing left out"}.
+        {missing
+          ? `, ${missing} not imported (see below)`
+          : unverifiedCreditTax?.count
+            ? ""
+            : ", nothing left out"}
+        .
       </p>
       {imported.length ? (
         <ul
@@ -780,6 +790,16 @@ function ImportSummary({ job }: { job: Job }) {
         </p>
       ) : null}
       <RetainerSetupNotice />
+      {unverifiedCreditTax?.count ? (
+        <div className="notice warn" style={{ fontSize: 13 }}>
+          {unverifiedCreditTax.count} credit note{unverifiedCreditTax.count === 1 ? "" : "s"}{" "}
+          imported with unverified tax (FreshBooks id
+          {unverifiedCreditTax.ids.length === 1 ? "" : "s"}: {unverifiedCreditTax.ids.join(", ")}
+          {unverifiedCreditTax.count > unverifiedCreditTax.ids.length ? ", …" : ""}). Sales and
+          sales tax may be wrong until FreshBooks sends complete credit lines and eligible records
+          are refreshed by an import with Overwrite turned on.
+        </div>
+      ) : null}
       {notImported.length || skippedResources.length ? (
         <div className="notice warn" style={{ display: "grid", gap: 6 }}>
           <strong>Skipped, and why</strong>

@@ -122,6 +122,11 @@ for (const entry of manifest.entries.filter((item) => item.status === "ok")) {
       `${entry.endpointId}: ${result.issuedHere.length} template(s) left as they are because they already made invoices in BosBooks (${result.issuedHere.slice(0, 10).join(", ")}${result.issuedHere.length > 10 ? ", …" : ""}).`,
     );
   }
+  if (result.unverifiedCreditTax?.length) {
+    console.warn(
+      `${entry.endpointId}: ${result.unverifiedCreditTax.length} credit note(s) imported with unverified tax because their line details are missing or unreadable (${result.unverifiedCreditTax.slice(0, 10).join(", ")}${result.unverifiedCreditTax.length > 10 ? ", …" : ""}). Their sales and tax may be wrong. Export again with complete lines and import with --mode=refresh to correct them.`,
+    );
+  }
   for (const failure of result.failed ?? []) {
     console.warn(`${entry.endpointId} ${failure.id}: not imported: ${failure.message}`);
   }

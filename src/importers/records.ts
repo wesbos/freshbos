@@ -10,6 +10,10 @@ import { foldSeededExpenseCategory } from "./expenses";
 import { journalEntryDate } from "./journal-and-team";
 import { importDomainRecord, normalizeEstimateStatus, normalizeInvoiceStatus } from "./index";
 import {
+  CREDIT_LINES_MISSING,
+  CREDIT_TOTAL_MISSING,
+  creditNoteLinesMissing,
+  creditNoteTotalUsable,
   decodeJwtPayload,
   isRecord,
   money,
@@ -71,6 +75,10 @@ const LOCALLY_CREATED_TABLES: Record<string, string> = {
  *   owns its schedule and its count from then on, also while it is paused.
  * - failed: NOT imported because writing it failed; the message says why. The rest of the batch
  *   is still imported.
+ * - unverifiedCreditTax: credits that WERE imported (counted in `imported`, not in `failed`)
+ *   although their lines were missing or not all readable (creditNoteLinesMissing), so how much of
+ *   each is tax could not be verified. The lines that could be read are imported; without any, the
+ *   total is.
  */
 export type BatchResult = {
   imported: number;
@@ -80,6 +88,7 @@ export type BatchResult = {
   issuedHere?: string[];
   matchedHere?: string[];
   failed?: Array<{ id: string; message: string }>;
+  unverifiedCreditTax?: string[];
 };
 
 /**
@@ -321,14 +330,29 @@ export function importRecordBatch(
       (result.issuedHere ??= []).push(id);
       return;
     }
-    if (posting && lockDate) {
-      let before: JsonRecord | null = null;
+    const unverifiedTax = endpointId === "creditNotes" && creditNoteLinesMissing(raw);
+    // The record as it was imported before, read only where it is compared with the new one.
+    let before: JsonRecord | null = null;
+    if ((posting && lockDate) || (unverifiedTax && wasImported)) {
       try {
         const parsed: unknown = prev?.raw ? JSON.parse(prev.raw) : null;
         before = isRecord(parsed) ? parsed : null;
       } catch {
         before = null;
       }
+    }
+    // A credit without usable lines is imported from what importCreditNote can read of it, as it
+    // always has been, and reported once it is written. Nothing is written without a total, or over
+    // an earlier import unless that one's lines were unusable too: its tax was never verified.
+    if (unverifiedTax) {
+      const replacesUnverified = before !== null && creditNoteLinesMissing(before);
+      if (!creditNoteTotalUsable(raw) || (wasImported && !replacesUnverified)) {
+        const message = wasImported ? CREDIT_LINES_MISSING : CREDIT_TOTAL_MISSING;
+        (result.failed ??= []).push({ id, message });
+        return;
+      }
+    }
+    if (posting && lockDate) {
       const changesPosting =
         !before || postingFingerprint(endpointId, before) !== postingFingerprint(endpointId, raw);
       if (
@@ -351,6 +375,7 @@ export function importRecordBatch(
     upsertBusinessResource(sqlite, endpointId, raw);
     if (!NORMALIZED_ONLY.has(endpointId)) upsertGeneric(sqlite, endpointId, raw);
     result.imported += 1;
+    if (unverifiedTax) (result.unverifiedCreditTax ??= []).push(id);
   };
 
   const empty = (): BatchResult => ({ imported: 0, skipped: 0, conflicts: [] });
@@ -440,6 +465,8 @@ function mergeBatchResult(into: BatchResult, from: BatchResult) {
   if (from.issuedHere?.length) (into.issuedHere ??= []).push(...from.issuedHere);
   if (from.matchedHere?.length) (into.matchedHere ??= []).push(...from.matchedHere);
   if (from.failed?.length) (into.failed ??= []).push(...from.failed);
+  if (from.unverifiedCreditTax?.length)
+    (into.unverifiedCreditTax ??= []).push(...from.unverifiedCreditTax);
 }
 
 /**

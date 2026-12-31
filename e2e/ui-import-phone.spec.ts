@@ -151,6 +151,46 @@ for (const width of [320, 390]) {
   });
 }
 
+test("a credit imported with unverified tax is warned about on a 320px phone", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await openImport(page, {
+    connection,
+    job: {
+      ...job("completed"),
+      progress: {
+        resources: [
+          {
+            id: "creditNotes",
+            label: "Credit notes",
+            status: "done",
+            pages: 1,
+            totalPages: 1,
+            fetched: 1,
+            imported: 1,
+            skipped: 0,
+            unverifiedCreditTax: { count: 1, ids: ["95001"] },
+          },
+        ],
+        files: { total: 0, downloaded: 0, failed: 0 },
+      },
+      totals: { fetched: 1, imported: 1, skipped: 0 },
+      errors: [],
+    },
+  });
+  const summary = page.getByRole("region", { name: "Import summary" });
+  const warning = summary.locator(".notice.warn").filter({ hasText: "unverified tax" });
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("95001");
+  await expect(warning).toContainText("Overwrite");
+  await expect(summary).not.toContainText("nothing left out");
+  expect(await sticksOut(page)).toEqual([]);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(0);
+});
+
 test("the redirect address is copied whole on a phone", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.setViewportSize({ width: 320, height: 844 });

@@ -1,4 +1,6 @@
+import { isMoneyOnAccountCreditType } from "../shared/credits";
 import { booleanFlag } from "../shared/freshbooks-flags";
+import { parseScaled } from "../shared/money";
 import type { DatabaseClient, SqliteDatabase } from "../db/d1-adapter";
 import type { ClientAccess } from "../shared/client-access";
 import type { CapabilityKey, ModuleKey } from "../shared/roles";
@@ -178,6 +180,50 @@ export function money(value: unknown): { amount: string | null; code: string | n
     amount: stringOrNull(value),
     code: null,
   };
+}
+
+/** Why importRecordBatch kept a credit as it was imported before. Shown beside its id. */
+export const CREDIT_LINES_MISSING =
+  "A credit line amount or tax rate is missing or invalid. Existing data for this credit was kept. Re-export if importing from a file, then re-import.";
+
+/** Why importRecordBatch did not import a credit with neither usable lines nor a total. */
+export const CREDIT_TOTAL_MISSING =
+  "A credit line amount or tax rate is missing or invalid, and the credit's total cannot be read, so it was not imported. Re-export if importing from a file, then re-import.";
+
+/**
+ * Whether a live credit lacks usable lines: at least one, each with an amount and tax rates
+ * importCreditNote can read. Only the lines say how much of a credit is tax, so without them its
+ * tax cannot be verified. Money on account needs no lines, and a deleted credit posts nothing.
+ */
+export function creditNoteLinesMissing(raw: JsonRecord): boolean {
+  if (isMoneyOnAccountCreditType(raw.credit_type) || numberOrNull(raw.vis_state) === 1)
+    return false;
+  const lines = raw.lines;
+  return !(Array.isArray(lines) && lines.length > 0 && lines.every(creditLineUsable));
+}
+
+/** Whether a credit's total (its gross `amount`) is a number. */
+export function creditNoteTotalUsable(raw: JsonRecord): boolean {
+  return parseScaled(money(raw.amount).amount) !== null;
+}
+
+/**
+ * As importCreditNote reads a line: its `amount`, or else `qty` (default 1) × `unit_cost`. A tax
+ * rate that is given must be a number, and only an unnamed tax may go without one.
+ */
+function creditLineUsable(line: unknown): boolean {
+  if (!isRecord(line)) return false;
+  const isNumber = (value: unknown) => parseScaled(stringOrNull(value)) !== null;
+  const rateUsable = (name: unknown, rate: unknown) =>
+    stringOrNull(rate) === null ? !stringOrNull(name)?.trim() : isNumber(rate);
+  const amount = money(line.amount).amount;
+  return (
+    (amount === null
+      ? isNumber(money(line.unit_cost).amount) && isNumber(stringOrNull(line.qty) ?? "1")
+      : isNumber(amount)) &&
+    rateUsable(line.taxName1, line.taxAmount1) &&
+    rateUsable(line.taxName2, line.taxAmount2)
+  );
 }
 
 export function sourceId(raw: JsonRecord): string {

@@ -9,7 +9,7 @@ import { getConfig } from "./lib/config";
 import { createChecksum, FreshBooksClient } from "./lib/freshbooks-client";
 import { FreshBooksApiError, FRESHBOOKS_USERS_ME_PATH } from "../server/freshbooks/client";
 import { allFreshBooksEndpoints, buildReportRequests } from "../shared/freshbooks-endpoints";
-import { sourceId as recordSourceId } from "../importers/context";
+import { creditNoteLinesMissing, sourceId as recordSourceId } from "../importers/context";
 import { missingClientIdsFromRecords } from "../importers/records";
 import type { EndpointDefinition, SnapshotManifest, SnapshotManifestEntry } from "../shared/types";
 
@@ -114,6 +114,8 @@ async function exportEndpoint(endpoint: EndpointDefinition): Promise<SnapshotMan
       page += 1;
     } while (endpoint.supportsPagination && page <= totalPages);
 
+    if (endpoint.id === "creditNotes") checkCreditNoteLines(allRecords);
+
     const recordsPath = path.join(endpointDir, "records.json");
     await writeFile(recordsPath, `${JSON.stringify(allRecords, null, 2)}\n`);
     files.push(path.relative(exportDir, recordsPath));
@@ -155,6 +157,23 @@ async function exportEndpoint(endpoint: EndpointDefinition): Promise<SnapshotMan
 
     throw error;
   }
+}
+
+/**
+ * Warns about credits whose tax the import cannot verify (creditNoteLinesMissing). With --strict,
+ * fails instead.
+ */
+function checkCreditNoteLines(records: unknown[]): void {
+  const ids: string[] = [];
+  for (const raw of records) {
+    if (isRecord(raw) && creditNoteLinesMissing(raw)) ids.push(recordSourceId(raw));
+  }
+  if (ids.length === 0) return;
+  const problem = `creditNotes: a line amount or tax rate is missing or invalid on ${ids.length} of ${records.length} credits (ids: ${ids.slice(0, 10).join(", ")}${ids.length > 10 ? ", …" : ""}).`;
+  if (process.argv.includes("--strict")) throw new Error(problem);
+  console.warn(
+    `${problem} The import cannot verify the tax on these credits. One with a total is imported with a warning, and its sales and tax may be wrong. A refresh keeps an earlier usable split. Export again to retry.`,
+  );
 }
 
 function exportedReportScope(): {

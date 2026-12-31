@@ -427,6 +427,8 @@ export const freshBooksEndpoints: EndpointDefinition[] = [
     collectionKey: "credit_notes",
     singleKey: "credit_note",
     scopes: ["user:credit_notes:read", "user:credit_notes:write"],
+    // Only the lines say how much of a credit is tax, and the list can come without them unless asked.
+    includes: ["lines"],
     supportsPagination: true,
     exportable: true,
     actions: ["create", "read", "update", "delete"],

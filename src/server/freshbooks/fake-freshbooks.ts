@@ -39,6 +39,8 @@ export type FakeFreshBooksOptions = {
    * (search[vis_state]=1) and as older snapshots contain them. They must not reach the books.
    */
   includeDeleted?: boolean;
+  /** Resources (`credit_notes`, ...) that answer 400 to a list request with `include[]`. */
+  rejectIncludes?: string[];
 };
 
 export const FAKE_ACCOUNT_ID = "AcmeAcct1";
@@ -1873,6 +1875,7 @@ export function createFakeFreshBooks(options: FakeFreshBooksOptions = {}) {
     refreshTokens: new Set<string>(),
     rateLimitOnce: new Set(options.rateLimitOnce ?? []),
     failTimes: new Map(Object.entries(options.failTimes ?? {})),
+    rejectIncludes: new Set(options.rejectIncludes ?? []),
     expireTokenOn: options.expireTokenOn ?? null,
     firstAccessToken: null as string | null,
     issued: 0,
@@ -2024,6 +2027,8 @@ export function createFakeFreshBooks(options: FakeFreshBooksOptions = {}) {
       state.failTimes.set(key, failures - 1);
       return json({ error: "Service Unavailable" }, 503);
     }
+    if (state.rejectIncludes.has(resource) && url.searchParams.has("include[]"))
+      return json({ response: { errors: [{ message: "Invalid include", errno: 1003 }] } }, 400);
 
     const acct = `/accounting/account/${FAKE_ACCOUNT_ID}`;
     const biz = (prefix: string) => `/${prefix}/business/${FAKE_BUSINESS_ID}`;
@@ -2054,8 +2059,17 @@ export function createFakeFreshBooks(options: FakeFreshBooksOptions = {}) {
         return accountingList("bill_payments", all("billPayments", url), page);
       case `${acct}/bill_vendors/bill_vendors`:
         return accountingList("bill_vendors", data.billVendors, page);
-      case `${acct}/credit_notes/credit_notes`:
-        return accountingList("credit_notes", all("creditNotes", url), page);
+      case `${acct}/credit_notes/credit_notes`: {
+        // The fake sends a credit note's lines only when the request asks for them.
+        const credits = all("creditNotes", url) as Array<Record<string, unknown>>;
+        return accountingList(
+          "credit_notes",
+          url.searchParams.getAll("include[]").includes("lines")
+            ? credits
+            : credits.map(({ lines: _lines, ...credit }) => credit),
+          page,
+        );
+      }
       case `${acct}/other_incomes/other_incomes`:
         return accountingList("other_income", all("otherIncomes", url), page);
       case `${acct}/invoice_profiles/invoice_profiles`:

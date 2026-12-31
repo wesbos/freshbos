@@ -272,6 +272,15 @@ back to FreshBooks' copy, and a record deleted in FreshBooks stays when deleting
 it would change the closed period. A locked record whose posting is unchanged can
 still be refreshed (its status, notes or balance after a later payment).
 
+BosBooks uses a credit note's lines to separate sales from tax. If the lines
+are missing or unreadable and the credit has a total, it is imported with a
+warning that its tax is unverified, and its sales and tax may be wrong. To
+correct it, import again with **Overwrite** ticked, or with `--mode=refresh` on
+the command line. A refresh with valid lines corrects eligible records. A
+refresh whose lines are missing or unreadable leaves an earlier usable split as
+it is. If an old export is missing the lines, make a new export first.
+Prepayments and overpayments don't need lines.
+
 The starter expense categories a new BosBooks business gets are merged into
 FreshBooks' categories of the same name, so they don't appear twice.
 
