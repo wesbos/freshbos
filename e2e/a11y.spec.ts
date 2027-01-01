@@ -316,14 +316,14 @@ test("row menus, folder tabs and section toggles work from the keyboard", async 
   await row.hover();
   await more.click();
   await expect(more).toHaveAttribute("aria-expanded", "true");
-  const items = row.locator(".menu button");
+  const items = page.getByRole("menu", { name: "More Actions" }).locator("button");
   await items.first().focus();
   await page.keyboard.press("ArrowDown");
   await expect(items.nth(1)).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(items.first()).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(row.locator(".menu")).toHaveCount(0);
+  await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(more).toBeFocused();
   await expect(more).toHaveAttribute("aria-expanded", "false");
 
@@ -378,7 +378,7 @@ test("list rows: Open and the row actions are reachable both ways from the keybo
   // The row's menu is a WAI-ARIA menu: Enter opens it on its first item, End / Home jump, and
   // Tab out of it closes it.
   await page.keyboard.press("Enter");
-  const menu = row.getByRole("menu");
+  const menu = page.getByRole("menu", { name: "More Actions" });
   await expect(menu).toBeVisible();
   const items = menu.getByRole("menuitem");
   await expect(items.first()).toBeFocused();

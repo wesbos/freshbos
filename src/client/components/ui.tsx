@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
 import { ChevronDown, Inbox, Search } from "lucide-react";
 
 // ---------- Page header ----------
@@ -161,7 +161,7 @@ export function QuickSearch({
 
 // ---------- Dropdown menu ----------
 // useLayoutEffect warns during SSR; menus only open in the browser.
-const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+export const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 const MENU_ITEMS = ".menu a[href], .menu button:not([disabled]), .menu [role=menuitem]";
 
@@ -204,12 +204,20 @@ export function nextMenuIndex(key: string, at: number, count: number): number | 
  * out of it (Tab) closes it; Escape, or picking an item, puts focus back on the button that opened
  * it; the up / down arrows move between the items and Home / End go to the first / last. A
  * `role="menu"` popup gets `menuitem` roles on its items and focus on its first item when it opens.
+ *
+ * A menu rendered elsewhere in the page (a portal, so no scrolling list clips it) is passed as
+ * `popup`: it counts as inside, as if it were in the returned ref's element.
  */
 export function useMenuDismiss<T extends HTMLElement = HTMLDivElement>(
   open: boolean,
   close: () => void,
+  popup?: RefObject<HTMLElement | null>,
 ) {
   const ref = useRef<T>(null);
+  const inside = (node: Node | null) =>
+    !!node && (!!ref.current?.contains(node) || !!popup?.current?.contains(node));
+  const menuOf = (root: HTMLElement | null) =>
+    popup?.current ?? root?.querySelector<HTMLElement>('.menu[role="menu"]') ?? null;
   const closeRef = useRef(close);
   // Why the menu closed: a click elsewhere or Tab moves focus on its own; anything else (Escape,
   // an item picked) returns it to the trigger.
@@ -225,7 +233,7 @@ export function useMenuDismiss<T extends HTMLElement = HTMLDivElement>(
     if (open) {
       wasOpen.current = true;
       closedBy.current = null;
-      const menu = root?.querySelector<HTMLElement>('.menu[role="menu"]');
+      const menu = menuOf(root);
       if (!menu) return;
       markMenuItems(menu);
       if (!menu.contains(document.activeElement)) {
@@ -240,13 +248,14 @@ export function useMenuDismiss<T extends HTMLElement = HTMLDivElement>(
     wasOpen.current = false;
     if (closedBy.current === "outside" || !root) return;
     const active = document.activeElement;
-    if (!active || active === document.body || root.contains(active)) menuTrigger(root)?.focus();
+    if (!active || active === document.body || inside(active)) menuTrigger(root)?.focus();
   }, [open]);
   useEffect(() => {
     if (!open) return;
     const root = ref.current;
+    const menu = popup?.current ?? null;
     const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
+      if (ref.current && !inside(e.target as Node)) {
         closedBy.current = "outside";
         closeRef.current();
       }
@@ -256,14 +265,14 @@ export function useMenuDismiss<T extends HTMLElement = HTMLDivElement>(
     // button) is ignored, so an item's click still lands.
     const onFocusOut = (e: FocusEvent) => {
       const to = e.relatedTarget as Node | null;
-      if (to && ref.current && !ref.current.contains(to)) {
+      if (to && ref.current && !inside(to)) {
         closedBy.current = "outside";
         closeRef.current();
       }
     };
     const onKey = (e: KeyboardEvent) => {
       const root = ref.current;
-      if (!root || !root.contains(document.activeElement)) return;
+      if (!root || !inside(document.activeElement)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -271,9 +280,11 @@ export function useMenuDismiss<T extends HTMLElement = HTMLDivElement>(
         menuTrigger(root)?.focus();
         return;
       }
-      const items = Array.from(root.querySelectorAll<HTMLElement>(MENU_ITEMS)).filter(
-        (el) => !el.matches(":disabled, [aria-disabled=true]"),
-      );
+      const items = Array.from(
+        (menu ?? root).querySelectorAll<HTMLElement>(
+          menu ? MENU_ITEMS.replaceAll(".menu ", "") : MENU_ITEMS,
+        ),
+      ).filter((el) => !el.matches(":disabled, [aria-disabled=true]"));
       // Only from the trigger or an item: a field inside a filter panel keeps its own keys.
       const active = document.activeElement as HTMLElement;
       if (active !== menuTrigger(root) && !items.includes(active)) return;
@@ -287,11 +298,13 @@ export function useMenuDismiss<T extends HTMLElement = HTMLDivElement>(
       items[next].focus();
     };
     root?.addEventListener("focusout", onFocusOut);
+    menu?.addEventListener("focusout", onFocusOut);
     document.addEventListener("mousedown", onDown);
     // Capture, so Escape closes the menu before a surrounding dialog sees it.
     document.addEventListener("keydown", onKey, true);
     return () => {
       root?.removeEventListener("focusout", onFocusOut);
+      menu?.removeEventListener("focusout", onFocusOut);
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey, true);
     };
@@ -381,6 +394,43 @@ export function keepMenuOnScreen(menu: HTMLElement, margin = 8) {
     menu.style.maxHeight = `${room}px`;
     menu.style.overflowY = "auto";
   }
+}
+
+/**
+ * Place a menu that is rendered outside its list (position: fixed, in a portal) next to the button
+ * that opened it, so no scrolling or clipped container cuts it off (#1593): below the button, or
+ * above it when there's more room there, lined up with the button's right (or left) edge and kept
+ * inside the screen. When neither side has room for all of it, it scrolls within the larger side.
+ */
+export function placeMenu(
+  menu: HTMLElement,
+  trigger: HTMLElement,
+  align: "left" | "right" = "right",
+  gap = 4,
+  margin = 8,
+) {
+  menu.style.position = "fixed";
+  menu.style.right = "auto";
+  menu.style.bottom = "auto";
+  menu.style.maxHeight = "";
+  menu.style.overflowY = "";
+  const t = trigger.getBoundingClientRect();
+  const { width, height } = menu.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = window.innerHeight;
+  const wanted = align === "right" ? t.right - width : t.left;
+  menu.style.left = `${Math.max(margin, Math.min(wanted, vw - margin - width))}px`;
+  const below = vh - t.bottom - gap - margin;
+  const above = t.top - gap - margin;
+  const up = height > below && above > below;
+  const room = up ? above : below;
+  if (height > room) {
+    menu.style.maxHeight = `${Math.max(room, 0)}px`;
+    menu.style.overflowY = "auto";
+  }
+  const shown = Math.min(height, room);
+  menu.style.top = `${up ? t.top - gap - shown : t.bottom + gap}px`;
+  menu.dataset.placement = up ? "top" : "bottom";
 }
 
 // ---------- Sortable table ----------
