@@ -280,6 +280,14 @@ export function useMenuDismiss<T extends HTMLElement = HTMLDivElement>(
         menuTrigger(root)?.focus();
         return;
       }
+      // A menu rendered elsewhere in the page: Tab out of it goes on from its button, as it would
+      // from a menu next to the button.
+      if (e.key === "Tab" && menu?.contains(document.activeElement)) {
+        closedBy.current = "outside";
+        menuTrigger(root)?.focus();
+        closeRef.current();
+        return;
+      }
       const items = Array.from(
         (menu ?? root).querySelectorAll<HTMLElement>(
           menu ? MENU_ITEMS.replaceAll(".menu ", "") : MENU_ITEMS,

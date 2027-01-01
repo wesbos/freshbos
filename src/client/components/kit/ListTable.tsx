@@ -1659,8 +1659,8 @@ export function pinRestore<A extends { label: string }>(items: A[]): A[] {
  *
  * The menu is rendered in a portal with fixed positioning, next to its trigger, so the list's
  * scrolling container never clips it: a list filtered down to one row is too short to hold it
- * (#1593). It opens upward when there's more room above, and closes when the page scrolls or the
- * window resizes, as it would otherwise float away from its row.
+ * (#1593). It opens upward when there's more room above, and follows its button when the page
+ * scrolls or the window resizes.
  */
 function MoreMenu({
   open,
@@ -1697,16 +1697,19 @@ function MoreMenu({
     const trigger = triggerRef.current;
     if (!menu || !trigger) return;
     placeMenu(menu, trigger, align);
-    const onScroll = (e: Event) => {
+    // It stays with its button while the page or the list scrolls, and the window resizes; once the
+    // button has left the screen there's nothing for it to hang from, so it closes.
+    const follow = (e: Event) => {
       if (e.target instanceof Node && menu.contains(e.target)) return;
-      closeRef.current();
+      const r = trigger.getBoundingClientRect();
+      if (!trigger.isConnected || r.bottom < 0 || r.top > window.innerHeight) closeRef.current();
+      else placeMenu(menu, trigger, align);
     };
-    const onResize = () => closeRef.current();
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", follow, true);
+    window.addEventListener("resize", follow);
     return () => {
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", follow, true);
+      window.removeEventListener("resize", follow);
     };
   }, [open, align]);
   const ref = useMenuDismiss(open, onClose, menuRef);
