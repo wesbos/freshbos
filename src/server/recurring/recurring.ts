@@ -57,6 +57,7 @@ import {
 } from "../repositories/resources";
 import { fromThousandths, toThousandths } from "../../shared/money";
 import { unbilledExpenseLines } from "../../shared/project-expenses";
+import { isActiveRecurringStatus } from "../../shared/recurring-status";
 import type { ProjectExpenseRow } from "../../shared/project-expenses";
 import { clientDocumentLocale } from "../document-locale";
 import { perDatabase } from "../runtime/per-database";
@@ -323,8 +324,7 @@ function isActive(p: Profile, deletedClients?: Set<string>): boolean {
   // Deleted templates never run. Archived ones still do, as in FreshBooks ("Active and archived
   // recurring templates will continue to generate"); imported ones arrive Paused anyway.
   if ((p.visibilityState ?? 0) === 1) return false;
-  const status = (p.status ?? "active").toLowerCase();
-  if (status !== "active") return false;
+  if (!isActiveRecurringStatus(p.status)) return false;
   return scheduleLive(p);
 }
 
@@ -1190,9 +1190,7 @@ export const RECURRING_PROFILES_PER_RUN = 25;
 
 /** A template the scheduler bills: Active and not deleted (archived ones still bill, as in FreshBooks). */
 function running(p: { status?: unknown; visibilityState?: unknown }): boolean {
-  return (
-    String(p.status ?? "active").toLowerCase() === "active" && Number(p.visibilityState ?? 0) !== 1
-  );
+  return isActiveRecurringStatus(p.status) && Number(p.visibilityState ?? 0) !== 1;
 }
 
 /**

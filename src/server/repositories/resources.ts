@@ -12,6 +12,7 @@ import { assertDemoTemplateRoom } from "../demo/limits";
 import { documentStyleForUpdate, documentTemplateFrom } from "../../shared/document-style";
 import { invalidDateMessage, isRealIsoDate, isRealIsoDay } from "../../shared/iso-date";
 import { recordVersion } from "../../shared/record-version";
+import { isActiveRecurringStatus } from "../../shared/recurring-status";
 import { lineTimeEntryIds } from "../../shared/line-time-entries";
 import {
   parseMarkupPercent,
@@ -12021,7 +12022,7 @@ function assertTemplateNextDateNotPast(
   savedNextDate: string | null,
 ) {
   if (!nextDate || nextDate === savedNextDate) return;
-  if (String(status ?? "active").toLowerCase() !== "active") return;
+  if (!isActiveRecurringStatus(status)) return;
   if (nextDate >= businessToday(loadReportBusinessInfo(db))) return;
   throw httpError(400, "The next issue date can't be in the past. Choose today or a later date.");
 }
@@ -15192,7 +15193,9 @@ function updateTypedResourceImpl(
       };
       const description = pick(["description"], existing.description);
       const frequency = pick(["frequency"], existing.frequency);
-      const status = pick(["status"], existing.status);
+      // A blank status leaves the template's as it is: a blank one reads as Active
+      // (isActiveRecurringStatus), so clearing a paused template's status would resume it.
+      const status = str(body.status) ?? (existing.status as string | null);
       const clientSourceId = pick(
         ["clientSourceId", "customerid", "clientid"],
         existing.clientSourceId,
