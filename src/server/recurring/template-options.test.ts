@@ -610,12 +610,12 @@ describe("invoices from a template, and archive / delete / restore", () => {
     const { t, template } = setup();
     const tpl = template({
       status: "active",
-      nextDate: "2027-01-01",
+      nextDate: "2099-01-01",
       lines: [{ name: "Hosting", qty: 1, unitCost: 100 }],
     });
     const listed = (opts: Rec = {}) =>
       listResources(t.db, "recurringProfiles", undefined, opts).map((r: Rec) => r.sourceId);
-    const due = () => dueProfiles(t.db, "2027-01-02").map((p) => p.sourceId);
+    const due = () => dueProfiles(t.db, "2099-01-02").map((p) => p.sourceId);
 
     updateTypedResource(t.db, "recurringProfiles", tpl.sourceId, { visibilityState: 2 });
     expect(listed()).not.toContain(tpl.sourceId);
