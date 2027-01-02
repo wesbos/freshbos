@@ -3,13 +3,13 @@
  * passkeys and two-factor sign-in, your API tokens and connected apps, and your businesses (leave one, or
  * answer an invitation). Everything else under Settings belongs to the business.
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { ConfirmAuthModal } from "../components/confirm-auth-modal";
-import { PasskeySettings } from "../components/passkey-settings";
+import { PasskeySettings, useOidcLink } from "../components/passkey-settings";
 import { ProfileSection } from "./settings";
-import { apiGet, apiSend, errorMessage } from "../lib/api";
+import { apiSend, errorMessage } from "../lib/api";
 import { takeOidcError } from "../lib/oidc-error";
 import { useBusinessActions, useMyBusinesses } from "../lib/businesses";
 import type { DeletedBusiness } from "../lib/businesses";
@@ -26,17 +26,7 @@ export function AccountPage() {
   const [linking, setLinking] = useState(false);
   const [linkConfirmOpen, setLinkConfirmOpen] = useState(false);
   const [restoring, setRestoring] = useState<DeletedBusiness | null>(null);
-  const oidcLink = useQuery({
-    queryKey: ["oidc-link"],
-    queryFn: () =>
-      apiGet<{
-        enabled: boolean;
-        providerName: string | null;
-        hasPassword: boolean;
-        twoFactorRequired?: boolean;
-        link: { issuer: string; subject: string; linkedAt: string } | null;
-      }>("/api/auth/oidc/link"),
-  });
+  const oidcLink = useOidcLink();
   // The link from "Confirm your email address" (needed to join another business), and OIDC linking feedback.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);

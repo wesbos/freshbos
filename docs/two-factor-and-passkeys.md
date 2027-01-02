@@ -34,7 +34,7 @@ A passkey lives on your phone, laptop, security key or password manager, such as
 
 ### Add a passkey
 
-1. Open **My Account** (account menu → **Your account** → **My Account →**, or go to `/account`).
+1. Open the account menu and choose **Your account**, or open **My Account** (**My Account →** in that window, or go to `/account`).
 2. Under **Passkeys**, type a name you'll recognize, such as "Work laptop", and click **Add a passkey**.
 3. Enter your password, and a two-factor code if two-factor is on, then click **Continue**.
 4. Follow your browser's prompt.
@@ -49,9 +49,11 @@ You get the same role and permissions as with your password. If you're no longer
 
 ### Rename or remove a passkey
 
-Each passkey in **My Account → Passkeys** has **Rename** and **Remove** buttons. Removing a passkey asks you to confirm. Also delete it from the device or password manager. You can remove your last passkey and keep signing in with your password.
+Each passkey under **Passkeys**, in **Your account** and in **My Account**, has **Rename** and **Remove** buttons. Removing a passkey asks you to confirm. Also delete it from the device or password manager. You can remove your last passkey and keep signing in with your password.
 
 ### Where passkeys work
+
+Passkeys aren't available in the public demo.
 
 A passkey belongs to the address you added it on. A passkey made on `books.example.com` doesn't work on your `*.workers.dev` address, and one made on `localhost` works only on `localhost`. If you move BosBooks to a new domain, add your passkeys again there.
 

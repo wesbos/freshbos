@@ -4,6 +4,7 @@ import { PushSettings } from "./push-settings";
 import { AppearanceSettings, ThemeMenuControl } from "./theme-control";
 import { TeamNotificationSettings } from "../pages/notification-settings";
 import { TwoFactorSettings } from "./two-factor-settings";
+import { PasskeySettings, useOidcLink } from "./passkey-settings";
 import type { FormEvent, ReactNode } from "react";
 import { formatPageTitle, titleForPath } from "../lib/page-title";
 import { availableShortcuts, shortcutForChord } from "../lib/shortcuts";
@@ -659,6 +660,7 @@ function AccountProfileModal({
 }) {
   const toast = useToast();
   const navigate = useNavigate();
+  const oidcLink = useOidcLink();
 
   const [firstName, setFirstName] = useState(user.firstName);
   const [lastName, setLastName] = useState(user.lastName);
@@ -884,6 +886,9 @@ function AccountProfileModal({
         <AppearanceSettings />
 
         <TwoFactorSettings />
+
+        {/* Until the answer is in, adding a passkey asks for the password. */}
+        <PasskeySettings hasPassword={oidcLink.data?.hasPassword ?? true} inModal />
 
         <PushSettings />
 

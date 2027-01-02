@@ -1,15 +1,17 @@
 /**
- * Passkeys in My Account (#1495): add one (with a name), see them, rename one, remove one. Adding
- * asks for the account password again (and the two-factor code, when that's on). Uses Better Auth's
- * passkey endpoints (/api/auth/passkey/*, src/client/lib/passkey.ts).
+ * Passkeys in My Account (#1495) and "Your account" (#1516): add one (with a name), see them,
+ * rename one, remove one. Adding asks for the account password again (and the two-factor code, when
+ * that's on). Uses Better Auth's passkey endpoints (/api/auth/passkey/*, src/client/lib/passkey.ts).
+ * The public demo has no passkeys, so there it only says so.
  */
 import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiSend, errorMessage } from "../lib/api";
 import { formatDate } from "../lib/format";
 import { addPasskey, passkeyErrorMessage, passkeysSupported } from "../lib/passkey";
 import type { Passkey } from "../lib/passkey";
+import { useSession } from "../lib/session";
 import { ConfirmAuthModal } from "./confirm-auth-modal";
 import { useToast } from "./toast";
 import { LoadError, Loading } from "./ui";
@@ -17,7 +19,56 @@ import { LoadError, Loading } from "./ui";
 const PASSKEYS_KEY = ["passkeys"] as const;
 const NAME_MAX = 100;
 
-export function PasskeySettings({ hasPassword }: { hasPassword: boolean }) {
+/** How you sign in: whether you have a password, and your SSO link. */
+export function useOidcLink() {
+  return useQuery({
+    queryKey: ["oidc-link"],
+    queryFn: () =>
+      apiGet<{
+        enabled: boolean;
+        providerName: string | null;
+        hasPassword: boolean;
+        twoFactorRequired?: boolean;
+        link: { issuer: string; subject: string; linkedAt: string } | null;
+      }>("/api/auth/oidc/link"),
+  });
+}
+
+type PasskeySettingsProps = {
+  hasPassword: boolean;
+  /** Laid out as a section of the "Your account" window rather than a card on a page. */
+  inModal?: boolean;
+};
+
+function PasskeySection({ inModal, children }: { inModal?: boolean; children: ReactNode }) {
+  return inModal ? (
+    <div className="modal-body" style={{ borderTop: "1px solid var(--border)" }}>
+      <h4 className="modal-section-title">Passkeys</h4>
+      {children}
+    </div>
+  ) : (
+    <section className="card" style={{ padding: 20, display: "grid", gap: 10 }}>
+      <h2 style={{ margin: 0, fontSize: 16 }}>Passkeys</h2>
+      {children}
+    </section>
+  );
+}
+
+export function PasskeySettings(props: PasskeySettingsProps) {
+  const demo = useSession().state?.demo;
+  // Decided before the passkey list is mounted, so the demo never asks for it.
+  if (demo)
+    return (
+      <PasskeySection inModal={props.inModal}>
+        <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
+          Passkeys aren't available in the demo.
+        </p>
+      </PasskeySection>
+    );
+  return <PasskeyManager {...props} />;
+}
+
+function PasskeyManager({ hasPassword, inModal }: PasskeySettingsProps) {
   const toast = useToast();
   const qc = useQueryClient();
   const list = useQuery({
@@ -112,14 +163,13 @@ export function PasskeySettings({ hasPassword }: { hasPassword: boolean }) {
   };
 
   return (
-    <section className="card" style={{ padding: 20, display: "grid", gap: 10 }}>
-      <h2 style={{ margin: 0, fontSize: 16 }}>Passkeys</h2>
+    <PasskeySection inModal={inModal}>
       <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
         Sign in with your fingerprint, face or device PIN instead of your password. A passkey is
         strong on its own, so it doesn&apos;t ask for a two-factor code.
       </p>
       {error ? (
-        <div className="notice warn" role="alert">
+        <div className={inModal ? "auth-error" : "notice warn"} role="alert">
           {error}
         </div>
       ) : null}
@@ -225,6 +275,6 @@ export function PasskeySettings({ hasPassword }: { hasPassword: boolean }) {
           onConfirm={add}
         />
       ) : null}
-    </section>
+    </PasskeySection>
   );
 }
