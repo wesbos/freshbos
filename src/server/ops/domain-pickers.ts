@@ -68,11 +68,24 @@ function visibleStates(includeArchived?: boolean, includeDeleted?: boolean): SQL
 }
 
 /**
- * Whether `text` holds `q`, any case (ASCII letters, like SQLite's lower()). instr(), not LIKE:
- * Durable Object SQLite refuses LIKE patterns over 50 bytes (#1599), and `%`/`_` mean nothing here.
+ * Whether `text` holds `q`, any case. instr(), not LIKE: Durable Object SQLite refuses LIKE patterns
+ * over 50 bytes (#1599), and `%`/`_` mean nothing here. SQLite's lower() folds A–Z only, so the
+ * query is also tried lowercased in JavaScript: "CAFÉ" finds "Café", and "Étoile" finds "Étoile".
+ * Two bound parameters.
  */
 export function containsText(text: SQL, q: string): SQL {
-  return sql`instr(lower(${text}), lower(${q})) > 0`;
+  return sql`(instr(lower(${text}), ${q.toLowerCase()}) > 0 or instr(lower(${text}), lower(${q})) > 0)`;
+}
+
+/**
+ * containsText() for hand-written SQL: the clause for `column`, and its two parameters.
+ */
+export function containsTextRaw(column: string, q: string): { clause: string; params: string[] } {
+  const text = `LOWER(COALESCE(${column}, ''))`;
+  return {
+    clause: `(INSTR(${text}, ?) > 0 OR INSTR(${text}, LOWER(?)) > 0)`,
+    params: [q.toLowerCase(), q],
+  };
 }
 
 const clientPersonSql = sql<string>`(coalesce(${clients.firstName}, '') || ' ' || coalesce(${clients.lastName}, ''))`;

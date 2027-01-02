@@ -42,6 +42,7 @@ import {
   scopedExpensesSql,
 } from "./record-scope";
 import { assertReceiptAllowed } from "./domain-files";
+import { containsTextRaw } from "./domain-pickers";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -276,16 +277,18 @@ export const list = defineOp({
     else clauses.push("(COALESCE(e.visibility_state, 0) != 1)");
     if (vendor) {
       // instr(), not LIKE: Durable Object SQLite refuses LIKE patterns over 50 bytes (#1599).
-      clauses.push("INSTR(LOWER(COALESCE(e.vendor, '')), LOWER(?)) > 0");
-      params.push(vendor);
+      const match = containsTextRaw("e.vendor", vendor);
+      clauses.push(match.clause);
+      params.push(...match.params);
     }
     if (category) {
       // A name no category has is a mistake (a typo, or a guess), not "no expenses": say which exist.
+      const named = containsTextRaw("category", category);
       const known = sqlite
         .prepare(
-          "SELECT 1 AS x FROM expense_categories WHERE source_id = ? OR INSTR(LOWER(COALESCE(category, '')), LOWER(?)) > 0 LIMIT 1",
+          `SELECT 1 AS x FROM expense_categories WHERE source_id = ? OR ${named.clause} LIMIT 1`,
         )
-        .get(category, category);
+        .get(category, ...named.params);
       if (!known) {
         const names = (
           sqlite
@@ -301,12 +304,13 @@ export const list = defineOp({
       }
       // A category id, or its name: exact (any case), else part of a name ("software" finds
       // "Software & Subscriptions"), so an assistant asking by name gets the expenses.
+      const partOf = containsTextRaw("c.category", category);
       clauses.push(
         `(e.category_source_id = ? OR c.category = ? COLLATE NOCASE OR (
           NOT EXISTS (SELECT 1 FROM expense_categories WHERE source_id = ? OR category = ? COLLATE NOCASE)
-          AND INSTR(LOWER(COALESCE(c.category, '')), LOWER(?)) > 0))`,
+          AND ${partOf.clause}))`,
       );
-      params.push(category, category, category, category, category);
+      params.push(category, category, category, category, ...partOf.params);
     }
     if (clientSourceId) {
       clauses.push(
@@ -324,10 +328,11 @@ export const list = defineOp({
     let orderPrefix = "";
     const trimmedQ = q?.trim();
     if (trimmedQ) {
-      clauses.push(
-        `(${["e.vendor", "e.notes", "c.category", "e.amount"].map((c) => `INSTR(LOWER(COALESCE(${c}, '')), LOWER(?)) > 0`).join(" OR ")})`,
+      const matches = ["e.vendor", "e.notes", "c.category", "e.amount"].map((c) =>
+        containsTextRaw(c, trimmedQ),
       );
-      params.push(trimmedQ, trimmedQ, trimmedQ, trimmedQ);
+      clauses.push(`(${matches.map((m) => m.clause).join(" OR ")})`);
+      params.push(...matches.flatMap((m) => m.params));
       const lowerQ = trimmedQ.toLowerCase();
       orderPrefix = `CASE
         WHEN LOWER(COALESCE(e.vendor, '')) = ? OR LOWER(COALESCE(c.category, '')) = ? THEN 0
