@@ -83,6 +83,7 @@ import {
   assertNoLockedInvoiceSettlement,
   executeResourceAction,
   inTransaction,
+  newDocumentPoNumber,
   updateTypedResource,
 } from "../repositories/resources";
 import {
@@ -541,6 +542,7 @@ export type AgreementInput = {
   amount?: unknown;
   currencyCode?: unknown;
   effectiveDate?: unknown;
+  poNumber?: unknown;
   expiresOn?: unknown;
   signingOrder?: unknown;
   requiresCountersign?: unknown;
@@ -689,6 +691,11 @@ function draftValues(
     if (problem) throw new AgreementError(400, `Amount: ${problem}`);
   }
   if ("effectiveDate" in input) out.effectiveDate = optDate(input.effectiveDate, "Effective date");
+  if (input.poNumber !== undefined) {
+    if (input.poNumber !== null && typeof input.poNumber !== "string")
+      throw new AgreementError(400, "PO Number must be text");
+    out.poNumber = input.poNumber?.trim() || null;
+  }
   if ("expiresOn" in input) out.expiresOn = optDate(input.expiresOn, "Sign-by date");
   if ("signingOrder" in input) out.signingOrder = input.signingOrder === true;
   if ("requiresCountersign" in input) out.requiresCountersign = input.requiresCountersign === true;
@@ -790,6 +797,13 @@ export function createAgreement(db: DatabaseClient, input: AgreementInput, actor
     invoiceSourceId: values.invoiceSourceId ?? null,
     recurringProfileSourceId: values.recurringProfileSourceId ?? null,
   });
+  // Left out: the project's, else the client's (#1560). A blank one stays blank.
+  values.poNumber = newDocumentPoNumber(
+    db,
+    values,
+    values.clientSourceId ?? null,
+    values.projectSourceId ?? null,
+  );
   const now = nowIso();
   const sourceId = newId("agr");
   // One transaction: a request that fails (a bad signer) saves nothing and takes no number.
@@ -887,6 +901,7 @@ export function duplicateAgreement(db: DatabaseClient, sourceId: string, actor: 
       amount: row.amount,
       currencyCode: row.currencyCode,
       effectiveDate: row.effectiveDate,
+      poNumber: row.poNumber,
       signingOrder: row.signingOrder,
       requiresCountersign: row.requiresCountersign,
       reminderDays: row.reminderDays,
@@ -1453,6 +1468,7 @@ export async function publicAgreement(deps: AgreementDeps, token: string) {
       contentHash: row.contentHash,
       status: row.status as AgreementStatus,
       effectiveDate: row.effectiveDate,
+      poNumber: row.poNumber,
       expiresOn: row.expiresOn,
       completedAt: row.completedAt,
       signingOrder: row.signingOrder,
@@ -1926,6 +1942,7 @@ export async function renderAgreementPdf(
     language: agreementLanguage(db, row),
     clientName: clientName(client) || null,
     effectiveDate: row.effectiveDate,
+    poNumber: row.poNumber,
     signers: pdfSigners,
     countersign: cs
       ? await pdfSignature(

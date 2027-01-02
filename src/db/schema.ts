@@ -2383,6 +2383,7 @@ export const agreements = sqliteTable(
     amount: text("amount"),
     currencyCode: text("currency_code"),
     effectiveDate: text("effective_date"),
+    poNumber: text("po_number"),
     expiresOn: text("expires_on"),
     /** Signers sign one after another, in their order. */
     signingOrder: integer("signing_order", { mode: "boolean" }).notNull().default(false),

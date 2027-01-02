@@ -4578,6 +4578,7 @@ export type AgreementPdfInput = {
   language: string | null;
   clientName: string | null;
   effectiveDate: string | null;
+  poNumber?: string | null;
   signers: AgreementPdfSignature[];
   countersign: AgreementPdfSignature | null;
   /** The audit trail, oldest first. Times are ISO (UTC). */
@@ -4633,6 +4634,12 @@ function renderAgreementPdfBuffer(
     input.clientName ? at("labelValue", { label: at("preparedFor"), value: input.clientName }) : "",
     input.effectiveDate
       ? at("labelValue", { label: at("effectiveDate"), value: fmtLongDate(input.effectiveDate) })
+      : "",
+    input.poNumber
+      ? at("labelValue", {
+          label: documentTranslator(input.language)("poNumber"),
+          value: input.poNumber,
+        })
       : "",
   ].filter(Boolean);
   for (const fact of facts) {

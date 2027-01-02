@@ -3,6 +3,7 @@ import { clientFromOwnAddress } from "./client-helpers";
 import { createBusiness } from "./business-helpers";
 import {
   api,
+  create,
   createClient,
   expect,
   signInToPortal,
@@ -43,6 +44,8 @@ test("an agreement is written, sent, and signed by the client through the emaile
   browser,
 }) => {
   const client = await createClient(page);
+  const clientPath = `/api/resources/clients/${client.sourceId}`;
+  await api(page, "PUT", clientPath, { poNumber: "PO-SIGN-1560" });
   const title = uniq("Website services agreement");
 
   await page.goto("/agreements/new");
@@ -56,6 +59,9 @@ test("an agreement is written, sent, and signed by the client through the emaile
   await page.getByRole("option").filter({ hasText: client.organization }).first().click();
   await page.getByRole("button", { name: "Add the client's contacts" }).click();
   await expect(page.getByRole("textbox", { name: "Signer 1 email" })).toHaveValue(client.email);
+  await expect(page.getByRole("textbox", { name: "PO Number" })).toHaveValue("PO-SIGN-1560");
+  // The default changes elsewhere: what the sender was shown is still what gets sent.
+  await api(page, "PUT", clientPath, { poNumber: "PO-CHANGED-1560" });
 
   const since = Date.now() - 1000;
   await page.getByRole("button", { name: "Save and send" }).click();
@@ -72,6 +78,8 @@ test("an agreement is written, sent, and signed by the client through the emaile
   await expect(main).toContainText(title);
   // The merge field is filled in with the client's name.
   await expect(main).toContainText(`for ${client.organization}`);
+  await expect(main).toContainText("PO-SIGN-1560");
+  await expect(main).not.toContainText("PO-CHANGED-1560");
   const name = signer.page.getByRole("textbox", { name: "Type your full name" });
   await expect(name).not.toHaveValue("");
   await name.clear();
@@ -89,6 +97,60 @@ test("an agreement is written, sent, and signed by the client through the emaile
   await page.reload();
   await expect(page.getByRole("link", { name: "Download signed PDF" })).toBeVisible();
   await expect(page.getByRole("main")).toContainText("Jane Client");
+  await expect(page.getByRole("main")).toContainText("PO-SIGN-1560");
+  await expect(page.getByRole("main")).not.toContainText("PO-CHANGED-1560");
+});
+
+test("a new agreement's PO number follows the client and project until one is typed (#1560)", async ({
+  page,
+}) => {
+  const client = await create(page, "clients", {
+    organization: uniq("Acme PO"),
+    poNumber: "PO-CLIENT-1",
+  });
+  const project = await create(page, "projects", {
+    title: uniq("PO project"),
+    clientSourceId: client.sourceId,
+    projectType: "hourly_rate",
+    rate: "100",
+    poNumber: "PO-PROJECT-1",
+  });
+  const pickProject = async (title: string) => {
+    await page.getByRole("button", { name: /^Project / }).click();
+    await page.getByRole("textbox", { name: "Search options" }).fill(title);
+    await page.getByRole("option", { name: title, exact: true }).click();
+  };
+
+  await page.goto("/agreements/new");
+  await page.getByRole("textbox", { name: "Title" }).fill(uniq("PO agreement"));
+  const po = page.getByRole("textbox", { name: "PO Number" });
+  await page.getByRole("combobox", { name: /^Client/ }).click();
+  await page.getByRole("combobox", { name: "Search clients" }).fill(client.organization);
+  await page.getByRole("option").filter({ hasText: client.organization }).click();
+  await expect(po).toHaveValue("PO-CLIENT-1");
+  await pickProject(project.title);
+  await expect(po).toHaveValue("PO-PROJECT-1");
+  await pickProject("None");
+  await expect(po).toHaveValue("PO-CLIENT-1");
+
+  await po.fill("PO-TYPED-1");
+  await pickProject(project.title);
+  await expect(po).toHaveValue("PO-TYPED-1");
+  await pickProject("None");
+  await expect(po).toHaveValue("PO-TYPED-1");
+
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(page).toHaveURL(/\/agreements\/(?!new$)[^/]+$/);
+  const sourceId = page.url().split("/").pop()!;
+  expect((await agreement(page, sourceId)).poNumber).toBe("PO-TYPED-1");
+
+  // Cleared on the saved draft, it reopens blank rather than taking the client's default.
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await po.clear();
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(page).toHaveURL(`/agreements/${sourceId}`);
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(po).toHaveValue("");
 });
 
 test("a portal signer can clear and replace the name even when the agreement refreshes", async ({

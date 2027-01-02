@@ -2400,6 +2400,18 @@ export const MIGRATIONS: Migration[] = [
           db.exec(`ALTER TABLE bank_transaction_matches ADD COLUMN ${column} TEXT`);
     },
   },
+  {
+    id: 76,
+    name: "agreement_po_number",
+    // An agreement's PO number (#1560). Existing agreements stay without one. Safe to re-run.
+    up(db) {
+      const columns = db.prepare(`PRAGMA table_info("agreements")`).all() as Array<{
+        name: string;
+      }>;
+      if (!columns.some((c) => c.name === "po_number"))
+        db.exec(`ALTER TABLE agreements ADD COLUMN po_number TEXT`);
+    },
+  },
 ];
 
 /** Migration 72's indexes (also in ./schema.ts). */

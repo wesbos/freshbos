@@ -1933,3 +1933,104 @@ describe("resending failed completion emails (#934)", () => {
     expect(jpyOk.json.data.amount).toBe("2500.00");
   });
 });
+
+describe("agreement PO numbers (#1560)", () => {
+  async function setClientPo(poNumber: string) {
+    const res = await as(owner).request("PUT", `/api/resources/clients/${clientId}`, { poNumber });
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+  }
+  async function project(poNumber?: string) {
+    const res = await as(owner).request("POST", "/api/resources/projects", {
+      title: "Website",
+      clientSourceId: clientId,
+      projectType: "hourly_rate",
+      rate: "100",
+      poNumber,
+    });
+    expect(res.json.data?.sourceId, JSON.stringify(res.json)).toBeTruthy();
+    return res.json.data.sourceId as string;
+  }
+  const path = (a: Record<string, any>) => `/api/agreements/${a.sourceId}`;
+  const put = async (a: Record<string, any>, body: Record<string, unknown>) => {
+    const res = await as(owner).request("PUT", path(a), body);
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    return any(res.json.data);
+  };
+  const duplicate = async (a: Record<string, any>) => {
+    const res = await as(owner).request("POST", `${path(a)}/duplicate`, {});
+    expect(res.status, JSON.stringify(res.json)).toBe(201);
+    return any(res.json.data);
+  };
+  const send = async (a: Record<string, any>) => {
+    const res = await as(owner).request("POST", `${path(a)}/send`, {});
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    return any(res.json.data);
+  };
+
+  it("control: saves a draft with no PO number anywhere", async () => {
+    const a = await draft();
+    expect(a.amount).toBe("1500.00");
+    expect(a.poNumber ?? null).toBeNull();
+  });
+
+  it("defaults an omitted PO number from the project, then the client", async () => {
+    await setClientPo("CLIENT-1");
+    expect((await draft()).poNumber).toBe("CLIENT-1");
+    expect((await draft({ projectSourceId: await project() })).poNumber).toBe("CLIENT-1");
+    const projectSourceId = await project("PROJECT-1");
+    expect((await draft({ projectSourceId })).poNumber).toBe("PROJECT-1");
+  });
+
+  it("keeps a typed value or an explicit blank, including on duplicates", async () => {
+    await setClientPo("CLIENT-1");
+    const projectSourceId = await project("PROJECT-1");
+    const typed = await draft({ projectSourceId, poNumber: "TYPED-1" });
+    expect(typed.poNumber).toBe("TYPED-1");
+    expect((await duplicate(typed)).poNumber).toBe("TYPED-1");
+    for (const poNumber of ["", null]) {
+      const blank = await draft({ projectSourceId, poNumber });
+      expect(blank.poNumber).toBeNull();
+      expect((await duplicate(blank)).poNumber).toBeNull();
+    }
+  });
+
+  it("keeps a draft's saved value through default changes, partial updates and clearing", async () => {
+    await setClientPo("CLIENT-1");
+    const a = await draft();
+    await setClientPo("CLIENT-2");
+    expect((await put(a, { title: "Renamed" })).poNumber).toBe("CLIENT-1");
+    expect((await duplicate(a)).poNumber).toBe("CLIENT-1");
+    for (const blank of ["", null]) {
+      expect((await put(a, { poNumber: "EDITED-1" })).poNumber).toBe("EDITED-1");
+      expect((await put(a, { poNumber: blank })).poNumber).toBeNull();
+      expect((await put(a, { title: "Renamed again" })).poNumber).toBeNull();
+    }
+    expect((await duplicate(a)).poNumber).toBeNull();
+  });
+
+  it("shows the saved PO number in the signing page JSON", async () => {
+    await setClientPo("CLIENT-1");
+    const a = await draft();
+    await setClientPo("CLIENT-2");
+    await send(a);
+    const token = tokenFor("sam@example.com");
+    t.setCookie("");
+    const page = await t.request("GET", `/api/public/agreements/${token}`);
+    expect(page.status).toBe(200);
+    expect(page.json.data.agreement.poNumber).toBe("CLIENT-1");
+  });
+
+  it("puts only the saved PO number on the signed PDF", async () => {
+    await setClientPo("CLIENT-1");
+    const a = await draft({ signers: [{ name: "Sam Client", email: "sam@example.com" }] });
+    await setClientPo("CLIENT-2");
+    const { contentHash } = await send(a);
+    const token = tokenFor("sam@example.com");
+    t.setCookie("");
+    const signed = await sign(token, { type: "typed", text: "Sam Client" }, { contentHash });
+    expect(signed.status, JSON.stringify(signed.json)).toBe(200);
+    const pdfText = readablePdf(t.storage.objects.get(`agreements/${a.sourceId}/signed.pdf`)!);
+    expect(pdfText).toContain("CLIENT-1");
+    expect(pdfText).not.toContain("CLIENT-2");
+  });
+});

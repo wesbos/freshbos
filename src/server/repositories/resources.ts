@@ -687,11 +687,11 @@ function sentId(body: Record<string, unknown>, key: string, alias: string) {
 }
 
 /**
- * A new invoice's, estimate's or recurring template's PO number (#1556): the one the request sends
- * (an empty one stays empty), else its project's, else its client's. The project is the one sent,
- * or the one project its lines bill.
+ * A new invoice's, estimate's, recurring template's or agreement's PO number (#1556, #1560): the
+ * one the request sends (an empty one stays empty), else its project's, else its client's. The
+ * project is the one sent, or the one project its lines bill.
  */
-function newDocumentPoNumber(
+export function newDocumentPoNumber(
   db: DatabaseClient,
   body: Record<string, unknown>,
   clientSourceId: string | null,

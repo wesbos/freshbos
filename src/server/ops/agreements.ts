@@ -123,6 +123,7 @@ export const AgreementBody = z
     amount: z.unknown().optional(),
     currencyCode: z.unknown().optional(),
     effectiveDate: z.unknown().optional(),
+    poNumber: z.unknown().optional(),
     expiresOn: z.unknown().optional(),
     signingOrder: z.unknown().optional(),
     requiresCountersign: z.unknown().optional(),

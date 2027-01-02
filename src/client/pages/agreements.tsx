@@ -33,6 +33,7 @@ import { formatDate } from "../lib/format";
 import { usePageTitle } from "../lib/page-title";
 import { frequencyLabel } from "./recurring-schedule";
 import { currencyOptions } from "./documents/locale";
+import { suggestedPoNumber } from "./documents/po-number";
 import { useSession } from "../lib/session";
 
 type AgreementListRow = {
@@ -91,6 +92,7 @@ type AgreementDetail = {
   invoiceSourceId: string | null;
   onSignedSendInvoice: boolean;
   onSignedActivateRecurring: boolean;
+  poNumber: string | null;
   amount: string | null;
   currencyCode: string | null;
   effectiveDate: string | null;
@@ -697,6 +699,12 @@ type Draft = {
   invoiceSourceId: string;
   onSignedSendInvoice: boolean;
   onSignedActivateRecurring: boolean;
+  /** What the field shows and what is saved (#1560). Only picking or typing changes it. */
+  poNumber: string;
+  /** Once typed or cleared, picking a client or project leaves the PO number alone. */
+  poTyped: boolean;
+  /** The picked client's PO number, from the picker's record. */
+  clientPoNumber: string;
   amount: string;
   currencyCode: string;
   effectiveDate: string;
@@ -719,6 +727,9 @@ const EMPTY_DRAFT: Draft = {
   invoiceSourceId: "",
   onSignedSendInvoice: false,
   onSignedActivateRecurring: false,
+  poNumber: "",
+  poTyped: false,
+  clientPoNumber: "",
   amount: "",
   currencyCode: "",
   effectiveDate: "",
@@ -742,6 +753,10 @@ function draftFrom(a: AgreementDetail): Draft {
     invoiceSourceId: a.invoiceSourceId ?? "",
     onSignedSendInvoice: a.onSignedSendInvoice,
     onSignedActivateRecurring: a.onSignedActivateRecurring,
+    // A saved agreement keeps what it has, blank included: never the client's current default.
+    poNumber: a.poNumber ?? "",
+    poTyped: true,
+    clientPoNumber: "",
     amount: a.amount ?? "",
     currencyCode: a.currencyCode ?? "",
     effectiveDate: a.effectiveDate ?? "",
@@ -769,6 +784,8 @@ function payload(d: Draft) {
     invoiceSourceId: d.invoiceSourceId || null,
     onSignedSendInvoice: d.onSignedSendInvoice,
     onSignedActivateRecurring: d.onSignedActivateRecurring,
+    // Always sent, blank as null: the server must not fill in a PO number the editor didn't show.
+    poNumber: d.poNumber || null,
     amount: d.amount || null,
     currencyCode: d.currencyCode || null,
     effectiveDate: d.effectiveDate || null,
@@ -824,7 +841,7 @@ function AgreementEditor({ existing }: { existing: AgreementDetail | null }) {
   }, [d.title]);
 
   const templates = useTemplates();
-  const projects = useResourceList<GenericRow>("projects");
+  const projects = useResourceList<GenericRow & { poNumber?: string | null }>("projects");
   // The chosen client's estimates and invoices only (#492), and the ones already linked.
   const hasClient = Boolean(d.clientSourceId);
   const estimates = useResourceList<GenericRow>("estimates", undefined, {
@@ -838,6 +855,18 @@ function AgreementEditor({ existing }: { existing: AgreementDetail | null }) {
   const linkedEstimate = useResource<GenericRow>("estimates", d.estimateSourceId || undefined);
   const linkedInvoice = useResource<GenericRow>("invoices", d.invoiceSourceId || undefined);
   const recurring = useResourceList<GenericRow>("recurringProfiles");
+  // After a client or project is picked: an untyped PO number is the project's, else the client's.
+  const withSuggestedPo = (next: Draft): Draft =>
+    next.poTyped
+      ? next
+      : {
+          ...next,
+          poNumber: suggestedPoNumber({
+            clientPoNumber: next.clientPoNumber,
+            projectPoNumber: projects.data?.find((p) => p.sourceId === next.projectSourceId)
+              ?.poNumber,
+          }),
+        };
 
   const option = (
     rows: GenericRow[] | undefined,
@@ -1105,14 +1134,27 @@ function AgreementEditor({ existing }: { existing: AgreementDetail | null }) {
                 onChange={(v, c) => {
                   // The client's currency, unless one was already chosen.
                   const currency = c?.currencyCode;
-                  setD((p) => ({
-                    ...p,
-                    clientSourceId: v,
-                    currencyCode: p.currencyCode || (currency ? String(currency) : ""),
-                  }));
+                  setD((p) => {
+                    // Another client's project doesn't stay linked, or lend its PO number.
+                    const owner = projects.data?.find(
+                      (r) => r.sourceId === p.projectSourceId,
+                    )?.clientSourceId;
+                    return withSuggestedPo({
+                      ...p,
+                      clientSourceId: v,
+                      clientPoNumber: c?.poNumber ?? "",
+                      projectSourceId: owner && owner !== v ? "" : p.projectSourceId,
+                      currencyCode: p.currencyCode || (currency ? String(currency) : ""),
+                    });
+                  });
                 }}
               />
             </Field>
+            <TextField
+              label="PO Number"
+              value={d.poNumber}
+              onChange={(v) => setD((p) => ({ ...p, poNumber: v, poTyped: true }))}
+            />
             <Field label="Effective date">
               <DatePicker value={d.effectiveDate} onChange={(v) => set("effectiveDate", v)} />
             </Field>
@@ -1171,7 +1213,7 @@ function AgreementEditor({ existing }: { existing: AgreementDetail | null }) {
             <Field label="Project">
               <Select
                 value={d.projectSourceId}
-                onChange={(v) => set("projectSourceId", v)}
+                onChange={(v) => setD((p) => withSuggestedPo({ ...p, projectSourceId: v }))}
                 options={option(projects.data, (r) => String(r.title ?? r.sourceId))}
                 searchable
               />
@@ -1621,6 +1663,12 @@ export function AgreementDetailPage() {
                   "—"
                 )}
               </dd>
+              {a.poNumber ? (
+                <>
+                  <dt className="muted">PO Number</dt>
+                  <dd style={{ margin: 0 }}>{a.poNumber}</dd>
+                </>
+              ) : null}
               {a.projectSourceId ? (
                 <>
                   <dt className="muted">Project</dt>

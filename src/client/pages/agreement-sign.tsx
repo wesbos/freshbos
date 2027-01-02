@@ -30,6 +30,7 @@ type PublicAgreement = {
     title: string;
     contentHtml: string;
     contentHash: string | null;
+    poNumber: string | null;
     status: string;
     effectiveDate: string | null;
     expiresOn: string | null;
@@ -385,6 +386,9 @@ function AgreementSigning({ url, portal }: { url: string; portal?: string }) {
             {[
               agreement.clientName
                 ? t("labelValue", { label: t("preparedFor"), value: agreement.clientName })
+                : "",
+              agreement.poNumber
+                ? t("labelValue", { label: dt("poNumber"), value: agreement.poNumber })
                 : "",
               agreement.effectiveDate
                 ? t("labelValue", {
