@@ -2,6 +2,11 @@
   "announcements": [],
   "advisories": [
     {
+      "ghsaId": "GHSA-3hx4-5pgr-4h4p",
+      "severity": "medium",
+      "fixedVersion": "0.8.69"
+    },
+    {
       "ghsaId": "GHSA-823f-5mff-355w",
       "severity": "low",
       "fixedVersion": "0.8.51"
