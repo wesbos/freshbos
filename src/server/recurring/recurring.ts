@@ -949,6 +949,7 @@ async function deliver(
       entitySourceId: invoiceSourceId,
       clientSourceId: opts.clientSourceId,
       attachPdf: opts.includePdf,
+      addSignature: true,
       ...opts.email,
     });
     emailed = true;

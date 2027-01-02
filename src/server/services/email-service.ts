@@ -50,6 +50,11 @@ export type SendEmailInput = {
   bodyHtml?: string | null;
   bodyText?: string | null;
   message?: string | null;
+  /**
+   * Invoices and estimates: adds the signature to a message that wasn't written in the send dialog
+   * (a recurring template's own). Without a message, the usual text always gets it.
+   */
+  addSignature?: boolean;
   attachPdf?: boolean;
   /** What the email is, when it isn't the document itself (e.g. "reminder"); stored as `type`. */
   kind?: string | null;
@@ -1070,7 +1075,14 @@ export async function sendEmail(db: DatabaseClient, input: SendEmailInput) {
         entityType === "invoice" ? "invoice" : "estimate",
       );
       if (!resolvedSubject) resolvedSubject = str(saved.subject) ?? builtIn.subject;
+      // The send dialog puts the signature in the message, where it can be taken out, so a message
+      // is sent as written. An email that skips the dialog gets it here, by the dialog's rule: at
+      // the end, unless the text already has it.
+      const addSignature = !resolvedBody || input.addSignature;
       if (!resolvedBody) resolvedBody = str(saved.body) ?? builtIn.message;
+      const signature = saved.effectiveSignature.trim();
+      if (addSignature && signature && !resolvedBody.includes(signature))
+        resolvedBody = `${resolvedBody}\n\n${signature}`;
       // Variables from Settings → Email templates are filled in whether the text is the saved default or was edited.
       resolvedSubject = fillTemplate(resolvedSubject, vars);
       resolvedBody = fillTemplate(resolvedBody, vars);

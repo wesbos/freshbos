@@ -414,6 +414,25 @@ describe("the template's own recipients and email", () => {
     expect(sends[0].text).toContain("Hi, here is your January invoice.");
   });
 
+  it("adds the email signature to the template's message, and to the default one", async () => {
+    const { t, deps, template, profile, sends } = setup();
+    writeSettingsSection(t.db, "emails", { emailSignature: "Thanks,\nThe Acme team" });
+    const lines = [{ name: "Hosting", qty: 1, unitCost: 100 }];
+    const own = template({
+      sendEmail: true,
+      lines,
+      email: { message: "Hi, here is your ::month:: invoice." },
+    });
+    await runProfile(deps, profile(own.sourceId), { today: "2027-01-31" });
+    // After the link, as in an invoice sent from the send dialog.
+    expect(sends[0].text).toMatch(
+      /^Hi, here is your January invoice\.\n\nView invoice \d+ online at\n\S+\n\nThanks,\nThe Acme team\n\n--\n/,
+    );
+    const usual = template({ sendEmail: true, lines });
+    await runProfile(deps, profile(usual.sourceId), { today: "2027-01-31" });
+    expect(sends[1].text).toMatch(/\n\S+\n\nThanks,\nThe Acme team\n\n--\n/);
+  });
+
   it("uses the client's email and the invoice email template when the template sets none", async () => {
     const { deps, template, profile, sends } = setup();
     const tpl = template({ sendEmail: true, lines: [{ name: "Hosting", qty: 1, unitCost: 100 }] });

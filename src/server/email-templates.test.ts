@@ -269,6 +269,59 @@ describe("client account link in document emails", () => {
   });
 });
 
+describe("the signature on invoice and estimate emails that skip the send dialog", () => {
+  const SIGNATURE = "Thanks,\nThe Acme team";
+
+  it("adds it after the link, as the send dialog does, and never twice", async () => {
+    const { t, sent } = await setupWithEmail();
+    await t.request("PUT", "/api/settings/emails", { emailSignature: SIGNATURE });
+    // Bulk Actions → Send by Email: no subject and no message.
+    const send = (body: Record<string, unknown> = {}) =>
+      t.request("POST", "/api/resources/invoices/i1/actions/send_by_email", {
+        attachPdf: false,
+        ...body,
+      });
+    expect((await send()).status).toBe(200);
+    expect(sent[0].text).toMatch(
+      /\nhttps:\/\/books\.example\.com\/view\/invoice\/\S+\n\nThanks,\nThe Acme team\n\n--\n/,
+    );
+
+    // A saved message that has the signature already.
+    await t.request("PUT", "/api/settings/emails", {
+      defaultMessage: `Hi {{client_first_name}},\n\n${SIGNATURE}\n\nP.S. We moved.`,
+    });
+    await send();
+    expect(sent[1].text.split(SIGNATURE)).toHaveLength(2);
+
+    // A message from the send dialog is sent as written: with its signature, or without it when
+    // it was taken out.
+    await send({ message: `Hi Jane,\n\n${SIGNATURE}` });
+    expect(sent[2].text.split(SIGNATURE)).toHaveLength(2);
+    await send({ message: "Hi Jane, here's your invoice." });
+    expect(sent[3].text).toMatch(
+      /^Hi Jane, here's your invoice\.\n\nView invoice 0042 online at\n/,
+    );
+    expect(sent[3].text).not.toContain(SIGNATURE);
+  });
+
+  it("uses the estimate template's own signature, with its merge fields filled in", async () => {
+    const { t, sent } = await setupWithEmail();
+    t.db
+      .insert(estimates)
+      .values({ sourceId: "e1", estimateNumber: "E-7", clientSourceId: "c1", rawJson: {} })
+      .run();
+    await t.request("PUT", "/api/settings/emails", {
+      emailSignature: SIGNATURE,
+      templates: { estimate: { signature: "{{company_name}} estimates" } },
+    });
+    await t.request("POST", "/api/resources/estimates/e1/actions/send_by_email", {
+      attachPdf: false,
+    });
+    expect(sent[0].text).toContain(`\n\n${TEST_BUSINESS.name} estimates\n\n`);
+    expect(sent[0].text).not.toContain(SIGNATURE);
+  });
+});
+
 describe("templates for every email type", () => {
   it("sends the old English default text in the client's language: it counts as the built-in text", async () => {
     const { t, sent } = await setupWithEmail();
