@@ -3,7 +3,7 @@ import { tabUrl } from "../lib/tab-business";
 import { UnsavedChangesGuard, useUnsavedChanges } from "../components/unsaved-changes";
 import { RecordChangeHistory } from "./documents/record-change-history";
 import { LockedSettingsNote } from "../components/locked-settings-note";
-import type { ReactNode } from "react";
+import type { ReactNode, SetStateAction } from "react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -50,6 +50,7 @@ import { CLIENT_REQUEST_ID_KEY } from "../../shared/record-version";
 import type { ExpenseRow, GenericRow } from "../lib/api";
 import { changedFields } from "../lib/changed-fields";
 import { oncePerRecord } from "../lib/once-per-record";
+import { useSeededFields } from "../lib/use-seeded-fields";
 import { fetchClientNames, useClientNames } from "../lib/client-picker";
 import { ClientPicker } from "../components/client-picker";
 import { FreeTextCombobox } from "../components/inputs";
@@ -2295,6 +2296,21 @@ export function ExpensesPage({ openExpenseId }: { openExpenseId?: string } = {})
 
 // ─── Live Expense & Receipt Attachment Viewer Drawer ─────────────────────────
 
+/** The expense panel's editable fields, as the form holds them. */
+function drawerFieldsFrom(e: ExpenseRow & Record<string, unknown>) {
+  return {
+    vendor: String(e.vendor ?? ""),
+    date: String(e.date ?? ""),
+    amount: String(e.amount ?? ""),
+    currency: expCurrency(e),
+    notes: String(e.notes ?? ""),
+    categorySourceId: String(e.category_source_id ?? ""),
+    clientSourceId: String(e.client_source_id ?? ""),
+    projectSourceId: String(e.project_source_id ?? ""),
+    isPersonal: Boolean(e.is_personal ?? e.isPersonal),
+  };
+}
+
 function ExpenseDetailReceiptDrawer({
   sourceId,
   fallbackRow,
@@ -2319,12 +2335,26 @@ function ExpenseDetailReceiptDrawer({
   const attachments = (detail?.attachments ?? []) as Array<Record<string, unknown>>;
   const taxes = (detail?.taxes ?? []) as Array<Record<string, unknown>>;
 
-  const [vendor, setVendor] = useState(String(exp.vendor ?? ""));
-  const [date, setDate] = useState(String(exp.date ?? ""));
-  const [amount, setAmount] = useState(String(exp.amount ?? ""));
-  const [currency, setCurrency] = useState(expCurrency(exp));
-  const [notes, setNotes] = useState(String(exp.notes ?? ""));
-  const [categorySourceId, setCategorySourceId] = useState(String(exp.category_source_id ?? ""));
+  // Edits survive the record reloading: after a save, or when the full record arrives after the
+  // panel opened with the list row (#1598). A different expense starts over.
+  const loadedExpense = detail?.expense;
+  const seed = useMemo(
+    () => (loadedExpense ? drawerFieldsFrom(loadedExpense) : null),
+    [loadedExpense],
+  );
+  const fields = useSeededFields(drawerFieldsFrom(exp), seed, sourceId);
+  const { vendor, date, amount, currency, notes, categorySourceId } = fields.values;
+  const { clientSourceId, projectSourceId, isPersonal } = fields.values;
+  const setField = fields.setField;
+  const setVendor = (v: string) => setField("vendor", v);
+  const setDate = (v: string) => setField("date", v);
+  const setAmount = (v: string) => setField("amount", v);
+  const setCurrency = (v: string) => setField("currency", v);
+  const setNotes = (v: string) => setField("notes", v);
+  const setCategorySourceId = (v: string) => setField("categorySourceId", v);
+  const setClientSourceId = (v: SetStateAction<string>) => setField("clientSourceId", v);
+  const setProjectSourceId = (v: SetStateAction<string>) => setField("projectSourceId", v);
+  const setIsPersonal = (v: boolean) => setField("isPersonal", v);
   // Include the expense's own category from `detail.category` if it wasn't in `categoryOptions` yet.
   const drawerCategories = useMemo(() => {
     const id = String(exp.category_source_id ?? "");
@@ -2343,9 +2373,6 @@ function ExpenseDetailReceiptDrawer({
     ];
   }, [categoryOptions, exp.category_source_id, detail?.category]);
   const currentCatName = drawerCategories.find((c) => c.id === categorySourceId)?.name;
-  const [clientSourceId, setClientSourceId] = useState(String(exp.client_source_id ?? ""));
-  const [projectSourceId, setProjectSourceId] = useState(String(exp.project_source_id ?? ""));
-  const [isPersonal, setIsPersonal] = useState(Boolean(exp.is_personal ?? exp.isPersonal));
   const fieldId = useId();
   const idFor = (name: string) => `${fieldId}-${name}`;
   const projectChoices = useMemo(
@@ -2357,21 +2384,6 @@ function ExpenseDetailReceiptDrawer({
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [uploadedFileMime, setUploadedFileMime] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (detail?.expense) {
-      const e = detail.expense;
-      setVendor(String(e.vendor ?? ""));
-      setDate(String(e.date ?? ""));
-      setAmount(String(e.amount ?? ""));
-      setCurrency(expCurrency(e));
-      setNotes(String(e.notes ?? ""));
-      setCategorySourceId(String(e.category_source_id ?? ""));
-      setClientSourceId(String(e.client_source_id ?? ""));
-      setProjectSourceId(String(e.project_source_id ?? ""));
-      setIsPersonal(Boolean(e.is_personal ?? e.isPersonal));
-    }
-  }, [detail]);
 
   const primaryAttachment = attachments[0];
   const fileSourceId = useMemo(() => {
@@ -2466,6 +2478,17 @@ function ExpenseDetailReceiptDrawer({
         taxPatch[`taxAmount${i + 1}`] = t.amount;
       });
     }
+    fields.markSubmitted({
+      vendor,
+      date,
+      amount,
+      currency,
+      notes,
+      categorySourceId,
+      clientSourceId,
+      projectSourceId,
+      isPersonal,
+    });
     try {
       await updateExpense.mutateAsync({
         sourceId,
