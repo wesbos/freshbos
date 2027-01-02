@@ -1578,3 +1578,256 @@ describe("PayPal whole-unit currencies (HUF, TWD)", () => {
     expect(credits(s)).toHaveLength(0);
   });
 });
+
+// An eCheck stays pending for days, and the bank can still refuse it (#1547). PayPal calls that
+// PAYMENT.CAPTURE.DECLINED (v2) or PAYMENT.CAPTURE.DENIED (the older name).
+describe("a pending PayPal capture that is then refused (#1547)", () => {
+  const DECLINED = "PAYMENT.CAPTURE.DECLINED";
+  const DENIED = "PAYMENT.CAPTURE.DENIED";
+
+  async function pendingCapture() {
+    const s = await setup();
+    const opts: NonNullable<Parameters<typeof fakePayPal>[0]> = { captureStatus: "PENDING" };
+    const paypal = fakePayPal(opts);
+    const inv = s.sentInvoice(100);
+    const p = s.portal(inv);
+    expect((await p.pay()).status).toBe(200);
+    expect((await p.capture("ORDER1")).json).toMatchObject({ status: "pending", recorded: 0 });
+    const held = () => paymentInProgress(s.invoice(inv));
+    expect(held()).toBe(true);
+    const capture = paypal.orders.get("ORDER1")!.captures[0];
+    const event = (
+      id: string,
+      event_type: string,
+      changes: Record<string, unknown> = {},
+      orderId = "ORDER1",
+    ) =>
+      s.webhook({
+        id,
+        event_type,
+        resource: {
+          ...capture,
+          status: "DECLINED",
+          supplementary_data: { related_ids: { order_id: orderId } },
+          ...changes,
+        },
+      });
+    const declined = () =>
+      s.t.db
+        .select()
+        .from(schema.onlinePaymentOrders)
+        .all()
+        .filter((o) => o.status === "declined");
+    const notices = async () =>
+      (
+        (await s.t.request("GET", "/api/notifications")).json.data as Array<{ type: string }>
+      ).filter((n) => n.type === "invoice.online_payment_declined");
+    // An order note from before the pending capture's id was saved.
+    const forgetCaptureId = () => {
+      const raw = s.invoice(inv).rawJson as { paypal_orders: Array<Record<string, unknown>> };
+      const paypal_orders = raw.paypal_orders.map(({ captureId: _dropped, ...o }) => o);
+      s.t.db
+        .update(schema.invoices)
+        .set({ rawJson: { ...raw, paypal_orders } })
+        .where(eq(schema.invoices.sourceId, inv))
+        .run();
+    };
+    return { ...s, opts, paypal, inv, p, capture, held, event, declined, notices, forgetCaptureId };
+  }
+
+  it.each([DECLINED, DENIED])(
+    "%s lists it once, tells the owner once, and lets the client pay again",
+    async (type) => {
+      const s = await pendingCapture();
+      s.capture.status = "DECLINED";
+      // The older DENIED event isn't taken to have v2's shape: no status, and no order id.
+      const shape: Record<string, unknown> =
+        type === DENIED ? { status: undefined, supplementary_data: undefined } : {};
+      expect((await s.event("WH-REFUSED-1", type, shape)).status).toBe(200);
+      expect((await s.event("WH-REFUSED-2", type, shape)).status).toBe(200);
+
+      expect(s.declined()).toMatchObject([
+        {
+          sourceId: "declined-paypal-CAPORDER1",
+          gateway: "PayPal",
+          invoiceSourceId: s.inv,
+          clientSourceId: s.client.sourceId,
+          paymentSourceId: null,
+          amount: "100.00",
+          currencyCode: "USD",
+          rawJson: { decline_reason: expect.stringMatching(/declined/i) },
+        },
+      ]);
+      const listed = await s.t.request("GET", "/api/online-payments/list?status=Declined");
+      expect(listed.json.data.summary.statusCounts.Declined).toBe(1);
+      expect(await s.notices()).toHaveLength(1);
+      expect(s.held()).toBe(false);
+      expect(s.payments(s.inv)).toHaveLength(0);
+      expect(s.t.db.select().from(schema.otherIncomes).all()).toHaveLength(0);
+      expect(s.invoice(s.inv)).toMatchObject({ outstanding: "100.00" });
+
+      s.opts.captureStatus = "COMPLETED";
+      expect((await s.p.pay()).status).toBe(200);
+      expect((await s.p.capture("ORDER2")).json).toMatchObject({ status: "paid", recorded: 1 });
+      expect(s.invoice(s.inv)).toMatchObject({ outstanding: "0.00" });
+      expect(s.declined()).toHaveLength(1);
+    },
+  );
+
+  it("leaves a retry's hold alone when the refused capture is sent again", async () => {
+    const s = await pendingCapture();
+    s.capture.status = "DECLINED";
+    expect((await s.event("WH-REFUSED-1", DECLINED)).status).toBe(200);
+    expect((await s.p.pay()).status).toBe(200);
+    expect((await s.p.capture("ORDER2")).json).toMatchObject({ status: "pending", recorded: 0 });
+
+    expect((await s.event("WH-REFUSED-2", DECLINED)).status).toBe(200);
+    expect((await s.event("WH-REFUSED-3", DENIED)).status).toBe(200);
+    expect(s.held()).toBe(true);
+    expect(s.declined()).toHaveLength(1);
+    expect(await s.notices()).toHaveLength(1);
+  });
+
+  it("still lists it when the webhook comes after the alarm and a retry, without touching the retry", async () => {
+    const s = await pendingCapture();
+    s.capture.status = "DECLINED";
+    const deps = {
+      db: s.t.db,
+      sqlite: s.t.sqlite,
+      services: s.t.services,
+      paypal: getPayPalConfig(s.t.services),
+    };
+    await runPayPalReconcileStep(deps, { now: paypalReconcilePendingAt(s.t.db)! });
+    // The alarm alone lists it and tells the owner, before any webhook could cover a miss.
+    expect(s.declined().map((o) => o.sourceId)).toEqual(["declined-paypal-CAPORDER1"]);
+    expect(await s.notices()).toHaveLength(1);
+    expect((await s.p.pay()).status).toBe(200);
+    expect((await s.p.capture("ORDER2")).json).toMatchObject({ status: "pending", recorded: 0 });
+
+    expect((await s.event("WH-REFUSED-LATE", DECLINED)).status).toBe(200);
+    expect(s.declined().map((o) => o.sourceId)).toEqual(["declined-paypal-CAPORDER1"]);
+    expect(await s.notices()).toHaveLength(1);
+    expect(s.held()).toBe(true);
+  });
+
+  it("ignores a refusal for another business's capture or an order this invoice didn't make", async () => {
+    const s = await pendingCapture();
+    for (const type of [DECLINED, DENIED]) {
+      const other = await s.event(`WH-${type}-BUSINESS`, type, {
+        custom_id: `${s.inv}|another-business`,
+      });
+      expect(other.status).toBe(200);
+      const unrelated = await s.event(`WH-${type}-ORDER`, type, { id: "CAPOTHER" }, "ORDEROTHER");
+      expect(unrelated.status).toBe(200);
+    }
+    expect(s.held()).toBe(true);
+    expect(s.declined()).toHaveLength(0);
+    expect(await s.notices()).toHaveLength(0);
+  });
+
+  it("ignores a refusal of another capture, or one naming no invoice or a completed status", async () => {
+    const s = await pendingCapture();
+    const ignored = async (changes: Record<string, unknown>) =>
+      expect((await s.event("WH-BAD", DECLINED, changes)).json).toMatchObject({ ignored: true });
+    await ignored({ id: "CAPOTHER" });
+    await ignored({ custom_id: undefined });
+    await ignored({ status: "COMPLETED" });
+    // An order from before the pending capture's id was kept: PayPal is asked whose capture it is.
+    s.forgetCaptureId();
+    await ignored({ id: "CAPOTHER" });
+    // Only a refusal PayPal confirms is accepted.
+    for (const status of ["COMPLETED", "REFUNDED", "SOMETHING_NEW"]) {
+      s.capture.status = status;
+      await ignored({});
+    }
+    expect(s.held()).toBe(true);
+    expect(s.declined()).toHaveLength(0);
+    expect(await s.notices()).toHaveLength(0);
+
+    // PayPal still reads this capture as pending, so it is asked to send the event again.
+    s.capture.status = "PENDING";
+    expect((await s.event("WH-GOOD", DECLINED)).status).toBe(503);
+    expect(s.held()).toBe(true);
+    expect(s.declined()).toHaveLength(0);
+    expect(await s.notices()).toHaveLength(0);
+
+    // Delivered again once PayPal confirms the refusal.
+    s.capture.status = "DECLINED";
+    expect((await s.event("WH-GOOD", DECLINED)).status).toBe(200);
+    expect(s.held()).toBe(false);
+    expect(s.declined()).toHaveLength(1);
+    expect(await s.notices()).toHaveLength(1);
+  });
+
+  it.each(["the capture id saved", "an older note without it"])(
+    "never releases the hold for another capture, with %s",
+    async (kind) => {
+      const s = await pendingCapture();
+      const order = s.paypal.orders.get("ORDER1")!;
+      const other = { ...s.capture, id: "CAPOTHER", status: "DECLINED" };
+      // Without a saved id, only PayPal's pending capture says which one is held.
+      const older = kind === "an older note without it";
+      if (older) s.forgetCaptureId();
+      order.captures = older ? [other, s.capture] : [other];
+      const deps = {
+        db: s.t.db,
+        sqlite: s.t.sqlite,
+        services: s.t.services,
+        paypal: getPayPalConfig(s.t.services),
+      };
+      const untouched = async () => {
+        expect(s.held()).toBe(true);
+        expect(s.declined()).toHaveLength(0);
+        expect(await s.notices()).toHaveLength(0);
+        // The order isn't finished: PayPal is still to be asked about it.
+        expect(paypalReconcilePendingAt(s.t.db)).not.toBeNull();
+      };
+      // The webhook refuses the other capture while the held one is still pending.
+      if (older) {
+        expect((await s.event("WH-OTHER", DECLINED, { id: "CAPOTHER" })).status).toBe(200);
+        await untouched();
+        // Back on the return page before any polling, with no capture id on the note.
+        const returned = await s.p.capture("ORDER1");
+        await untouched();
+        expect(returned.json).toMatchObject({ status: "pending", recorded: 0 });
+        // The return saved the held id; drop it again so polling is tested without one.
+        s.forgetCaptureId();
+      }
+      await runPayPalReconcileStep(deps, { now: paypalReconcilePendingAt(s.t.db)! });
+      await untouched();
+      // Back on the return page, with PayPal listing only the other capture.
+      if (!older) {
+        const returned = await s.p.capture("ORDER1");
+        await untouched();
+        expect(returned.json).toMatchObject({ status: "pending", recorded: 0 });
+      }
+    },
+  );
+
+  it("tells the owner once when the return page sees the refusal before the webhook", async () => {
+    const s = await pendingCapture();
+    s.capture.status = "DECLINED";
+    const returned = await s.p.capture("ORDER1");
+    expect(returned.status).toBe(200);
+    expect(returned.json).toMatchObject({ status: "ignored", recorded: 0 });
+    expect(s.held()).toBe(false);
+    expect((await s.event("WH-REFUSED-AFTER", DECLINED)).status).toBe(200);
+    expect(s.declined()).toHaveLength(1);
+    expect(await s.notices()).toHaveLength(1);
+  });
+
+  it("ignores a late refusal of a capture already recorded as paid", async () => {
+    const s = await pendingCapture();
+    s.capture.status = "COMPLETED";
+    const completed = await s.event("WH-PAID", "PAYMENT.CAPTURE.COMPLETED", {
+      status: "COMPLETED",
+    });
+    expect(completed.status).toBe(200);
+    for (const type of [DECLINED, DENIED])
+      expect((await s.event(`WH-${type}`, type)).status).toBe(200);
+    expect(s.payments(s.inv)).toHaveLength(1);
+    expect(s.invoice(s.inv)).toMatchObject({ outstanding: "0.00" });
+    expect(s.declined()).toHaveLength(0);
+    expect(await s.notices()).toHaveLength(0);
+  });
+});

@@ -12,7 +12,8 @@
  *   webhook (CHECKOUT.ORDER.APPROVED) does the same when the client never comes back.
  * - A capture is recorded from PayPal's own answer or the verified PAYMENT.CAPTURE.COMPLETED webhook,
  *   once (a marker per capture, committed with the payment). A pending capture (an eCheck) is
- *   recorded when PayPal completes it.
+ *   recorded when PayPal completes it. If PayPal refuses it (PAYMENT.CAPTURE.DECLINED or DENIED),
+ *   it is listed as declined, the owner is told and the client can pay again.
  * - Only the invoice's latest order is captured, and only while the invoice still owes what it pays,
  *   so two orders (or a Stripe payment in between) can't both be charged.
  * - Refunds go through the same Refund action as Stripe (src/server/ops/payment-refunds.ts);
@@ -29,7 +30,7 @@ import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { invoices, onlinePaymentOrders, payments } from "../../db/schema";
 import { todayISO } from "../../shared/business";
-import { currencyMinor, formatMinor } from "../../shared/money";
+import { currencyMinor, formatCurrencyMinor, formatMinor } from "../../shared/money";
 import { logWebhook, webhookOutcome } from "./webhook-log";
 import { isRecord, stringOrNull } from "../app-helpers";
 import { applyStripeRefunds, paypalOrderForCapture } from "../payments/refunds";
@@ -122,6 +123,8 @@ type OrderNote = {
    * the reconcile step reading the order back). paypalCaptureUnknown in ../payments/saved-cards.ts.
    */
   capturing?: boolean;
+  /** The pending capture (an eCheck). Another capture's outcome never releases its hold. */
+  captureId?: string;
 };
 
 /** What capturing and recording a PayPal order needs: an op's context, or the alarm's. */
@@ -416,10 +419,14 @@ async function captureForInvoice(
       { code: "payment_in_progress" },
     );
   }
-  if (!order.captures.some((c) => c.status === "PENDING"))
+  const held = order.captures.find((c) => c.status === "PENDING");
+  if (held) updateOrderNote(ctx, invoiceSourceId, orderId, { captureId: held.id });
+  else if (!missesHeldCapture(note, order))
     updateOrderNote(ctx, invoiceSourceId, orderId, { capturing: false });
   if (order.customId && order.customId !== invoiceSourceId)
     throw new OpError(409, "This PayPal payment isn't for this invoice.");
+  // An older note has no saved capture id: PayPal's pending capture is then the held one.
+  const heldId = note.captureId ?? held?.id;
   let recorded = 0;
   let pending = false;
   let capturedMinor = 0;
@@ -428,13 +435,21 @@ async function captureForInvoice(
       capturedMinor += capture.amountMinor;
       if (recordPayPalCapture(ctx, { ...capture, orderId: capture.orderId ?? orderId })) recorded++;
     } else if (capture.status === "PENDING") pending = true;
-    else if (capture.status === "DECLINED" || capture.status === "FAILED")
-      // PayPal took no money: listed under Online Payments → Declined (#1545).
-      recordPayPalDecline(ctx, inv, note, orderId, capture.id, capture.status, null);
+    else if (capture.status === "DECLINED" || capture.status === "FAILED") {
+      // PayPal took no money: listed under Online Payments → Declined (#1545). One it held as
+      // pending first is also told to the owner (#1547), and then no other capture's refusal counts.
+      if (!heldId) recordPayPalDecline(ctx, inv, note, orderId, capture.id, capture.status, null);
+      else if (heldId === capture.id)
+        refusePendingCapture(ctx, inv, note, capture.id, capture.status);
+    }
   }
+  // Still waiting on the held capture when PayPal's answer leaves it out and shows nothing paid.
+  const waiting =
+    recorded === 0 && (pending || (capturedMinor === 0 && missesHeldCapture(note, order)));
   return {
     ok: true as const,
-    status: pending && recorded === 0 ? "pending" : order.captures.length ? "paid" : "ignored",
+    // "paid" only for a completed capture, never for a refused one.
+    status: waiting ? "pending" : capturedMinor > 0 ? "paid" : "ignored",
     recorded,
     ...(capturedMinor > 0
       ? {
@@ -443,6 +458,11 @@ async function captureForInvoice(
         }
       : {}),
   };
+}
+
+/** PayPal's answer says nothing about the capture known to be pending. */
+function missesHeldCapture(note: OrderNote, order: PayPalOrder): boolean {
+  return Boolean(note.captureId) && !order.captures.some((c) => c.id === note.captureId);
 }
 
 /** A PayPal payment that was declined, listed under Online Payments → Declined (#1545). */
@@ -456,22 +476,99 @@ function recordPayPalDecline(
   message: string | null,
 ) {
   const currency = (inv.currencyCode || getBusinessProfile(ctx.db).currency).toUpperCase();
+  // PayPal's amounts are in hundredths: the charge the client tried, tip included.
+  const amountMinor = currencyMinor(formatMinor(note.chargeMinor), currency);
+  const reason = paypalDeclineReason(issue, message);
   recordDeclinedCharge(ctx.db, {
     gateway: "PayPal",
     attemptId,
     chargeId: orderId,
     currency,
-    // PayPal's amounts are in hundredths: the charge the client tried, tip included.
-    invoices: [
-      {
-        invoiceSourceId: inv.sourceId,
-        amountMinor: currencyMinor(formatMinor(note.chargeMinor), currency),
-      },
-    ],
-    reason: paypalDeclineReason(issue, message),
+    invoices: [{ invoiceSourceId: inv.sourceId, amountMinor }],
+    reason,
     code: issue,
     kind: "paypal",
   });
+  return { currency, amountMinor, reason };
+}
+
+/**
+ * A held capture PayPal refused (#1547): listed under Declined, its order finished and the owner
+ * told. Once per capture, never for one recorded as paid, and without using up a payment marker.
+ */
+function refusePendingCapture(
+  ctx: PayPalRecorder,
+  inv: InvoiceRow,
+  note: OrderNote,
+  captureId: string,
+  issue: string,
+): boolean {
+  return inTransaction(ctx.db, () => {
+    const paid = ctx.sqlite
+      .prepare("SELECT 1 AS x FROM stripe_events WHERE id = ?")
+      .get(`paypal:capture:${captureId}`);
+    if (paid || orderRecorded(ctx, note.id)) return false;
+    const once = `paypal:declined:${captureId}`;
+    if (!recordStripeEventOnce(ctx.sqlite, once, "PAYMENT.CAPTURE.DECLINED")) return false;
+    const declined = recordPayPalDecline(ctx, inv, note, note.id, captureId, issue, null);
+    updateOrderNote(ctx, inv.sourceId, note.id, { capturing: false, settled: true });
+    ctx.services.recordEvent("invoice.online_payment_declined", "paypal", {
+      invoiceSourceId: inv.sourceId,
+      invoiceNumber: inv.invoiceNumber,
+      clientSourceId: inv.clientSourceId,
+      organization: inv.organization,
+      amount: formatCurrencyMinor(declined.amountMinor, declined.currency),
+      currencyCode: declined.currency,
+      message: declined.reason,
+      // Notification emails tell attempts apart by this.
+      paymentIntentId: `paypal:${captureId}`,
+      code: issue,
+    });
+    return true;
+  });
+}
+
+/**
+ * PAYMENT.CAPTURE.DECLINED, or DENIED (the older name). Matched to this invoice's order by the order
+ * id, else by the pending capture's id. Anything unmatched is ignored.
+ */
+async function refusedCaptureEvent(
+  ctx: OpContext,
+  paypal: PayPalConfig,
+  resource: Record<string, any>,
+) {
+  const ignored = { ok: true as const, ignored: true };
+  const capture = parsePayPalCapture(resource);
+  // The older event may carry no status.
+  if (!capture || !["", "DECLINED", "DENIED", "FAILED"].includes(capture.status)) return ignored;
+  const inv = invoiceOfCapture(ctx, capture);
+  if (!inv) return ignored;
+  const note = paypalOrdersOf(inv).find((o) =>
+    capture.orderId ? o.id === capture.orderId : o.captureId === capture.id,
+  );
+  if (!note || (note.captureId && note.captureId !== capture.id)) return ignored;
+  if (!note.captureId) {
+    // An older note without the capture id: PayPal must show this capture on this order, refused.
+    const order = await getPayPalOrder(paypal, note.id).catch((err) => {
+      if (err instanceof PayPalError && err.status === 404) return null;
+      throw paypalFailure(err);
+    });
+    if (!order) return ignored;
+    const status = order.captures.find((c) => c.id === capture.id)?.status;
+    if (status === "PENDING")
+      throw new OpError(503, "PayPal still shows this payment as pending. Try again later.");
+    if (status !== "DECLINED" && status !== "FAILED") return ignored;
+    // Another capture still pending on the order is the one holding it.
+    if (order.captures.some((c) => c.status === "PENDING")) return ignored;
+  }
+  const reason = stringOrNull(resource.status_details?.reason);
+  const issue = isPayPalDeclineIssue(reason)
+    ? reason!
+    : capture.status === "FAILED"
+      ? "FAILED"
+      : "DECLINED";
+  const listed = refusePendingCapture(ctx, inv, note, capture.id, issue);
+  return { ok: true as const, ...(listed ? {} : { duplicate: true }) };
 }
 
 /** PayPal answered no (not its own error, a conflict or rate limiting, which say nothing). */
@@ -715,6 +812,7 @@ export async function reconcilePayPalOrder(
     // Captured (by the return page or the webhook) without being recorded here.
     let recorded = 0;
     let pending = false;
+    const heldId = note.captureId ?? order.captures.find((c) => c.status === "PENDING")?.id;
     for (const capture of order.captures) {
       if (capture.status === "COMPLETED") {
         const ok = recordPayPalCapture(ctx, {
@@ -723,7 +821,19 @@ export async function reconcilePayPalOrder(
           orderId: capture.orderId ?? note.id,
         });
         if (ok) recorded++;
-      } else if (capture.status === "PENDING") pending = true;
+      } else if (capture.status === "PENDING") {
+        pending = true;
+        if (!note.capturing || note.captureId !== capture.id)
+          updateOrderNote(ctx, invoiceSourceId, note.id, {
+            capturing: true,
+            captureId: capture.id,
+          });
+      } else if (
+        (capture.status === "DECLINED" || capture.status === "FAILED") &&
+        // Only one that was held: an immediate refusal is dealt with where it was captured.
+        (heldId ? heldId === capture.id : note.capturing)
+      )
+        refusePendingCapture(ctx, inv, note, capture.id, capture.status);
     }
     if (recorded > 0)
       ctx.services.recordEvent("paypal.order_reconciled", "paypal-reconcile", {
@@ -731,10 +841,7 @@ export async function reconcilePayPalOrder(
         orderId: note.id,
         status: "paid",
       });
-    if (pending) {
-      if (!note.capturing) updateOrderNote(ctx, invoiceSourceId, note.id, { capturing: true });
-      return later();
-    }
+    if (pending || (recorded === 0 && missesHeldCapture(note, order))) return later();
     settle();
     return recorded > 0 ? "recorded" : "settled";
   }
@@ -950,6 +1057,8 @@ async function handleWebhookEvent(
     const recorded = recordPayPalCapture(ctx, capture);
     return { ok: true as const, ...(recorded ? {} : { duplicate: true }) };
   }
+  if (type === "PAYMENT.CAPTURE.DECLINED" || type === "PAYMENT.CAPTURE.DENIED")
+    return refusedCaptureEvent(ctx, paypal, resource);
   if (
     type === "PAYMENT.CAPTURE.REFUNDED" ||
     type === "PAYMENT.CAPTURE.REVERSED" ||
