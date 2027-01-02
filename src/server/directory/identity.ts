@@ -23,6 +23,7 @@ import {
   activateInvitedMember,
   getPrimaryBusiness,
   getTeamMemberByUserId,
+  inviteAgain,
   listTeamMembers,
   touchLastLogin,
   updateTeamMemberRecord,
@@ -32,7 +33,7 @@ import type { AppServices } from "../app-context";
 import { PASSKEY_SIGN_IN_PATH } from "../auth/handler";
 import type { SerializedRequest, SerializedResponse } from "../auth/handler";
 import { BUSINESS_COOKIE } from "../business-id";
-import { getMeta, SESSION_COOKIE_NAME } from "../services/auth-store";
+import { getMeta, SESSION_COOKIE_NAME, setMeta } from "../services/auth-store";
 import { getBusinessProfile } from "../settings-store";
 import type { IdentityProfile, TokenPurpose } from "../services/auth-store";
 import { setBusinessContext } from "../business-context";
@@ -56,6 +57,9 @@ export const DIRECTORY_DO_NAME = "directory";
 
 /** How long sessions and tokens made by the previous version are looked for in the old tables. */
 export const LATE_CREDENTIAL_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Which of the sign-ins that backup files replaced these books go with (returnSignIns). */
+const SIGN_INS_KEY = "sign_ins";
 
 /** Rows per RPC while copying (Workers RPC carries at most 32 MiB). */
 const IMPORT_PAGE_ROWS = 200;
@@ -135,6 +139,8 @@ export type Registration = {
   identityImportedAt: string;
   /** Rows copied and skipped by this start's copy (null when the copy was done before). */
   imported: { added: number; skipped: number } | null;
+  /** What the directory keeps for these books since a restore (keepRestore), or null. */
+  restoreId: string | null;
 };
 
 /**
@@ -155,6 +161,7 @@ export async function registerWithDirectory(deps: Deps): Promise<Registration> {
       businessId: reg.businessId,
       identityImportedAt: reg.identityImportedAt,
       imported: null,
+      restoreId: reg.restoreId,
     };
   }
   const imported = { added: 0, skipped: 0 };
@@ -174,7 +181,12 @@ export async function registerWithDirectory(deps: Deps): Promise<Registration> {
     console.log(
       `[${APP_NAME}] Copied sign-in data to the directory: ${imported.added} rows${imported.skipped ? `, ${imported.skipped} already there or skipped` : ""}.`,
     );
-  return { businessId: reg.businessId, identityImportedAt: done.identityImportedAt, imported };
+  return {
+    businessId: reg.businessId,
+    identityImportedAt: done.identityImportedAt,
+    imported,
+    restoreId: reg.restoreId,
+  };
 }
 
 /**
@@ -313,12 +325,13 @@ export async function pushRestoredIdentity(
   // later as credentials made after the copy (authenticate), for anyone the file lists.
   for (const table of ["auth_session", "auth_api_tokens"])
     if (tableExists(sqlite, table)) sqlite.prepare(`DELETE FROM "${table}"`).run();
-  await deps.directory.replaceMembers(
+  const signIns = await deps.directory.replaceMembers(
     deps.businessId,
     rows,
     memberIds(deps.db),
     inactiveMemberIds(deps.db),
   );
+  setMeta(sqlite, SIGN_INS_KEY, signIns);
   const active = listTeamMembers(deps.db)
     .filter((m) => m.status === "Active")
     .map((m) => m.userSourceId);
@@ -560,6 +573,16 @@ export function createIdentity(deps: Deps) {
     },
     async afterRestore() {
       return pushRestoredIdentity({ ...deps, businessId: await businessId() });
+    },
+    /** After these books went back: their members' sign-ins, if a backup file replaced them since. */
+    async returnSignIns() {
+      const gone = await dir.returnSignIns(
+        await businessId(),
+        getMeta(deps.sqlite, SIGN_INS_KEY) ?? "",
+        memberIds(deps.db),
+        inactiveMemberIds(deps.db),
+      );
+      for (const person of gone) inviteAgain(deps.db, person);
     },
     getOidcConfig: () => dir.getOidcConfig(),
     getOidcPublicStatus: () => dir.getOidcPublicStatus(),

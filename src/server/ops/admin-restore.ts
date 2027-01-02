@@ -23,6 +23,14 @@ import type { BackupStatement, Row } from "../../scripts/lib/backup-file";
 import type { AppServices } from "../app-context";
 import { clearMerchantModelCache } from "../services/banking-service";
 import { appTables, BACKUP_EXCLUDED_TABLES, backupRowWhere, RESTORE_TABLE_PREFIX } from "./admin";
+import {
+  applySendingLog,
+  billingWaitsSince,
+  earlierFile,
+  replacingBooks,
+  takeSendingLog,
+} from "../backups/sending-log";
+import type { Books } from "../backups/sending-log";
 import { defineOp, OpError } from "./types";
 
 /** Durable Object SQLite allows at most 100 bound parameters per statement. */
@@ -176,8 +184,10 @@ export const restore = defineOp({
   access: "admin",
   input: RestoreInput,
   run: async ({ sqlite, services }, input) => {
-    const result = runRestore(sqlite, input);
-    if (input.step !== "commit") return result;
+    if (input.step !== "commit") return runRestore(services, input);
+    const result = await replacingBooks(sqlite, services.alarmDone, () =>
+      runRestore(services, input),
+    );
     const { membersWithoutPassword } = await forgetRestoredCaches(services);
     return { ...result, membersWithoutPassword };
   },
@@ -197,7 +207,7 @@ export async function forgetRestoredCaches(
 }
 
 /** One step of a restore (also Settings → Backups, src/server/ops/backups.ts). */
-export function runRestore(sqlite: SqliteDatabase, input: RestoreInput) {
+export function runRestore({ db, sqlite }: Books, input: RestoreInput) {
   if (input.step === "abort") {
     dropStaging(sqlite);
     return { ok: true as const, step: input.step };
@@ -282,6 +292,8 @@ export function runRestore(sqlite: SqliteDatabase, input: RestoreInput) {
   const inserts = order.flatMap((name) => byName.get(name) ?? []);
   let rows = 0;
   let migrated: string[] = [];
+  const earlier = earlierFile(sqlite, stagingTable);
+  const log = takeSendingLog({ db, sqlite }, earlier.at);
   try {
     sqlite.transaction(() => {
       // Rows a backup leaves out (backupRowWhere) are kept, and never taken from the backup.
@@ -301,6 +313,7 @@ export function runRestore(sqlite: SqliteDatabase, input: RestoreInput) {
       // shape (a later start-up would otherwise migrate rows saved since, a second time). Migrations
       // are safe to re-run on the current schema; if one fails, the whole restore rolls back.
       migrated = migrateDatabase(sqlite, { transaction: false });
+      applySendingLog({ db, sqlite }, log, earlier);
       dropStaging(sqlite);
     })();
   } catch (err) {
@@ -310,7 +323,15 @@ export function runRestore(sqlite: SqliteDatabase, input: RestoreInput) {
       `Restore failed and was rolled back (nothing was changed): ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  return { ok: true as const, step: input.step, tables: plan.length, rows, migrated };
+  return {
+    ok: true as const,
+    step: input.step,
+    tables: plan.length,
+    rows,
+    migrated,
+    /** Automatic billing waits until the owner turns it on (../backups/sending-log.ts). */
+    billingWaits: billingWaitsSince(sqlite) !== null,
+  };
 }
 
 /** Rows staged per transaction while streaming a backup directly inside the Durable Object. */
@@ -331,7 +352,7 @@ function streamRowBytes(row: Row): number {
 /**
  * Stages a backup directly from a stream of parsed SQL statements into `_restore_t_<table>`
  * staging tables (never touching live tables), then finalizes `_restore_state` so the caller can
- * save a restore point and commit through `runRestore(sqlite, { step: "commit", restoreId })`.
+ * save a restore point and commit through `runRestore(books, { step: "commit", restoreId })`.
  */
 export function createStreamingRestore(sqlite: SqliteDatabase) {
   const known = new Set(appTables(sqlite));

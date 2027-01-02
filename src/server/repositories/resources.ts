@@ -24,7 +24,7 @@ import {
   isKnownCurrency,
   unknownCurrencyMessage,
 } from "../../shared/currencies";
-import { paymentInProgress } from "../payments/saved-cards";
+import { paidBeforeRestore, paymentInProgress } from "../payments/saved-cards";
 import { onlineIncome } from "../payments/charge-income";
 import { and, asc, desc, eq, getTableName, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { SQL, SQLWrapper } from "drizzle-orm";
@@ -2346,6 +2346,7 @@ function formatInvoiceRow(
         }
       : {}),
     paymentPending: paymentInProgress(inv),
+    paidBeforeRestore: paidBeforeRestore(inv),
     projectSourceId:
       projectRef !== undefined && projectRef !== null && projectRef !== "" && projectRef !== 0
         ? String(projectRef)
@@ -6155,6 +6156,8 @@ export function recomputeInvoiceBalances(
   const raw: Record<string, unknown> = { ...prevRaw };
   if (keepDraftMarker) raw[DRAFT_UNTIL_PAID] = true;
   else delete raw[DRAFT_UNTIL_PAID];
+  // Recorded again: from here on it's an invoice like any other.
+  if (paidAmount >= Number(raw.paid_before_restore ?? 0)) delete raw.paid_before_restore;
   const updatedTs = fbTimestamp();
   raw.amount = moneyObj(totalAmount, currency);
   raw.paid = moneyObj(paidAmount, currency);
@@ -6572,6 +6575,8 @@ export function recomputeCreditNoteBalance(
   const remainingAmount = round2(Math.max(0, totalCredit - usedAmount), currency);
 
   const raw = isRecord(cn.rawJson) ? { ...cn.rawJson } : {};
+  // Used again: from here on it's a credit like any other.
+  if (usedAmount >= Number(raw.used_before_restore ?? 0)) delete raw.used_before_restore;
   if (checkDates && usedAmount > 0) availableOverpayment(db, cn, creditPays, currency);
   raw.amount = moneyObj(totalCredit, currency);
   raw.paid = moneyObj(remainingAmount, currency);
@@ -7696,6 +7701,7 @@ function releaseTimeEntries(db: DatabaseClient, ids: string[]): Set<string> {
     const raw = isRecord(te.rawJson) ? { ...te.rawJson } : {};
     raw.billed = false;
     raw.invoice_id = null;
+    delete raw.billed_before_restore;
     const projectClient = te.projectSourceId
       ? (db
           .select({ client: projects.clientSourceId })
@@ -9153,7 +9159,7 @@ function releaseInvoicedExpenses(
     .where(eq(expenses.invoiceSourceId, invoiceSourceId))
     .all()) {
     if (!which(exp.sourceId)) continue;
-    const raw = isRecord(exp.rawJson) ? exp.rawJson : {};
+    const { billed_before_restore: _held, ...raw } = isRecord(exp.rawJson) ? exp.rawJson : {};
     const status = exp.billable ? 1 : 0;
     db.update(expenses)
       .set({ status, invoiceSourceId: null, rawJson: { ...raw, status, invoiceid: null } })
@@ -16357,6 +16363,10 @@ function generateInvoiceFromTime(
   const clientOf = (te: { clientSourceId: string | null; projectSourceId: string | null }) =>
     te.clientSourceId ?? rates.project(te.projectSourceId)?.clientSourceId ?? null;
 
+  // A recurring template's unbilled time and expenses line (unbilledTimeLinesForClient) only pulls
+  // what is there to bill without review: logged time, never a flat price with no time (#313), and
+  // a project it can't price is left out rather than stopping all of the client's time.
+  const unbilledLine = body.preview === true && body.unbilledLine === true;
   const allTe = db
     .select()
     .from(timeEntries)
@@ -16365,7 +16375,12 @@ function generateInvoiceFromTime(
   // Only time that can be billed: not billed already (never twice), billable, logged (not a running
   // timer). This applies to explicit ids too.
   const billable = (t: (typeof allTe)[number]) =>
-    !t.billed && t.billable !== false && !t.activeTimer && num(t.duration) > 0;
+    !t.billed &&
+    t.billable !== false &&
+    !t.activeTimer &&
+    num(t.duration) > 0 &&
+    // Billed before the books were restored (src/server/backups/sending-log.ts): only staff can again.
+    !(unbilledLine && isRecord(t.rawJson) && t.rawJson.billed_before_restore);
   const selected =
     targetIds.length > 0
       ? allTe.filter((t) => targetIds.includes(t.sourceId) && billable(t))
@@ -16403,10 +16418,6 @@ function generateInvoiceFromTime(
   if (projectFilter && !filterProject) return { ok: false, error: "Project not found" };
   if (filterProject && isFlatRateProject(filterProject) && targetIds.length === 0)
     flatIds.add(filterProject.sourceId);
-  // A recurring template's unbilled time and expenses line (unbilledTimeLinesForClient) only pulls
-  // what is there to bill without review: logged time, never a flat price with no time (#313), and
-  // a project it can't price is left out rather than stopping all of the client's time.
-  const unbilledLine = body.preview === true && body.unbilledLine === true;
   // A client's flat-rate projects with no unbilled time (or the ones picked in projectSourceIds) bill
   // their price too, as one invoiced from its own page does (#242).
   if (targetIds.length === 0 && !projectFilter && (clientFilter || projectSet) && !unbilledLine) {
@@ -18307,6 +18318,12 @@ function executeSyncResourceAction(
         resource === "creditNotes" ? sourceId : str(body.creditNoteSourceId ?? body.creditid);
 
       let availableMinor: number | undefined;
+      // What went toward invoices that a restore took away (src/server/backups/sending-log.ts): only
+      // a person applies that part again.
+      const usedBefore = (cn: Pick<typeof creditNotes.$inferSelect, "rawJson">) =>
+        options.allowDraftInvoice && isRecord(cn.rawJson)
+          ? toMinor(num(cn.rawJson.used_before_restore), 3)
+          : 0;
       if (!creditNoteSourceId && inv.clientSourceId) {
         const issueDate = options.allowDraftInvoice && str(body.date);
         const availableCredit = db
@@ -18327,17 +18344,20 @@ function executeSyncResourceAction(
                 (inv.currencyCode || baseCurrency).toUpperCase()
             )
               return false;
-            if (!issueDate) return true;
-            if (cn.date && cn.date.slice(0, 10) > issueDate) return false;
-            availableMinor = overpaymentInvoiceSourceId(cn)
-              ? availableOverpayment(
-                  db,
-                  cn,
-                  creditPayments(db, cn),
-                  cn.currencyCode || baseCurrency,
-                  issueDate,
-                )
-              : undefined;
+            if (issueDate && cn.date && cn.date.slice(0, 10) > issueDate) return false;
+            availableMinor =
+              issueDate && overpaymentInvoiceSourceId(cn)
+                ? availableOverpayment(
+                    db,
+                    cn,
+                    creditPayments(db, cn),
+                    cn.currencyCode || baseCurrency,
+                    issueDate,
+                  )
+                : undefined;
+            const held = usedBefore(cn) - toMinor(num(cn.paidAmount), 3);
+            if (held > 0)
+              availableMinor = (availableMinor ?? creditUsage(db, cn).remainingMinor) - held;
             return availableMinor === undefined || availableMinor > 0;
           });
         creditNoteSourceId = availableCredit?.sourceId ?? null;
@@ -18423,6 +18443,17 @@ function executeSyncResourceAction(
       if (!isRealIsoDate(applyDate))
         throw httpError(400, "Enter the date the credit is applied as YYYY-MM-DD");
 
+      const before = usedBefore(cn);
+      if (before)
+        db.update(creditNotes)
+          .set({
+            rawJson: {
+              ...(cn.rawJson as Record<string, unknown>),
+              used_before_restore: fmt2(fromMinor(before, 3) + applyAmount, applyCurrency),
+            },
+          })
+          .where(eq(creditNotes.sourceId, cn.sourceId))
+          .run();
       const payment = createTypedResource(db, "payments", {
         invoiceSourceId: inv.sourceId,
         clientSourceId: links.clientSourceId,

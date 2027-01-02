@@ -112,7 +112,7 @@ import {
   RefundPaymentModal,
   useCanRefundPayments,
 } from "../components/refund-payment-modal";
-import { AutoPayBar, PayPalHoldBar } from "./saved-card";
+import { AutoPayBar, PaidBeforeRestoreBar, PayPalHoldBar } from "./saved-card";
 import {
   ChargeCardMenuItem,
   ChargeCardModal,
@@ -2065,6 +2065,12 @@ export function InvoiceDetailPage() {
               currency={inv.currencyCode ?? defaultCurrency()}
             />
             <PayPalHoldBar invoiceSourceId={inv.sourceId} />
+            {inv.paidBeforeRestore ? (
+              <PaidBeforeRestoreBar
+                invoiceSourceId={inv.sourceId}
+                missing={money(Number(inv.paidBeforeRestore) - amountPaid, currency)}
+              />
+            ) : null}
           </>
         )}
 

@@ -11,6 +11,7 @@
  */
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
+import type { SqliteDatabase } from "../../db/d1-adapter";
 import { creditNotes, estimates, invoices } from "../../db/schema";
 
 export type NumberedDocument = "invoices" | "estimates";
@@ -72,6 +73,62 @@ export function incrementDocumentNumber(value: string): string {
   return `${parts.prefix}${next}${parts.suffix}`;
 }
 
+/** In app_meta, by kind: numbers of documents that a restore took away and clients may have (a JSON list). */
+export const LOST_NUMBERS = "lost_document_numbers:";
+
+function lostNumbers(db: DatabaseClient, kind: string): string[] {
+  const row = db.get<{ value: string }>(
+    sql`SELECT value FROM app_meta WHERE key = ${`${LOST_NUMBERS}${kind}`}`,
+  );
+  return row ? (JSON.parse(row.value) as string[]) : [];
+}
+
+const NUMBERED = {
+  invoices: "SELECT invoice_number AS number, source_id, id FROM invoices",
+  estimates: "SELECT estimate_number AS number, source_id, id FROM estimates",
+  creditNotes: "SELECT credit_number AS number, source_id, id FROM credit_notes",
+};
+
+/**
+ * The highest number of each shape (prefix and suffix) these books or `others` have given a document
+ * of each kind, deleted ones included; the shape used last comes last.
+ */
+export function highestNumbers(
+  sqlite: SqliteDatabase,
+  others: Array<Record<string, string[]>> = [],
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [kind, select] of Object.entries(NUMBERED)) {
+    const lost = sqlite
+      .prepare("SELECT value FROM app_meta WHERE key = ?")
+      .get(`${LOST_NUMBERS}${kind}`) as { value: string } | undefined;
+    const highest = new Map<string, { digits: string; number: string }>();
+    for (const number of [
+      ...(lost ? (JSON.parse(lost.value) as string[]) : []),
+      ...(
+        sqlite.prepare(`${select} ORDER BY CAST(source_id AS INTEGER), id`).all() as Array<{
+          number: string | null;
+        }>
+      ).map((r) => r.number ?? ""),
+      ...others.flatMap((o) => o[kind] ?? []),
+    ]) {
+      const parts = splitDocumentNumber(number.trim());
+      if (!parts) continue;
+      const shape = JSON.stringify([parts.prefix, parts.suffix]);
+      const before = highest.get(shape);
+      highest.delete(shape);
+      highest.set(
+        shape,
+        before && BigInt(before.digits) >= BigInt(parts.digits)
+          ? before
+          : { digits: parts.digits, number: number.trim() },
+      );
+    }
+    out[kind] = [...highest.values()].map((h) => h.number);
+  }
+  return out;
+}
+
 /** Whether `number` is used by another document of its kind, archived and deleted ones included. */
 export function documentNumberInUse(
   db: DatabaseClient,
@@ -122,7 +179,9 @@ export function nextDocumentNumber(
     .orderBy(sql`cast(${c.sourceId} as integer) desc`, desc(c.id))
     .limit(1)
     .get()?.number;
-  const parts = (last ? splitDocumentNumber(last.trim()) : null) ?? {
+  // Numbers clients may have, on documents that a restore took away (src/server/backups).
+  const lost = lostNumbers(db, kind).flatMap((number) => splitDocumentNumber(number) ?? []);
+  const parts = (last ? splitDocumentNumber(last.trim()) : lost.at(-1)) ?? {
     prefix: "",
     digits: "0".padStart(DEFAULT_WIDTH, "0"),
     suffix: "",
@@ -148,8 +207,10 @@ export function nextDocumentNumber(
     .where(and(...conditions))
     .get();
   const max = Number(row?.max ?? 0);
-  const highest = Number.isSafeInteger(max) && max > 0 ? BigInt(max) : 0n;
-  const base = highest > BigInt(digits) ? highest : BigInt(digits);
+  const base = [
+    Number.isSafeInteger(max) ? BigInt(max) : 0n,
+    ...lost.filter((n) => n.prefix === prefix && n.suffix === suffix).map((n) => BigInt(n.digits)),
+  ].reduce((a, b) => (a > b ? a : b), BigInt(digits));
   let candidate = `${prefix}${(base + 1n).toString().padStart(digits.length, "0")}${suffix}`;
   // Rarely needed (a number longer than an integer, or one of another shape in the way).
   for (let i = 0; i < 100 && documentNumberInUse(db, kind, candidate); i++)

@@ -529,6 +529,46 @@ export function AutoPayBar({
   );
 }
 
+/** An invoice that had more paid before the books were restored (src/server/backups/sending-log.ts). */
+export function PaidBeforeRestoreBar({
+  invoiceSourceId,
+  missing,
+}: {
+  invoiceSourceId: string;
+  /** What was paid and isn't recorded here any more, formatted. */
+  missing: string;
+}) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const can = useCanRequest();
+  const [busy, setBusy] = useState(false);
+  const path = "/api/backups/not-paid";
+  const notPaid = async () => {
+    setBusy(true);
+    try {
+      await apiSend(path, "POST", { invoiceSourceId });
+      await qc.invalidateQueries({ queryKey: ["resource", "invoices", invoiceSourceId] });
+    } catch (err) {
+      toast(errorMessage(err, "Couldn't change the invoice"), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="saved-card-bar" role="status" style={{ marginBottom: 14 }}>
+      <span>
+        A payment of {missing} on this invoice is gone since these books were restored. Add it
+        again. Until then the client isn't reminded or charged, and can't pay it online.
+      </span>
+      {can("POST", path) ? (
+        <button type="button" className="btn sm" onClick={notPaid} disabled={busy}>
+          It wasn't paid
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * A PayPal payment whose capture answer was lost holds the invoice until PayPal says what happened
  * (#659). BosBooks asks PayPal again itself; if PayPal was removed from Settings it can't, so owners

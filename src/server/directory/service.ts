@@ -264,6 +264,95 @@ function insertRow(sqlite: SqliteDatabase, table: string, row: Record<string, un
     .run(...columns.map((c) => row[c] as never));
 }
 
+/** All a person signs in to a business with, as the rows of the tables it's in. */
+type SignIn = Record<
+  | "user"
+  | "password"
+  | "twoFactor"
+  | "auth_passkey"
+  | "oidc_links"
+  | "auth_api_tokens"
+  /** Their membership, when they've joined: active or not. */
+  | "member",
+  Array<Record<string, unknown>>
+>;
+type SignIns = Record<string, SignIn>;
+const NO_SIGN_IN: SignIn = {
+  user: [],
+  password: [],
+  twoFactor: [],
+  auth_passkey: [],
+  oidc_links: [],
+  auth_api_tokens: [],
+  member: [],
+};
+
+/** What makes a row another one: using a token or a passkey changes nothing about it. */
+const looks = (r: Record<string, unknown>) =>
+  JSON.stringify([
+    r.id,
+    r.password,
+    r.secret,
+    r.enabled,
+    r.issuer,
+    r.subject,
+    r.status,
+    Boolean(r.revoked_at),
+  ]);
+const sameRows = (a: SignIn[keyof SignIn], b: SignIn[keyof SignIn]) =>
+  a.map(looks).sort().join() === b.map(looks).sort().join();
+const same = (a: SignIn, b: SignIn) =>
+  (Object.keys(NO_SIGN_IN) as Array<keyof SignIn>).every((part) => sameRows(a[part], b[part]));
+
+type Change<T> = { before: T; after: T };
+/** What `now` was before `changes` (newest first), or before what someone changed since any of them. */
+function undone<T>(now: T, changes: Array<Change<T>>, equal: (a: T, b: T) => boolean): T {
+  let value = now;
+  for (const { before, after } of changes) {
+    if (!equal(value, after)) break;
+    value = before;
+  }
+  return value;
+}
+
+/** Each part of a sign-in on its own, and each token, passkey and link. */
+function withoutChanges(now: SignIn, changes: Array<Change<SignIn>>): SignIn {
+  const whole = (part: keyof SignIn) =>
+    undone(
+      now[part],
+      changes.map(({ before, after }) => ({ before: before[part], after: after[part] })),
+      sameRows,
+    );
+  const each = (part: keyof SignIn) => {
+    const row = (one: SignIn, key: string) => one[part].find((r) => looks(r) === key);
+    const all = [now, ...changes.flatMap(({ before, after }) => [before, after])];
+    return [...new Set(all.flatMap((one) => one[part].map(looks)))]
+      .map((key) =>
+        undone(
+          row(now, key),
+          changes.map(({ before, after }) => ({
+            before: row(before, key),
+            after: row(after, key),
+          })),
+          (a, b) => !a === !b,
+        ),
+      )
+      .filter((r) => r !== undefined);
+  };
+  return {
+    user: now.user.length ? now.user : whole("user"),
+    password: whole("password"),
+    twoFactor: whole("twoFactor"),
+    auth_passkey: each("auth_passkey"),
+    oidc_links: each("oidc_links"),
+    auth_api_tokens: each("auth_api_tokens"),
+    member: whole("member"),
+  };
+}
+
+/** The books can go back 30 days, and no further. */
+const REPLACED_SIGN_INS_MS = 31 * 86_400_000;
+
 export class DirectoryService {
   readonly db: DatabaseClient;
   readonly sqlite: SqliteDatabase;
@@ -295,7 +384,13 @@ export class DirectoryService {
   registerBusiness(
     doName: string,
     name: string,
-  ): { businessId: string; identityImportedAt: string | null; membersChecked: boolean } {
+  ): {
+    businessId: string;
+    identityImportedAt: string | null;
+    membersChecked: boolean;
+    /** Its books were put back and don't have what keepRestore keeps for them yet. */
+    restoreId: string | null;
+  } {
     const existing = this.sqlite
       .prepare("SELECT id, name, identity_imported_at FROM businesses WHERE do_name = ?")
       .get(doName) as { id: string; name: string; identity_imported_at: string | null } | undefined;
@@ -306,13 +401,40 @@ export class DirectoryService {
         businessId: existing.id,
         identityImportedAt: existing.identity_imported_at,
         membersChecked: getMeta(this.sqlite, membersCheckedKey(existing.id)) !== null,
+        restoreId: this.keptRestore(doName)?.id ?? null,
       };
     }
     const id = newBusinessId();
     this.sqlite
       .prepare("INSERT INTO businesses (id, do_name, name, created_at) VALUES (?, ?, ?, ?)")
       .run(id, doName, name, nowIso());
-    return { businessId: id, identityImportedAt: null, membersChecked: false };
+    return { businessId: id, identityImportedAt: null, membersChecked: false, restoreId: null };
+  }
+
+  /** Keeps what the Durable Object `doName` hands on to its own earlier books, which a restore can't touch here. */
+  keepRestore(doName: string, id: string, body: string): void {
+    this.sqlite.transaction(() => {
+      this.sqlite.prepare("DELETE FROM kept_restores WHERE do_name = ?").run(doName);
+      for (let part = 0; part === 0 || part * KEPT_PART < body.length; part++)
+        this.sqlite
+          .prepare(
+            "INSERT INTO kept_restores (do_name, part, restore_id, body) VALUES (?, ?, ?, ?)",
+          )
+          .run(doName, part, id, body.slice(part * KEPT_PART, (part + 1) * KEPT_PART));
+    })();
+  }
+
+  keptRestore(doName: string): { id: string; body: string } | null {
+    const parts = this.sqlite
+      .prepare("SELECT restore_id, body FROM kept_restores WHERE do_name = ? ORDER BY part")
+      .all(doName) as Array<{ restore_id: string; body: string }>;
+    return parts[0] ? { id: parts[0].restore_id, body: parts.map((p) => p.body).join("") } : null;
+  }
+
+  forgetRestore(doName: string, id: string): void {
+    this.sqlite
+      .prepare("DELETE FROM kept_restores WHERE do_name = ? AND restore_id = ?")
+      .run(doName, id);
   }
 
   /** A business's Durable Object name (a deleted one's too: it refuses for itself), or null. */
@@ -2454,13 +2576,27 @@ export class DirectoryService {
    * another business, or is only invited here, keeps all of their sign-in data as it is: password,
    * two-factor, sessions, and their access tokens here too. Whoever is suspended or archived in the
    * backup (`inactiveIds`) has no access afterwards; a member brought back since keeps their
-   * password and two-factor, for when they're brought back again.
+   * password and two-factor, for when they're brought back again. Returns what these sign-ins are
+   * called, for the books to note (returnSignIns).
    */
   replaceMembers(
     businessId: string,
     rows: IdentityRows,
     memberIds: string[],
     inactiveIds: string[] = [],
+  ): string {
+    const id = crypto.randomUUID();
+    this.changeSignIns(businessId, id, [], () =>
+      this.takeSignIns(businessId, rows, memberIds, inactiveIds),
+    );
+    return id;
+  }
+
+  private takeSignIns(
+    businessId: string,
+    rows: IdentityRows,
+    memberIds: string[],
+    inactiveIds: string[],
   ): void {
     const keep = new Set(memberIds);
     const activeHere = new Set(this.memberIds(businessId, "active"));
@@ -2548,6 +2684,200 @@ export class DirectoryService {
     for (const id of inactiveIds) this.cutAccess(businessId, id);
   }
 
+  /** How everyone in `people` signs in to the business now. */
+  private signIns(businessId: string, people: Iterable<string>): SignIns {
+    const rows = (sql: string, ...params: string[]) =>
+      this.sqlite.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+    return Object.fromEntries(
+      [...new Set(people)].map((id) => [
+        id,
+        {
+          user: rows("SELECT * FROM auth_user WHERE id = ?", id),
+          password: rows("SELECT * FROM auth_account WHERE user_id = ?", id),
+          // `enabled`: they finished setting it up.
+          twoFactor: rows(
+            "SELECT t.*, u.two_factor_enabled AS enabled FROM auth_two_factor t JOIN auth_user u ON u.id = t.user_id WHERE t.user_id = ?",
+            id,
+          ),
+          auth_passkey: rows("SELECT * FROM auth_passkey WHERE user_id = ?", id),
+          oidc_links: rows("SELECT * FROM oidc_links WHERE user_id = ?", id),
+          auth_api_tokens: rows(
+            "SELECT * FROM auth_api_tokens WHERE user_source_id = ? AND business_id = ?",
+            id,
+            businessId,
+          ),
+          member: rows(
+            "SELECT * FROM business_memberships WHERE user_id = ? AND business_id = ? AND status != 'invited'",
+            id,
+            businessId,
+          ),
+        },
+      ]),
+    );
+  }
+
+  /** Which sign-ins the business's books go with: "" until a backup file is restored. */
+  private signInsOf(businessId: string): string {
+    const row = this.sqlite
+      .prepare(
+        "SELECT to_id FROM replaced_sign_ins WHERE business_id = ? ORDER BY seq DESC LIMIT 1",
+      )
+      .get(businessId) as { to_id: string } | undefined;
+    return row?.to_id ?? "";
+  }
+
+  /** Runs `change`, which makes the books' sign-ins the ones called `to`, and keeps what it changed. */
+  private changeSignIns(
+    businessId: string,
+    to: string,
+    people: string[],
+    change: (before: SignIns) => void,
+  ): void {
+    this.sqlite.transaction(() => {
+      const from = this.signInsOf(businessId);
+      const before = this.signIns(businessId, [...people, ...this.memberIds(businessId)]);
+      change(before);
+      const after = this.signIns(businessId, [
+        ...Object.keys(before),
+        ...this.memberIds(businessId),
+      ]);
+      this.sqlite
+        .prepare(
+          "INSERT INTO replaced_sign_ins (business_id, from_id, to_id, replaced_at, body) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(businessId, from, to, nowIso(), JSON.stringify({ before, after }));
+    })();
+  }
+
+  /**
+   * The books went back, to when their sign-ins were `id`. What the backup files restored since
+   * changed about them is undone. What people changed themselves stays: a new password, or that
+   * someone was removed or a token revoked. Returns who of these books has no way in any more.
+   */
+  returnSignIns(
+    businessId: string,
+    id: string,
+    memberIds: string[],
+    inactiveIds: string[] = [],
+  ): string[] {
+    return this.sqlite.transaction(() => {
+      this.undoFiles(businessId, id, memberIds);
+      // Who works here is up to the books. Someone they don't know is back when they go forward again.
+      const set = this.sqlite.prepare(
+        "UPDATE business_memberships SET status = ? WHERE user_id = ? AND business_id = ? AND status = ?",
+      );
+      for (const person of this.memberIds(businessId))
+        if (memberIds.includes(person) && !inactiveIds.includes(person))
+          set.run("active", person, businessId, "inactive");
+        else set.run("inactive", person, businessId, "active");
+      const there = new Set(this.memberIds(businessId));
+      return memberIds.filter((person) => !there.has(person));
+    })();
+  }
+
+  private undoFiles(businessId: string, id: string, memberIds: string[]): void {
+    if (id === this.signInsOf(businessId)) return;
+    const changes: Array<Change<SignIns>> = [];
+    let found = false;
+    for (const row of this.sqlite
+      .prepare(
+        "SELECT from_id, body FROM replaced_sign_ins WHERE business_id = ? ORDER BY seq DESC",
+      )
+      .all(businessId) as Array<{ from_id: string; body: string | null }>) {
+      if (row.body === null) break;
+      changes.push(JSON.parse(row.body));
+      found = row.from_id === id;
+      if (found) break;
+    }
+    if (!found) return;
+    const people = changes.flatMap(({ before, after }) => [
+      ...Object.keys(before),
+      ...Object.keys(after),
+    ]);
+    this.changeSignIns(businessId, id, people, (now) => {
+      const back = Object.entries(now).map(
+        ([person, signIn]) =>
+          [
+            person,
+            withoutChanges(
+              signIn,
+              changes.map(({ before, after }) => ({
+                before: before[person] ?? NO_SIGN_IN,
+                after: after[person] ?? NO_SIGN_IN,
+              })),
+            ),
+          ] as const,
+      );
+      // The people in the books first: someone else may have the same address.
+      const known = back.filter(([person]) => memberIds.includes(person));
+      const wanted = [...known, ...back.filter(([person]) => !memberIds.includes(person))];
+      // First who goes: their address may be that of someone who comes back.
+      for (const [person, { member }] of wanted)
+        if (!member.length && now[person]!.member.length) this.removeMember(businessId, person);
+      const emails = known.flatMap(([, { user }]) => user.map((row) => row.email));
+      const gone = this.memberIds(businessId).filter(
+        (person) => !memberIds.includes(person) && emails.includes(this.loginEmailOf(person)),
+      );
+      for (const person of gone) this.removeMember(businessId, person);
+      const invitedElsewhere = this.idsInvitedElsewhere(businessId);
+      for (const other of this.inviteeIdsElsewhere(businessId)) invitedElsewhere.add(other);
+      for (const [person, signIn] of wanted) {
+        if (!signIn.member.length || gone.includes(person)) continue;
+        // Someone who's also in another business keeps their login as it is (replaceMembers).
+        const own =
+          this.otherMembershipCount(businessId, person) === 0 && !invitedElsewhere.has(person);
+        if (own) this.setLogin(person, now[person]!, signIn);
+        // Their address is someone else's login by now, or their login is gone: they're invited again.
+        if (!this.sqlite.prepare("SELECT 1 FROM auth_user WHERE id = ?").get(person)) continue;
+        this.replaceRows("auth_api_tokens", now[person]!.auth_api_tokens, signIn.auth_api_tokens);
+        // They may be invited meanwhile.
+        this.sqlite
+          .prepare("DELETE FROM business_memberships WHERE user_id = ? AND business_id = ?")
+          .run(person, businessId);
+        insertRow(this.sqlite, "business_memberships", signIn.member[0]!);
+      }
+    });
+  }
+
+  /** Gives a person another password, second factor, passkeys and links, and signs them out for it. */
+  private setLogin(person: string, now: SignIn, signIn: SignIn): void {
+    if (same(now, signIn)) return;
+    for (const table of [
+      "auth_session",
+      "oauth_access_token",
+      "oauth_refresh_token",
+      "oauth_consent",
+    ])
+      this.sqlite.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(person);
+    this.sqlite.prepare("DELETE FROM auth_tokens WHERE user_source_id = ?").run(person);
+    for (const row of signIn.user) insertRow(this.sqlite, "auth_user", row);
+    if (!this.sqlite.prepare("SELECT 1 FROM auth_user WHERE id = ?").get(person)) return;
+    this.sqlite
+      .prepare("UPDATE auth_user SET two_factor_enabled = ?, updated_at = ? WHERE id = ?")
+      .run(signIn.twoFactor.some((row) => row.enabled) ? 1 : 0, Date.now(), person);
+    this.replaceRows("auth_account", now.password, signIn.password);
+    this.replaceRows(
+      "auth_two_factor",
+      now.twoFactor,
+      signIn.twoFactor.map(({ enabled: _enabled, ...row }) => row),
+    );
+    this.replaceRows("auth_passkey", now.auth_passkey, signIn.auth_passkey);
+    this.replaceRows("oidc_links", now.oidc_links, signIn.oidc_links);
+  }
+
+  private replaceRows(
+    table: string,
+    now: Array<Record<string, unknown>>,
+    next: Array<Record<string, unknown>>,
+  ): void {
+    const keys = table === "oidc_links" ? ["issuer", "subject"] : ["id"];
+    for (const row of now)
+      this.sqlite
+        .prepare(`DELETE FROM ${table} WHERE ${keys.map((k) => `${k} = ?`).join(" AND ")}`)
+        .run(...keys.map((k) => row[k] as never));
+    for (const row of next) insertRow(this.sqlite, table, row);
+  }
+
   // -------------------------------------------------------------------------
   // The public demo (docs/demo.md): its own table, made on first use, so other installs have none
   // -------------------------------------------------------------------------
@@ -2589,6 +2919,11 @@ export class DirectoryService {
     const now = Date.now();
     this.sqlite.prepare("DELETE FROM oidc_states WHERE expires_at <= ?").run(now);
     this.sqlite.prepare("DELETE FROM oidc_finalize WHERE expires_at <= ?").run(now);
+    this.sqlite
+      .prepare(
+        "UPDATE replaced_sign_ins SET body = NULL WHERE body IS NOT NULL AND replaced_at < ?",
+      )
+      .run(new Date(now - REPLACED_SIGN_INS_MS).toISOString());
   }
 
   // -------------------------------------------------------------------------
@@ -3336,11 +3671,17 @@ export class DirectoryService {
 }
 
 /** The methods a business may call (Workers RPC: `FreshbosDirectoryDO.invoke`). */
+/** Characters in one row of kept_restores: under 2 MB whatever they are. */
+const KEPT_PART = 500_000;
+
 export const DIRECTORY_METHODS = [
   "registerBusiness",
   "resolveBusiness",
   "deletionOf",
   "businessOpened",
+  "keepRestore",
+  "keptRestore",
+  "forgetRestore",
   "whyNotDelete",
   "deleteBusiness",
   "restoreBusiness",
@@ -3416,6 +3757,7 @@ export const DIRECTORY_METHODS = [
   "verifyTwoFactorCode",
   "exportMembers",
   "replaceMembers",
+  "returnSignIns",
   "getSecurityAlertsCache",
   "setSecurityAlertsCache",
   "getOidcConfig",
