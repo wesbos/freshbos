@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as schema from "../../db/schema";
 import { deliverNotificationEmails } from "../notifications/notification-emails";
 import { runProfile } from "../recurring/recurring";
@@ -18,6 +18,15 @@ import {
   savedMethodForInvoice,
   storeSavedCard,
 } from "./saved-cards";
+
+// Recurring templates below start on 2027-01-01, and a new template's next issue date can't be
+// in the past: keep today before that whatever the real date.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-15T12:00:00Z") });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const WEBHOOK_SECRET = "whsec_test";
 let apps: Array<ReturnType<typeof createTestApp>> = [];

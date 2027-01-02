@@ -3,8 +3,17 @@
  * version it loaded is refused with 409 when the record changed since, instead of silently
  * overwriting the other change (the "two tabs" lost update).
  */
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
+
+// Recurring templates below start on 2027-01-01, and a new template's next issue date can't be
+// in the past: keep today before that whatever the real date.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-15T12:00:00Z") });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 let t: ReturnType<typeof createTestApp> | undefined;
 afterEach(() => {
