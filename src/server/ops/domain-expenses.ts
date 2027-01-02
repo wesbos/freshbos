@@ -275,16 +275,17 @@ export const list = defineOp({
     if (!includeArchived) clauses.push("(COALESCE(e.visibility_state, 0) = 0)");
     else clauses.push("(COALESCE(e.visibility_state, 0) != 1)");
     if (vendor) {
-      clauses.push("e.vendor LIKE ?");
-      params.push(`%${vendor}%`);
+      // instr(), not LIKE: Durable Object SQLite refuses LIKE patterns over 50 bytes (#1599).
+      clauses.push("INSTR(LOWER(COALESCE(e.vendor, '')), LOWER(?)) > 0");
+      params.push(vendor);
     }
     if (category) {
       // A name no category has is a mistake (a typo, or a guess), not "no expenses": say which exist.
       const known = sqlite
         .prepare(
-          "SELECT 1 AS x FROM expense_categories WHERE source_id = ? OR category LIKE ? LIMIT 1",
+          "SELECT 1 AS x FROM expense_categories WHERE source_id = ? OR INSTR(LOWER(COALESCE(category, '')), LOWER(?)) > 0 LIMIT 1",
         )
-        .get(category, `%${category}%`);
+        .get(category, category);
       if (!known) {
         const names = (
           sqlite
@@ -303,9 +304,9 @@ export const list = defineOp({
       clauses.push(
         `(e.category_source_id = ? OR c.category = ? COLLATE NOCASE OR (
           NOT EXISTS (SELECT 1 FROM expense_categories WHERE source_id = ? OR category = ? COLLATE NOCASE)
-          AND c.category LIKE ?))`,
+          AND INSTR(LOWER(COALESCE(c.category, '')), LOWER(?)) > 0))`,
       );
-      params.push(category, category, category, category, `%${category}%`);
+      params.push(category, category, category, category, category);
     }
     if (clientSourceId) {
       clauses.push(
@@ -323,8 +324,10 @@ export const list = defineOp({
     let orderPrefix = "";
     const trimmedQ = q?.trim();
     if (trimmedQ) {
-      clauses.push("(e.vendor LIKE ? OR e.notes LIKE ? OR c.category LIKE ? OR e.amount LIKE ?)");
-      params.push(`%${trimmedQ}%`, `%${trimmedQ}%`, `%${trimmedQ}%`, `%${trimmedQ}%`);
+      clauses.push(
+        `(${["e.vendor", "e.notes", "c.category", "e.amount"].map((c) => `INSTR(LOWER(COALESCE(${c}, '')), LOWER(?)) > 0`).join(" OR ")})`,
+      );
+      params.push(trimmedQ, trimmedQ, trimmedQ, trimmedQ);
       const lowerQ = trimmedQ.toLowerCase();
       orderPrefix = `CASE
         WHEN LOWER(COALESCE(e.vendor, '')) = ? OR LOWER(COALESCE(c.category, '')) = ? THEN 0
