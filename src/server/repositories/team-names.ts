@@ -7,6 +7,7 @@
  */
 import type { DatabaseClient } from "../../db/client";
 import { memberships, users } from "../../db/schema";
+import { freshbooksIdentityToUser } from "./freshbooks-team-identity";
 
 export type TeamMemberName = { userSourceId: string; name: string };
 
@@ -88,8 +89,12 @@ export function teamNames(db: DatabaseClient) {
       assigned.set(m.userSourceId, raw.assignedProjectIds.map(String));
   }
 
-  const nameOf = (id: string | null | undefined): string | null =>
-    id ? (names.get(String(id)) ?? null) : null;
+  const freshbooksIds = freshbooksIdentityToUser(db);
+  const nameOf = (id: string | null | undefined): string | null => {
+    if (!id) return null;
+    const key = String(id);
+    return names.get(key) ?? names.get(freshbooksIds.get(key) ?? "") ?? null;
+  };
 
   const teamOf = (projectSourceId: string, managerId: string | null | undefined) => {
     const team: TeamMemberName[] = [];

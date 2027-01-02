@@ -3,6 +3,7 @@ import { inJsonArray } from "../../db/sql-lists";
 import { formatBusinessDate } from "../../shared/field-date-format";
 import { lineTimeEntryIds } from "../../shared/line-time-entries";
 import type { DatabaseClient } from "../../db/client";
+import { freshbooksIdentityToUser } from "./freshbooks-team-identity";
 import { allocateBillCash, billsOutstandingAsOf, billsWithLaterPayments } from "./bill-tax";
 import {
   isCreditAccount,
@@ -1783,6 +1784,10 @@ function teamMemberNamer(db: DatabaseClient): (identity: string | null) => strin
     .all()) {
     const m = memberOf.get(u.sourceId);
     if (m && u.identityUuid && !memberOf.has(u.identityUuid)) memberOf.set(u.identityUuid, m);
+  }
+  for (const [identity, userId] of freshbooksIdentityToUser(db)) {
+    const m = memberOf.get(userId);
+    if (m && !memberOf.has(identity)) memberOf.set(identity, m);
   }
   return (identity) => {
     const m = identity ? memberOf.get(identity) : undefined;
@@ -10338,6 +10343,10 @@ function teamMemberIndex(db: DatabaseClient) {
     .all()) {
     const m = memberOf.get(u.sourceId);
     if (m && u.identityUuid && !memberOf.has(u.identityUuid)) memberOf.set(u.identityUuid, m);
+  }
+  for (const [identity, userId] of freshbooksIdentityToUser(db)) {
+    const m = memberOf.get(userId);
+    if (m && !memberOf.has(identity)) memberOf.set(identity, m);
   }
   /** The member's user id for any id their time carries (the id itself when unknown). */
   const memberIdOf = (identity: string | null) =>

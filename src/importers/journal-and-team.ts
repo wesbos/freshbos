@@ -407,10 +407,24 @@ export function importTeamMember(ctx: ImportContext, raw: JsonRecord): void {
   if (!uuid || !email) return;
   if (stringOrNull(raw.identity_id) === ctx.identity.userSourceId) return;
   const userSourceId = `fb-team-${uuid}`;
-  const exists = ctx.sqlite
-    .prepare("SELECT 1 FROM users WHERE source_id = ? OR LOWER(TRIM(email)) = ? LIMIT 1")
-    .get(userSourceId, email);
-  if (exists) return;
+  const existing = ctx.sqlite
+    .prepare(
+      "SELECT source_id AS sourceId FROM users WHERE source_id = ? OR LOWER(TRIM(email)) = ? LIMIT 1",
+    )
+    .get(userSourceId, email) as { sourceId: string } | undefined;
+  const identityId = stringOrNull(raw.identity_id);
+  if (existing) {
+    // Keep the member as they are, but remember their FreshBooks identity id so their imported
+    // time entries (which carry that id) can be matched to them.
+    if (identityId) {
+      ctx.sqlite
+        .prepare(
+          "UPDATE users SET raw_json = json_patch(COALESCE(raw_json, '{}'), ?) WHERE source_id = ?",
+        )
+        .run(JSON.stringify({ freshbooks_identity_id: identityId }), existing.sourceId);
+    }
+    return;
+  }
 
   const firstName = stringOrNull(raw.first_name)?.trim() || email.split("@")[0]!;
   const lastName = stringOrNull(raw.last_name)?.trim() ?? "";
@@ -441,6 +455,7 @@ export function importTeamMember(ctx: ImportContext, raw: JsonRecord): void {
     assignedProjectIds: [],
     ...access,
     freshbooks_team_member_uuid: uuid,
+    ...(identityId ? { freshbooks_identity_id: identityId } : {}),
   };
 
   ctx.sqlite

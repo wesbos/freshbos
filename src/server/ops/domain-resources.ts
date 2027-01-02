@@ -134,7 +134,7 @@ import {
   scopeOf,
   PROJECT_CLIENT_KEYS,
   scopeWriteBody,
-  assertTimeEntryMember,
+  copyWeekMember,
   redactsSentEmails,
   visibleSentEmail,
 } from "./record-scope";
@@ -2145,14 +2145,11 @@ const anyAction = {
     if (input.action === "copy_previous_week") {
       // A member's own timesheet; members who see everyone's time can copy a team member's.
       const scope = scopeOf(ctx);
-      const asked = stringOrNull(body.identitySourceId);
-      // Only your own week, or (roles that see everyone's time) a team member's who isn't a contractor.
-      assertTimeEntryMember(ctx, scope, { identitySourceId: asked });
-      const own = scope.timeEntries === "own" || !asked || scope.ownerIds.has(asked);
+      const target = copyWeekMember(ctx, scope, stringOrNull(body.identitySourceId));
       const result = copyPreviousWeek(ctx.db, {
         weekStart: String(body.weekStart ?? ""),
-        ownerIds: own ? scope.ownerIds : new Set([asked!]),
-        identitySourceId: own ? scope.userSourceId : asked!,
+        ownerIds: target.ownerIds,
+        identitySourceId: target.userSourceId,
         canUseProject: (pid) => canSeeProject(scope, pid),
         actor: actorOf(ctx),
       });

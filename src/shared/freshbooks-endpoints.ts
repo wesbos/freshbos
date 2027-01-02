@@ -348,6 +348,7 @@ export const freshBooksEndpoints: EndpointDefinition[] = [
     label: "Time Entries",
     base: "timetracking",
     path: "/time_entries",
+    query: { team: true },
     collectionKey: "time_entries",
     singleKey: "time_entry",
     scopes: ["user:time_entries:read", "user:time_entries:write"],

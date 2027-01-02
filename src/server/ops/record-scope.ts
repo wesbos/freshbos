@@ -32,6 +32,7 @@ import {
 import { unwrapBody } from "../repositories/resources";
 import { lineTimeEntryIds } from "../../shared/line-time-entries";
 import { listTeamMembers } from "../services/auth-service";
+import { freshbooksIdentityToUser } from "../repositories/freshbooks-team-identity";
 import { checkApiEndpointPermission } from "../../shared/api-permissions";
 import { sessionOf } from "./domain-shared";
 import { OpError } from "./types";
@@ -45,6 +46,9 @@ export function scopeOf(ctx: OpContext): RecordScope {
     .where(eq(users.sourceId, member.userSourceId))
     .get();
   const ownerIds = [member.userSourceId, user?.identityUuid].filter((v): v is string => Boolean(v));
+  for (const [identity, userId] of freshbooksIdentityToUser(ctx.db)) {
+    if (userId === member.userSourceId && !ownerIds.includes(identity)) ownerIds.push(identity);
+  }
   // The projects this member manages (Projects → Edit → Project manager).
   const managed = ownerIds.length
     ? ctx.db
@@ -54,7 +58,7 @@ export function scopeOf(ctx: OpContext): RecordScope {
         .all()
         .map((p) => p.sourceId)
     : [];
-  return recordScopeFor(member, [user?.identityUuid], managed);
+  return recordScopeFor(member, ownerIds, managed);
 }
 
 function expenseOwnedLookup(ctx: OpContext, scope: RecordScope) {
@@ -619,6 +623,40 @@ export function scopeWriteBody(
  * An update that keeps the entry's member is fine (a member who has since left, or a project
  * manager editing a teammate's entry). Exported for copy_previous_week.
  */
+function nativeMemberIndex(db: OpContext["db"]) {
+  const members = listTeamMembers(db);
+  const byId = new Map<string, (typeof members)[number]>();
+  for (const m of members) if (m.userSourceId) byId.set(m.userSourceId, m);
+  for (const m of members) if (m.sourceId && !byId.has(m.sourceId)) byId.set(m.sourceId, m);
+  const identityUuid = new Map<string, string>();
+  const userIds = members.map((m) => m.userSourceId).filter(Boolean);
+  if (userIds.length) {
+    for (const u of db
+      .select({ sourceId: users.sourceId, identityUuid: users.identityUuid })
+      .from(users)
+      .where(inJsonArray(users.sourceId, userIds))
+      .all()) {
+      if (!u.identityUuid) continue;
+      identityUuid.set(u.sourceId, u.identityUuid);
+      const m = byId.get(u.sourceId);
+      if (m && !byId.has(u.identityUuid)) byId.set(u.identityUuid, m);
+    }
+  }
+  return { byId, identityUuid };
+}
+
+function authorizeTimeEntryTarget(
+  byId: Map<string, ReturnType<typeof listTeamMembers>[number]>,
+  asked: string,
+) {
+  const member = byId.get(asked);
+  if (!member || !member.active)
+    throw new OpError(400, "Time can only be logged for an active member of your team");
+  if (member.role === "contractor")
+    throw new OpError(403, "Contractors log their own time, so time can't be logged for them");
+  return member;
+}
+
 export function assertTimeEntryMember(
   ctx: OpContext,
   scope: RecordScope,
@@ -633,29 +671,32 @@ export function assertTimeEntryMember(
   const unchecked = askedIds.filter((id) => !scope.ownerIds.has(id) && id !== existingId);
   if (unchecked.length === 0) return;
   if (scope.timeEntries === "own") throw new OpError(403, "You can only log your own time");
-  const active = listTeamMembers(ctx.db).filter((m) => m.active);
-  const identityUuid = new Map<string, string>();
-  const userIds = active.map((m) => m.userSourceId).filter(Boolean);
-  if (userIds.length) {
-    for (const u of ctx.db
-      .select({ sourceId: users.sourceId, identityUuid: users.identityUuid })
-      .from(users)
-      .where(inJsonArray(users.sourceId, userIds))
-      .all())
-      if (u.identityUuid) identityUuid.set(u.sourceId, u.identityUuid);
+  const { byId } = nativeMemberIndex(ctx.db);
+  for (const asked of unchecked) authorizeTimeEntryTarget(byId, asked);
+}
+
+/** Resolves and authorizes the single target member for copy_previous_week and expands their ids. */
+export function copyWeekMember(
+  ctx: OpContext,
+  scope: RecordScope,
+  asked: string | null,
+): { userSourceId: string; ownerIds: ReadonlySet<string> } {
+  if (!asked || scope.ownerIds.has(asked)) {
+    return { userSourceId: scope.userSourceId, ownerIds: scope.ownerIds };
   }
-  for (const asked of unchecked) {
-    const member = active.find(
-      (m) =>
-        m.userSourceId === asked ||
-        m.sourceId === asked ||
-        identityUuid.get(m.userSourceId) === asked,
-    );
-    if (!member)
-      throw new OpError(400, "Time can only be logged for an active member of your team");
-    if (member.role === "contractor")
-      throw new OpError(403, "Contractors log their own time, so time can't be logged for them");
+  if (scope.timeEntries === "own") throw new OpError(403, "You can only log your own time");
+  const { byId, identityUuid } = nativeMemberIndex(ctx.db);
+  const member = authorizeTimeEntryTarget(byId, asked);
+  const ownerIds = new Set<string>();
+  for (const id of [member.userSourceId, member.sourceId, identityUuid.get(member.userSourceId)]) {
+    if (id && byId.get(id) === member) ownerIds.add(id);
   }
+  for (const [identity, userId] of freshbooksIdentityToUser(ctx.db)) {
+    if (userId === member.userSourceId && (!byId.has(identity) || byId.get(identity) === member)) {
+      ownerIds.add(identity);
+    }
+  }
+  return { userSourceId: member.userSourceId, ownerIds };
 }
 
 /**

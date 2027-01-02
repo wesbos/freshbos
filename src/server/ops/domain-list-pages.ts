@@ -6,6 +6,10 @@
  * `all`, it sends every matching invoice as those few columns (select all, export).
  */
 import { and, desc, sql } from "drizzle-orm";
+import {
+  canonicalTeamMemberId,
+  freshbooksIdentityToUser,
+} from "../repositories/freshbooks-team-identity";
 import { z } from "zod";
 import {
   clients,
@@ -852,6 +856,7 @@ function timeEntryListRows(
   between?: { from?: string; to?: string },
 ): TimeEntryListRow[] {
   const { db } = ctx;
+  const freshbooksIds = freshbooksIdentityToUser(db);
   const clientName = clientNames(ctx);
   const projectsById = new Map(
     db
@@ -916,7 +921,7 @@ function timeEntryListRows(
     const client = t.client_source_id || project?.clientSourceId || "";
     return {
       sourceId: t.source_id,
-      identitySourceId: t.identity,
+      identitySourceId: canonicalTeamMemberId(freshbooksIds, t.identity),
       date: t.day,
       clientSourceId: t.client_source_id,
       projectSourceId: t.project_source_id,

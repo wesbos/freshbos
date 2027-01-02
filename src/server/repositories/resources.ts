@@ -48,6 +48,7 @@ import {
   syncInvoiceInventory,
 } from "./inventory";
 import type { DatabaseClient } from "../../db/client";
+import { canonicalTeamMemberId, freshbooksIdentityToUser } from "./freshbooks-team-identity";
 import { inJsonArray, notInJsonArray } from "../../db/sql-lists";
 import type { ClientAccess } from "../../shared/client-access";
 import {
@@ -3974,6 +3975,7 @@ function timeEntryNames(db: DatabaseClient) {
   );
   const clientName = clientNameLookup(db);
   let team: ReturnType<typeof teamNames> | null = null;
+  let freshbooksIds: Map<string, string> | null = null;
   return (entry: {
     projectSourceId: string | null;
     clientSourceId: string | null;
@@ -3982,12 +3984,17 @@ function timeEntryNames(db: DatabaseClient) {
     const project = entry.projectSourceId ? projectById.get(entry.projectSourceId) : undefined;
     const clientId = entry.clientSourceId || project?.clientSourceId || null;
     team ??= teamNames(db);
+    freshbooksIds ??= freshbooksIdentityToUser(db);
+    const identitySourceId = entry.identitySourceId
+      ? canonicalTeamMemberId(freshbooksIds, entry.identitySourceId)
+      : entry.identitySourceId;
     return {
       projectName: project?.title ?? null,
       projectClientSourceId: project?.clientSourceId ?? null,
       projectInternal: Boolean(project?.internal),
       clientName: clientName(clientId),
       memberName: team.nameOf(entry.identitySourceId),
+      ...(identitySourceId !== entry.identitySourceId ? { identitySourceId } : {}),
     };
   };
 }

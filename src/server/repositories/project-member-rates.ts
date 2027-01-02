@@ -17,6 +17,7 @@
  */
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
+import { canonicalTeamMemberId, freshbooksIdentityToUser } from "./freshbooks-team-identity";
 import { clients, projectMemberRates, projects, timeEntries, users } from "../../db/schema";
 import { loadReportBusinessInfo } from "./business-info";
 import { checkedHourlyRate } from "../../shared/money";
@@ -155,6 +156,10 @@ export function memberRateBook(db: DatabaseClient): MemberRateBook {
   } catch {
     // No users table yet.
   }
+  for (const [identity, userId] of freshbooksIdentityToUser(db)) {
+    const m = byId.get(userId);
+    if (m && !byId.has(identity)) byId.set(identity, m);
+  }
   const rates = loadProjectMemberRates(db);
   let base = "";
   try {
@@ -218,6 +223,9 @@ export function memberProjectIds(
 ): Set<string> {
   const ids = new Set(member.assignedProjectIds.filter(Boolean));
   const identities = [member.userSourceId, member.sourceId].filter(Boolean);
+  for (const [identity, userId] of freshbooksIdentityToUser(db)) {
+    if (userId === member.userSourceId && !identities.includes(identity)) identities.push(identity);
+  }
   if (identities.length === 0) return ids;
   for (const r of db
     .selectDistinct({ pid: timeEntries.projectSourceId })
@@ -344,13 +352,14 @@ export function projectTeamRates(db: DatabaseClient, projectSourceId: string): P
   const rowByUser = new Map(rows.map((r) => [r.userSourceId, r]));
   const base = loadReportBusinessInfo(db).baseCurrency.toUpperCase();
   const currency = projectCurrencyOf(db, projectSourceId);
+  const freshbooksIds = freshbooksIdentityToUser(db);
   const loggers = new Set(
     db
       .selectDistinct({ id: timeEntries.identitySourceId })
       .from(timeEntries)
       .where(eq(timeEntries.projectSourceId, projectSourceId))
       .all()
-      .map((r) => r.id ?? ""),
+      .map((r) => canonicalTeamMemberId(freshbooksIds, r.id)),
   );
   const out: ProjectTeamRate[] = [];
   for (const m of members) {
