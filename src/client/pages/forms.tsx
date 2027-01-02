@@ -3093,13 +3093,15 @@ function useTaxPresets(): Array<{ name: string; percent: string; compound: boole
  * subtotal plus the primary tax.
  */
 export function withExpenseTaxAmounts(
-  entered: number,
+  entered: number | null,
   taxes: ExpenseTaxEntry[],
   isCompound: (taxName: string) => boolean,
   includesTax = false,
   currency?: string | null,
 ): ExpenseTaxEntry[] {
-  if (!(entered > 0)) return taxes;
+  // Blank (null) keeps the taxes; 0 is a full refund, so a tax with a rate becomes 0 (#1597), the
+  // same as the expense panel.
+  if (entered === null || !(entered >= 0)) return taxes;
   // In the currency's decimals: 3 for KWD (#481), whole units without ".00" for JPY so MoneyInput accepts it.
   return expenseTaxesForEntry(entered, taxes, includesTax, isCompound, currency).map((t) =>
     Number(t.percent ?? 0) > 0 ? { ...t, amount: settleAmountText(t.amount, currency) } : t,
@@ -3204,7 +3206,7 @@ function ExpenseForm({
     setF((s) => ({ ...s, [k]: v }));
 
   const addTaxPreset = (preset: { name: string; percent: string }) => {
-    const subtotalVal = typedAmount(f.amount) ?? 0;
+    const subtotalVal = typedAmount(f.amount);
     setF((s) => ({
       ...s,
       taxes: withExpenseTaxAmounts(
@@ -3248,7 +3250,8 @@ function ExpenseForm({
 
   const receiptHref = safeReceiptUrl(f.receiptUrl);
 
-  const baseAmount = typedAmount(f.amount) ?? 0;
+  const enteredAmount = typedAmount(f.amount);
+  const baseAmount = enteredAmount ?? 0;
   const totals = expenseEntryTotals(
     baseAmount,
     f.taxes.map((t) => ({ amount: typedAmount(t.amount) ?? 0 })),
@@ -3330,7 +3333,7 @@ function ExpenseForm({
                     ...s,
                     amount: v,
                     taxes: withExpenseTaxAmounts(
-                      typedAmount(v) ?? 0,
+                      typedAmount(v),
                       s.taxes,
                       isCompound,
                       s.amountIncludesTax,
@@ -3359,7 +3362,7 @@ function ExpenseForm({
                       ...s,
                       amountIncludesTax: includesTax,
                       taxes: withExpenseTaxAmounts(
-                        typedAmount(s.amount) ?? 0,
+                        typedAmount(s.amount),
                         s.taxes,
                         isCompound,
                         includesTax,
@@ -3382,7 +3385,7 @@ function ExpenseForm({
                     taxes:
                       moneyDecimals(v) !== moneyDecimals(s.currencyCode)
                         ? withExpenseTaxAmounts(
-                            typedAmount(s.amount) ?? 0,
+                            typedAmount(s.amount),
                             s.taxes,
                             isCompound,
                             s.amountIncludesTax,
@@ -3502,7 +3505,7 @@ function ExpenseForm({
                         setF((s) => ({
                           ...s,
                           taxes: withExpenseTaxAmounts(
-                            baseAmount,
+                            enteredAmount,
                             s.taxes.map((item, i) =>
                               i === idx ? { ...item, percent: pct } : item,
                             ),
@@ -3525,7 +3528,7 @@ function ExpenseForm({
                         const other = 1 - idx;
                         const calculated = (lines: ExpenseTaxEntry[]) =>
                           withExpenseTaxAmounts(
-                            baseAmount,
+                            enteredAmount,
                             lines,
                             isCompound,
                             f.amountIncludesTax,
@@ -3547,7 +3550,7 @@ function ExpenseForm({
                         setF((s) => ({
                           ...s,
                           taxes: withExpenseTaxAmounts(
-                            baseAmount,
+                            enteredAmount,
                             s.taxes.filter((_, i) => i !== idx),
                             isCompound,
                             s.amountIncludesTax,
@@ -4112,7 +4115,7 @@ export function expenseValuesFromDraft(base: ExpenseValues, d: QuickExpenseDraft
   const draftCurrency = d.currencyCode || base.currencyCode;
   const taxes: ExpenseTaxEntry[] = d.tax
     ? expenseTaxesForEntry(
-        typedAmount(d.amount) ?? 0,
+        typedAmount(d.amount),
         [{ id: "tax-1", name: d.tax.name, percent: d.tax.percent, amount: d.tax.amount }],
         d.amountIncludesTax,
         undefined,

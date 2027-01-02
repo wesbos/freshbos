@@ -179,6 +179,14 @@ export function splitExpenseTotal<T extends ExpenseTaxLine>(
   };
 }
 
+/** An amount was typed in: a number of 0 or more (0 records a full refund). */
+function hasEntry(entered: string | number | null | undefined): boolean {
+  if (entered === null || entered === undefined) return false;
+  if (typeof entered === "string" && !entered.trim()) return false;
+  const n = Number(entered);
+  return Number.isFinite(n) && n >= 0;
+}
+
 /**
  * The expense form's taxes for the amount typed in: with `includesTax` the amount is the total
  * from the receipt and the taxes are backed out of it (FreshBooks' "amount includes tax");
@@ -191,8 +199,9 @@ export function expenseTaxesForEntry<T extends ExpenseTaxLine>(
   isCompound: IsCompound = noCompound,
   currency?: Currency,
 ): Array<ExpenseTaxResult<T>> {
-  if (!(cents(entered, currency) > 0))
-    return taxes.map((t) => ({ ...t, amount: String(t.amount ?? "") }));
+  // Nothing typed yet (or not a number, or below zero, which the form refuses): leave the taxes
+  // alone. 0 is a real amount, a full refund (#1597): a tax with a rate on it is 0 too.
+  if (!hasEntry(entered)) return taxes.map((t) => ({ ...t, amount: String(t.amount ?? "") }));
   return includesTax
     ? splitExpenseTotal(entered, taxes, isCompound, currency).taxes
     : expenseTaxesOnSubtotal(entered, taxes, isCompound, currency);
