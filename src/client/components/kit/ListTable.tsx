@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useMediaQuery } from "../../lib/use-media-query";
 import type { CSSProperties, ReactNode } from "react";
 import {
@@ -23,10 +24,11 @@ import {
 import { DatePicker } from "../date-input";
 import {
   EmptyState,
-  keepMenuOnScreen,
   LoadError,
   Loading,
+  placeMenu,
   StatusBadge,
+  useIsoLayoutEffect,
   useMenuDismiss,
 } from "../ui";
 import { defaultCurrency, money } from "../../lib/format";
@@ -1176,7 +1178,8 @@ export function ListTable<T>({
                   Bulk Actions <ChevronDown size={13} aria-hidden="true" />
                 </>
               }
-              menuStyle={{ left: 0, right: "auto", width: "max-content" }}
+              align="left"
+              menuStyle={{ width: "max-content" }}
             >
               {barActions.map((item) => (
                 <button
@@ -1648,17 +1651,16 @@ export function pinRestore<A extends { label: string }>(items: A[]): A[] {
   ];
 }
 
-// The count and Select all matching can push the trigger right up to the edge of the screen.
-function fitBulkMenu(menu: HTMLDivElement | null) {
-  if (menu && menu.getBoundingClientRect().right > document.documentElement.clientWidth)
-    keepMenuOnScreen(menu);
-}
-
 /**
  * A "More Actions" menu (WAI-ARIA menu button), on a row's hover pill or the bulk bar: the trigger
  * says whether it's open (aria-expanded), focus goes to the first item, arrow keys and Home / End
  * move between the items, Escape or picking an item closes it and puts focus back on the trigger,
  * and a click outside or Tab out of it closes it (useMenuDismiss).
+ *
+ * The menu is rendered in a portal with fixed positioning, next to its trigger, so the list's
+ * scrolling container never clips it: a list filtered down to one row is too short to hold it
+ * (#1593). It opens upward when there's more room above, and follows its button when the page
+ * scrolls or the window resizes.
  */
 function MoreMenu({
   open,
@@ -1668,6 +1670,7 @@ function MoreMenu({
   label = "More Actions",
   triggerClassName = "ui-row-hover-btn",
   triggerContent = <MoreHorizontal aria-hidden="true" />,
+  align = "right",
   menuStyle,
 }: {
   open: boolean;
@@ -1677,34 +1680,74 @@ function MoreMenu({
   label?: string;
   triggerClassName?: string;
   triggerContent?: ReactNode;
+  /** Which edge of the trigger the menu lines up with. */
+  align?: "left" | "right";
   menuStyle?: CSSProperties;
 }) {
-  const ref = useMenuDismiss(open, onClose);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  useEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
+  // Placed before useMenuDismiss's effect focuses the first item, so focusing it never scrolls.
+  useIsoLayoutEffect(() => {
+    if (!open) return;
+    const menu = menuRef.current;
+    const trigger = triggerRef.current;
+    if (!menu || !trigger) return;
+    placeMenu(menu, trigger, align);
+    // It stays with its button while the page or the list scrolls, and the window resizes; once the
+    // button has left the screen there's nothing for it to hang from, so it closes.
+    const follow = (e: Event) => {
+      if (e.target instanceof Node && menu.contains(e.target)) return;
+      const r = trigger.getBoundingClientRect();
+      if (!trigger.isConnected || r.bottom < 0 || r.top > window.innerHeight) closeRef.current();
+      else placeMenu(menu, trigger, align);
+    };
+    window.addEventListener("scroll", follow, true);
+    window.addEventListener("resize", follow);
+    return () => {
+      window.removeEventListener("scroll", follow, true);
+      window.removeEventListener("resize", follow);
+    };
+  }, [open, align]);
+  const ref = useMenuDismiss(open, onClose, menuRef);
+  // Where the menu is rendered: the page, or inside a dialog the dialog's overlay, so it stays
+  // above the dialog. Found when the trigger is clicked.
+  const [host, setHost] = useState<HTMLElement | null>(null);
   return (
     <div style={{ position: "relative" }} ref={ref}>
       <button
         type="button"
+        ref={triggerRef}
         className={triggerClassName}
         title={label}
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={onToggle}
+        onClick={(e) => {
+          setHost(e.currentTarget.closest<HTMLElement>(".modal-overlay, dialog") ?? document.body);
+          onToggle();
+        }}
       >
         {triggerContent}
       </button>
-      {open && (
-        <div
-          className="menu"
-          role="menu"
-          aria-label={label}
-          ref={menuStyle ? fitBulkMenu : undefined}
-          style={{ right: 0, top: "calc(100% + 4px)", minWidth: 180, ...menuStyle }}
-          onClick={onClose}
-        >
-          {children}
-        </div>
-      )}
+      {open &&
+        host &&
+        createPortal(
+          <div
+            className="menu"
+            role="menu"
+            aria-label={label}
+            ref={menuRef}
+            style={{ position: "fixed", top: 0, left: 0, minWidth: 180, ...menuStyle }}
+            onClick={onClose}
+          >
+            {children}
+          </div>,
+          host,
+        )}
     </div>
   );
 }

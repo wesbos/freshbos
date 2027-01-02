@@ -83,7 +83,7 @@ test("a client pays an invoice through Stripe Checkout, and the owner refunds it
   await expect(row).toHaveCount(1);
   await row.hover();
   await row.getByTitle("More Actions").click();
-  await row.getByRole("menuitem", { name: "Refund", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Refund", exact: true }).click();
   const full = page.getByRole("dialog", { name: "Refund Payment" });
   await expect(full).toContainText("refunded $100.00");
   await expect(full.getByText("Full Refund ($150.00)")).toBeVisible();
