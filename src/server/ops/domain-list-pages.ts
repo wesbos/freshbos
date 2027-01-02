@@ -50,6 +50,7 @@ import { invoiceListRowsByIds, timeEntryListRowsByIds } from "../repositories/re
 import { filterVisible, scopedExpensesSql, scopeOf } from "./record-scope";
 import { isUnscoped } from "../services/record-scope";
 import { expenseRowsByIds } from "./domain-expenses";
+import { containsText } from "./domain-pickers";
 import { filterExpenseList, sortExpenseList } from "../../shared/expense-list";
 import type { ExpenseListRow } from "../../shared/expense-list";
 import { UNCATEGORIZED_LABEL, isUncategorizedName } from "../../shared/uncategorized";
@@ -142,9 +143,6 @@ const invoiceClientNameSql = sql`coalesce(
     nullif(trim(json_extract(${invoices.rawJson}, '$.organization')), '')) end,
   '')`;
 
-/** LIKE pattern for `q`, with %, _ and \ matched literally. */
-const likeOf = (q: string) => `%${q.toLowerCase().replaceAll(/[\\%_]/g, (c) => `\\${c}`)}%`;
-
 /** True when the owed-invoice picker's search can run in SQL (no list-only filters). */
 function isOwedPick(input: z.infer<typeof InvoicesPageInput>): boolean {
   return Boolean(
@@ -174,12 +172,17 @@ function owedInvoicePick(ctx: OpContext, input: z.infer<typeof InvoicesPageInput
     );
   const q = input.q?.trim();
   if (q) {
-    const pattern = likeOf(q);
-    parts.push(sql`(
-      lower(coalesce(${invoices.invoiceNumber}, ${invoices.sourceId})) like ${pattern} escape '\\'
-      or lower(${invoiceClientNameSql}) like ${pattern} escape '\\'
-      or lower(coalesce(${invoices.currencyCode}, ${base})) like ${pattern} escape '\\'
-      or lower(coalesce(${invoices.amount}, '')) like ${pattern} escape '\\')`);
+    parts.push(
+      sql`(${sql.join(
+        [
+          sql`coalesce(${invoices.invoiceNumber}, ${invoices.sourceId})`,
+          invoiceClientNameSql,
+          sql`coalesce(${invoices.currencyCode}, ${base})`,
+          sql`coalesce(${invoices.amount}, '')`,
+        ].map((text) => containsText(text, q)),
+        sql` or `,
+      )})`,
+    );
   }
   const offset = input.offset ?? 0;
   const limit = input.all ? undefined : (input.limit ?? 30);

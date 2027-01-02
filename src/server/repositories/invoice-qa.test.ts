@@ -351,23 +351,23 @@ describe("recurring templates", () => {
         frequency: "Monthly",
         amount: "100.00",
         currencyCode: "USD",
-        nextDate: "2027-01-01",
+        nextDate: "2099-01-01",
         description: "Hosting",
       }),
     );
-    expect(tpl.nextDate).toBe("2027-01-01");
+    expect(tpl.nextDate).toBe("2099-01-01");
     const next = any(
       updateTypedResource(db, "recurringProfiles", tpl.sourceId, {
         clientSourceId: b.sourceId,
         currencyCode: "EUR",
-        nextDate: "2027-02-15",
+        nextDate: "2099-02-15",
         amount: "120.00",
       }),
     );
     expect(next).toMatchObject({
       clientSourceId: b.sourceId,
       currencyCode: "EUR",
-      nextDate: "2027-02-15",
+      nextDate: "2099-02-15",
       amount: "120.00",
     });
     // Invoices generated from the template bill the new amount.

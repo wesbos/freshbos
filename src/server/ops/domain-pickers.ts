@@ -67,9 +67,12 @@ function visibleStates(includeArchived?: boolean, includeDeleted?: boolean): SQL
   return or(inArray(clients.visibilityState, states), sql`${clients.visibilityState} is null`)!;
 }
 
-/** LIKE pattern for `q`, with %, _ and \ matched literally. */
-export function likePattern(q: string): string {
-  return `%${q.toLowerCase().replaceAll(/[\\%_]/g, (c) => `\\${c}`)}%`;
+/**
+ * Whether `text` holds `q`, any case (ASCII letters, like SQLite's lower()). instr(), not LIKE:
+ * Durable Object SQLite refuses LIKE patterns over 50 bytes (#1599), and `%`/`_` mean nothing here.
+ */
+export function containsText(text: SQL, q: string): SQL {
+  return sql`instr(lower(${text}), lower(${q})) > 0`;
 }
 
 const clientPersonSql = sql<string>`(coalesce(${clients.firstName}, '') || ' ' || coalesce(${clients.lastName}, ''))`;
@@ -133,9 +136,11 @@ export const pickClients = defineOp({
     const max = limit ?? 20;
     const parts: SQL[] = [visibleStates(includeArchived, includeDeleted)];
     if (q) {
-      const pattern = likePattern(q);
       parts.push(
-        sql`(lower(coalesce(${clients.organization}, '') || ' ' || coalesce(${clients.firstName}, '') || ' ' || coalesce(${clients.lastName}, '') || ' ' || coalesce(${clients.email}, '')) like ${pattern} escape '\\')`,
+        containsText(
+          sql`coalesce(${clients.organization}, '') || ' ' || coalesce(${clients.firstName}, '') || ' ' || coalesce(${clients.lastName}, '') || ' ' || coalesce(${clients.email}, '')`,
+          q,
+        ),
       );
     }
     const query = db

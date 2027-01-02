@@ -8,7 +8,7 @@ import type { SQL } from "drizzle-orm";
 import { z } from "zod";
 import { bankTransactions } from "../../db/schema";
 import { bankTransactionListRow } from "../services/reconciliation-service";
-import { likePattern } from "./domain-pickers";
+import { containsText } from "./domain-pickers";
 import { visibleTransactionMatch, withoutHiddenSuggestion } from "./domain-reconciliation";
 import { defineOp } from "./types";
 
@@ -42,9 +42,11 @@ export const bankTransactionsPage = defineOp({
     }
     const parts: SQL[] = [sql`${connectionOf} = ${input.connection}`];
     if (input.q) {
-      const pattern = likePattern(input.q);
       parts.push(
-        sql`lower(coalesce(${bankTransactions.merchant}, '') || ' ' || coalesce(${bankTransactions.description}, '') || ' ' || coalesce(${raw("$.predictedCategoryName")}, ${raw("$.categoryName")}, ${raw("$.category_name")}, '') || ' ' || coalesce(${bankTransactions.date}, '') || ' ' || coalesce(${bankTransactions.amount}, '')) like ${pattern} escape '\\'`,
+        containsText(
+          sql`coalesce(${bankTransactions.merchant}, '') || ' ' || coalesce(${bankTransactions.description}, '') || ' ' || coalesce(${raw("$.predictedCategoryName")}, ${raw("$.categoryName")}, ${raw("$.category_name")}, '') || ' ' || coalesce(${bankTransactions.date}, '') || ' ' || coalesce(${bankTransactions.amount}, '')`,
+          input.q,
+        ),
       );
     }
     const where = and(...parts);

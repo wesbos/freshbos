@@ -8,8 +8,9 @@
  * - Blobs bind and come back as ArrayBuffer.
  * - A statement with more than 100 bound parameters is refused, as workerd does
  *   (./sql-parameter-limit.ts).
- * - A GLOB pattern over 50 bytes is refused, as Durable Object SQLite does (its
- *   SQLITE_LIMIT_LIKE_PATTERN_LENGTH).
+ * - A LIKE or GLOB pattern over 50 bytes is refused, as Durable Object SQLite does (its
+ *   SQLITE_LIMIT_LIKE_PATTERN_LENGTH), so a search built as `LIKE '%' || q || '%'` fails here
+ *   too (#1599).
  */
 import Database from "better-sqlite3";
 import type {
@@ -64,6 +65,36 @@ function globRegExp(pattern: string): RegExp {
   return new RegExp(`^${out}$`, "u");
 }
 
+/**
+ * SQLite's LIKE (`%`, `_`, an optional escape character; ASCII letters in any case, other
+ * characters exactly) as a RegExp.
+ */
+function likeRegExp(pattern: string, escape?: string): RegExp {
+  let out = "";
+  // SQLite's `_` matches one code point, so split by code point.
+  // oxlint-disable-next-line typescript/no-misused-spread
+  const chars = [...pattern];
+  for (let i = 0; i < chars.length; i++) {
+    let ch = chars[i];
+    if (escape !== undefined && ch === escape && i + 1 < chars.length) ch = chars[++i];
+    else if (ch === "%") {
+      out += String.raw`[\s\S]*`;
+      continue;
+    } else if (ch === "_") {
+      out += String.raw`[\s\S]`;
+      continue;
+    }
+    if (/^[a-z]$/i.test(ch)) out += `[${ch.toLowerCase()}${ch.toUpperCase()}]`;
+    else out += ch.replaceAll(/[.*+?^${}()|[\]\\/]/g, String.raw`\$&`);
+  }
+  return new RegExp(`^${out}$`, "u");
+}
+
+function assertPatternLength(pattern: string) {
+  if (Buffer.byteLength(pattern) > DO_PATTERN_LENGTH_LIMIT)
+    throw new Error("LIKE or GLOB pattern too complex: SQLITE_ERROR");
+}
+
 export function fakeDurableObjectStorage(
   sqlite: Database.Database,
   options: { transactionSync?: boolean } = {},
@@ -72,9 +103,18 @@ export function fakeDurableObjectStorage(
   sqlite.function("glob", { deterministic: true }, (pattern: unknown, value: unknown) => {
     if (pattern === null || value === null) return null;
     const p = String(pattern);
-    if (Buffer.byteLength(p) > DO_PATTERN_LENGTH_LIMIT)
-      throw new Error("LIKE or GLOB pattern too complex");
+    assertPatternLength(p);
     return globRegExp(p).test(String(value)) ? 1 : 0;
+  });
+  // `x LIKE p [ESCAPE e]` calls like(p, x[, e]): the same limit.
+  sqlite.function("like", { deterministic: true, varargs: true }, (...args: unknown[]) => {
+    const [pattern, value, escape] = args;
+    if (pattern === null || value === null || escape === null) return null;
+    const p = String(pattern);
+    assertPatternLength(p);
+    return likeRegExp(p, escape === undefined ? undefined : String(escape)).test(String(value))
+      ? 1
+      : 0;
   });
   const sql: CloudflareSqlStorage = {
     exec<T extends Record<string, SqlStorageValue>>(
