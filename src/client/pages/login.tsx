@@ -153,6 +153,10 @@ function LoginForm({
       signInWithPasskey({ autofill: true, signal: controller.signal })
         .then(finishPasskeySignIn)
         .catch((err) => {
+          // Nobody asked for the autofill offer: a browser that can't make it after all
+          // (NotSupportedError) isn't an error to show, or to move the cursor for. The button
+          // still reports the same answer.
+          if (err instanceof DOMException && err.name === "NotSupportedError") return;
           if (live && !controller.signal.aborted && !isPasskeyCancel(err))
             setError(passkeyErrorMessage(err, "Passkey sign-in failed. Try again."));
         });
