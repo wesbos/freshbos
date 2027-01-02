@@ -29,6 +29,8 @@ type EmailTemplates = {
   signatures?: Partial<Record<"invoice" | "estimate" | "statement", string>>;
   ccSelf: boolean;
   attachPdf: boolean;
+  /** The email set on the recurring template that made the invoice; a part it leaves empty is left out. */
+  recurring?: { toEmail?: string; ccEmail?: string; subject?: string; body?: string } | null;
 };
 
 export type SendEmailPayload = {
@@ -46,6 +48,8 @@ export interface SendEmailModalProps {
   onClose: () => void;
   documentType?: "Invoice" | "Estimate" | "Proposal" | "Statement" | "Credit Note";
   documentNumber?: string;
+  /** The saved invoice: one a recurring template made starts with the template's own email. */
+  invoiceSourceId?: string;
   /** The client's email on file. Never substitute another address: leave empty so the user types one. */
   recipientEmail?: string;
   recipientName?: string;
@@ -212,6 +216,7 @@ function EmailForm({
   onClose,
   documentType = "Invoice",
   documentNumber = "",
+  invoiceSourceId,
   recipientEmail = "",
   recipientName = "",
   amountFormatted = "",
@@ -242,12 +247,20 @@ function EmailForm({
           ? "statement"
           : null;
   const templatesQuery = useQuery({
-    queryKey: ["email-templates"],
-    queryFn: async () => (await apiGet<{ data: EmailTemplates }>("/api/emails/templates")).data,
+    queryKey: ["email-templates", invoiceSourceId ?? null],
+    queryFn: async () =>
+      (
+        await apiGet<{ data: EmailTemplates }>(
+          `/api/emails/templates${invoiceSourceId ? `?invoiceSourceId=${encodeURIComponent(invoiceSourceId)}` : ""}`,
+        )
+      ).data,
     staleTime: 60_000,
+    // Read again each time the dialog opens: the template may have just been changed.
+    gcTime: 0,
     meta: { silentError: true },
   });
   const templates = templatesQuery.data;
+  const recurring = templates?.recurring;
   const contactsQuery = useQuery({
     queryKey: ["resources", "clients", clientSourceId, "email-contacts"],
     queryFn: async () =>
@@ -276,7 +289,11 @@ function EmailForm({
     staleTime: 30_000,
     meta: { silentError: true },
   });
-  const recentRecipients = recentContactRecipients(contacts, recentEmailsQuery.data ?? []);
+  // A recurring template with its own To or Cc names everyone, as when it sends by itself.
+  const recentRecipients =
+    recurring?.toEmail || recurring?.ccEmail
+      ? { to: [], cc: addressList(recurring.ccEmail ?? "") }
+      : recentContactRecipients(contacts, recentEmailsQuery.data ?? []);
   // The client's language, or the business's when the client has none.
   const docLocale = resolveDocumentLocale({
     clientLanguage: language,
@@ -322,7 +339,7 @@ function EmailForm({
           : templateKind === "statement"
             ? templates?.statementSubject
             : "";
-    return defaultSubject || saved?.trim() || builtIn.subject;
+    return defaultSubject || recurring?.subject || saved?.trim() || builtIn.subject;
   };
   const initialMessage = () => {
     const saved =
@@ -333,7 +350,7 @@ function EmailForm({
           : templateKind === "statement"
             ? templates?.statementMessage
             : "";
-    const base = defaultMessage || saved?.trim() || builtIn.message;
+    const base = defaultMessage || recurring?.body || saved?.trim() || builtIn.message;
     const signature = (
       (templateKind ? templates?.signatures?.[templateKind] : undefined) ?? templates?.signature
     )?.trim();
@@ -354,7 +371,9 @@ function EmailForm({
   const [editedSubject, setSubject] = useState<string>();
   const [editedMessage, setMessage] = useState<string>();
   const [editedPdf, setAttachPdf] = useState<boolean>();
-  const to = editedTo ?? initialRecipients(recipientEmail, recentRecipients.to, editedCc);
+  const to =
+    editedTo ??
+    initialRecipients(recurring?.toEmail ?? recipientEmail, recentRecipients.to, editedCc);
   const cc =
     editedCc ??
     initialRecipients(templates?.ccSelf ? selfEmail : "", recentRecipients.cc, editedTo);
@@ -572,6 +591,18 @@ function EmailForm({
                 </div>
               )}
 
+              {!templates && !templatesQuery.isLoading ? (
+                <div role="alert" className="notice warn" style={{ marginBottom: 12 }}>
+                  Couldn&apos;t load your email settings. Check the recipients, subject and message
+                  before you send.
+                </div>
+              ) : recurring ? (
+                <div className="field-hint" style={{ marginBottom: 12 }}>
+                  Filled in from this invoice&apos;s recurring template. Changes here are for this
+                  email only.
+                </div>
+              ) : null}
+
               {contacts.length > 1 ? (
                 <fieldset
                   className="field"
@@ -745,7 +776,12 @@ function EmailForm({
               <button type="button" className="btn" onClick={handleClose} disabled={sending}>
                 Cancel
               </button>
-              <button type="submit" className="btn primary" disabled={sending}>
+              <button
+                type="submit"
+                className="btn primary"
+                // Not while the defaults load: the recipients shown may still change.
+                disabled={sending || templatesQuery.isLoading}
+              >
                 <Send size={15} />
                 {sending ? "Sending…" : `Send ${docName}`}
               </button>

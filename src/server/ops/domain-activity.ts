@@ -22,6 +22,7 @@ import {
 import { isAccountEmailType, sentEmailModuleAllows } from "../../shared/account-emails";
 import { resolveEmailTemplate } from "../../shared/email-templates";
 import { LOCKED_SKIP_EVENT, lockedSkipsNotification } from "../recurring/locked-skips";
+import { ownEmailOfInvoice } from "../recurring/template-email";
 import {
   listReadNotificationIds,
   markNotificationsRead,
@@ -160,10 +161,15 @@ const joinList = (v: string | string[] | null | undefined) => (Array.isArray(v) 
  * for the send dialog. Readable
  * by anyone who can send invoices or estimates (the Settings endpoints need the Settings module).
  * Template variables ({{invoice_number}}, {{client_first_name}}, ...) are filled in on send.
+ *
+ * With `invoiceSourceId`, `recurring` is the email set on the recurring template that made the
+ * invoice, or null.
  */
 export const emailTemplates = defineOp({
   access: "session",
-  run: ({ db }) => {
+  input: z.object({ invoiceSourceId: z.string().max(300).nullish() }),
+  run: (ctx, { invoiceSourceId }) => {
+    const { db } = ctx;
     const settings = readSettings(db) as Record<string, any>;
     const emails = settings.emails ?? {};
     // Empty subject or message: the send dialog uses the built-in text in the client's language.
@@ -188,10 +194,20 @@ export const emailTemplates = defineOp({
         },
         ccSelf: emails.ccSelf === true,
         attachPdf: emails.attachPdf !== false,
+        recurring: invoiceSourceId ? recurringEmailFor(ctx, invoiceSourceId) : null,
       },
     };
   },
 });
+
+/** Only for an invoice the member may email (assertMaySendEmail): it names the client's people. */
+function recurringEmailFor(ctx: OpContext, invoiceSourceId: string) {
+  const { modules, capabilities } = sessionOf(ctx).member.permissions;
+  if (!sentEmailModuleAllows("invoice", modules) || !capabilities.canCreateInvoices) return null;
+  const inv = findInvoice(ctx.db, invoiceSourceId);
+  if (!inv || !filterVisible(ctx, "invoices", [inv]).length) return null;
+  return ownEmailOfInvoice(ctx.db, inv);
+}
 
 /**
  * Resolves an emailed document once (by canonical sourceId, or by document number where PDF

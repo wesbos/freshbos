@@ -329,7 +329,7 @@ for (const field of ["To", "Cc"]) {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await page.route("**/api/emails/templates", async (route) => {
+    await page.route("**/api/emails/templates*", async (route) => {
       await gate;
       await route.fulfill({ json: { data: { ccSelf: true } } });
     });
@@ -354,6 +354,34 @@ for (const field of ["To", "Cc"]) {
   });
 }
 
+test("an invoice can still be sent when the email defaults don't load", async ({
+  page,
+  context,
+}) => {
+  const client = await createClient(page);
+  const invoice = await createInvoice(page, client.sourceId, 120, { status: "draft" });
+  await page.goto(`/invoices/${invoice.sourceId}`);
+  const open = page.getByRole("button", { name: "Send..." });
+  const send = page.getByRole("dialog", { name: /^Send Invoice/ });
+  const submit = send.getByRole("button", { name: "Send Invoice" });
+  const warning = send.getByRole("alert");
+  await expect(open).toBeVisible();
+  await context.setOffline(true);
+  await open.click();
+  await expect(warning).toContainText("Couldn't load your email settings.");
+  await expect(submit).toBeEnabled();
+  await context.setOffline(false);
+  await expect(warning).toHaveCount(0);
+  await send.getByRole("button", { name: "Cancel" }).click();
+
+  await page.route("**/api/emails/templates*", (route) => route.fulfill({ status: 500 }));
+  await open.click();
+  await expect(submit).toBeDisabled();
+  await expect(warning).toContainText("Couldn't load your email settings.");
+  await submit.click();
+  await expect(page.getByRole("main")).toContainText("This invoice has been sent.");
+});
+
 test("pending email defaults fill untouched fields and keep edits", async ({ page }) => {
   const client = await createClient(page);
   const invoice = await createInvoice(page, client.sourceId, 120, { status: "draft" });
@@ -365,7 +393,7 @@ test("pending email defaults fill untouched fields and keep edits", async ({ pag
     await gate;
     await route.continue();
   });
-  await page.route("**/api/emails/templates", async (route) => {
+  await page.route("**/api/emails/templates*", async (route) => {
     await gate;
     await route.fulfill({
       json: {

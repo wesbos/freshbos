@@ -1,4 +1,14 @@
-import { api, create, createClient, expect, pickClient, test, today, uniq } from "./helpers";
+import {
+  api,
+  create,
+  createClient,
+  createInvoice,
+  expect,
+  pickClient,
+  test,
+  today,
+  uniq,
+} from "./helpers";
 
 test("going from one template straight to another from the bell, then saving", async ({ page }) => {
   const client = await createClient(page);
@@ -356,4 +366,91 @@ test("an imported paused template: the editor shows Paused, saving Active resume
   await status.selectOption("Active");
   await page.getByRole("button", { name: "Save Recurring Template" }).click();
   await expect.poll(statusOf).toBe("Active");
+});
+
+test("the send dialog of a template's draft starts with the template's own email", async ({
+  page,
+}) => {
+  const client = await createClient(page);
+  // A second contact got the client's last invoice: other invoices start addressed to them too.
+  const contact = { clientSourceId: client.sourceId, email: "second@example.com" };
+  await create(page, "clientContacts", contact);
+  const last = await createInvoice(page, client.sourceId, 50);
+  await api(page, "POST", `/api/resources/invoices/${last.sourceId}/actions/send_by_email`, {
+    to: `${client.email}, ${contact.email}`,
+  });
+  const { sourceId } = await create(page, "recurringProfiles", {
+    clientSourceId: client.sourceId,
+    frequency: "m",
+    nextDate: "2099-01-01",
+    sendEmail: false,
+    lines: [{ name: "Hosting", qty: 1, unitCost: 100 }],
+  });
+  // A template that saves drafts has the email fields too.
+  await page.goto(`/recurring-templates/${sourceId}/edit`);
+  const email = page.getByRole("group", { name: "Email to the client" });
+  await email.getByLabel("To", { exact: true }).fill("billing@example.com");
+  await email.getByLabel("Cc", { exact: true }).fill("books@example.com");
+  await email.getByLabel("Subject").fill("Hosting for the month");
+  await email.getByLabel("Message").fill("About your hosting.");
+  await page.getByRole("button", { name: "Save Recurring Template" }).click();
+  await expect(page).toHaveURL(/\/recurring-templates$/);
+
+  const { invoiceSourceId } = await api(
+    page,
+    "POST",
+    `/api/resources/recurringProfiles/${sourceId}/actions/generate_now`,
+    {},
+  );
+  await page.goto(`/invoices/${invoiceSourceId}`);
+  await page.getByRole("button", { name: "Send..." }).click();
+  const send = page.getByRole("dialog", { name: /^Send Invoice/ });
+  await expect(send.getByRole("checkbox", { name: `Send to ${contact.email}` })).not.toBeChecked();
+  await expect(send.getByPlaceholder("client@example.com")).toHaveValue("billing@example.com");
+  await expect(send.getByPlaceholder("accounting@example.com")).toHaveValue("books@example.com");
+  await expect(send.getByLabel("Subject")).toHaveValue("Hosting for the month");
+  await expect(send.getByLabel("Personal Message")).toHaveValue(/^About your hosting\./);
+  await expect(send).toContainText("Filled in from this invoice's recurring template.");
+});
+
+test("a template's draft moved to another client in the editor isn't sent to the template's recipients", async ({
+  page,
+}) => {
+  const client = await createClient(page);
+  const other = await createClient(page, uniq("Globex"));
+  const { sourceId } = await create(page, "recurringProfiles", {
+    clientSourceId: client.sourceId,
+    frequency: "m",
+    nextDate: "2099-01-01",
+    sendEmail: false,
+    lines: [{ name: "Hosting", qty: 1, unitCost: 100 }],
+    email: { to: "billing@example.com", cc: "books@example.com", subject: "Hosting for the month" },
+  });
+  const { invoiceSourceId } = await api(
+    page,
+    "POST",
+    `/api/resources/recurringProfiles/${sourceId}/actions/generate_now`,
+    {},
+  );
+  await page.goto(`/invoices/${invoiceSourceId}/edit`);
+  await page.getByRole("button", { name: "Change Client" }).click();
+  await page.getByPlaceholder("Search clients...").fill(other.organization);
+  await page.getByRole("button", { name: other.organization }).click();
+  await expect(page.getByRole("main")).toContainText(other.organization);
+  await page.getByRole("button", { name: "Send To..." }).click();
+  const send = page.getByRole("dialog", { name: /^Send Invoice/ });
+  const submit = send.getByRole("button", { name: "Send Invoice" });
+  // Enabled once the defaults have loaded: what is shown now is what goes out.
+  await expect(submit).toBeEnabled();
+  await expect(send.getByPlaceholder("client@example.com")).toHaveValue(other.email);
+  await expect(send.getByPlaceholder("accounting@example.com")).toHaveValue("");
+  await submit.click();
+  await expect(page).toHaveURL(new RegExp(`/invoices/${invoiceSourceId}$`));
+  const { data: emails } = await api(
+    page,
+    "GET",
+    `/api/emails?entityType=invoice&entitySourceId=${invoiceSourceId}`,
+  );
+  expect(emails).toHaveLength(1);
+  expect(emails[0]).toMatchObject({ toEmail: other.email, ccEmail: null });
 });

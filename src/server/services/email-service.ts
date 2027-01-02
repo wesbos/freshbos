@@ -9,6 +9,7 @@ import { clients, creditNotes, estimates, invoices, sentEmails } from "../../db/
 import { storedEmailBody } from "../../shared/account-emails";
 import { APP_NAME } from "../../shared/app-info";
 import { savedChargePending } from "../payments/saved-cards";
+import { ownEmailOfInvoice } from "../recurring/template-email";
 import {
   defaultDocumentEmail,
   documentTranslator,
@@ -989,6 +990,7 @@ export async function sendEmail(db: DatabaseClient, input: SendEmailInput) {
   let clientSourceId = str(input.clientSourceId);
 
   let resolvedTo = str(input.toEmail ?? input.to ?? input.email);
+  let resolvedCc = input.ccEmail ?? input.cc;
   let resolvedSubject = str(input.subject);
   let resolvedBody = str(input.body ?? input.message ?? input.bodyText ?? input.bodyHtml);
 
@@ -1046,7 +1048,17 @@ export async function sendEmail(db: DatabaseClient, input: SendEmailInput) {
           : "",
         link,
       };
-      if (!resolvedTo) resolvedTo = str(client?.email);
+      // What's left out of an invoice from a recurring template is the template's own, if it has any.
+      // Not for a reminder, nor when it's sent as another client's.
+      const own =
+        entityType === "invoice" && !str(input.kind) && clientSourceId === doc.clientSourceId
+          ? ownEmailOfInvoice(db, doc)
+          : null;
+      if (!resolvedTo) {
+        resolvedTo = own?.toEmail ?? str(client?.email);
+        // Only with the template's own recipients: never added to a To chosen for this email.
+        resolvedCc ??= own?.ccEmail;
+      }
       // Without a saved template, the built-in text is in the client's language (FreshBooks parity).
       const builtIn = defaultDocumentEmail({
         language: docLocale.language,
@@ -1069,8 +1081,8 @@ export async function sendEmail(db: DatabaseClient, input: SendEmailInput) {
         settings,
         entityType === "invoice" ? "invoice" : "estimate",
       );
-      if (!resolvedSubject) resolvedSubject = str(saved.subject) ?? builtIn.subject;
-      if (!resolvedBody) resolvedBody = str(saved.body) ?? builtIn.message;
+      if (!resolvedSubject) resolvedSubject = own?.subject ?? str(saved.subject) ?? builtIn.subject;
+      if (!resolvedBody) resolvedBody = own?.body ?? str(saved.body) ?? builtIn.message;
       // Variables from Settings → Email templates are filled in whether the text is the saved default or was edited.
       resolvedSubject = fillTemplate(resolvedSubject, vars);
       resolvedBody = fillTemplate(resolvedBody, vars);
@@ -1178,7 +1190,7 @@ export async function sendEmail(db: DatabaseClient, input: SendEmailInput) {
     throw new EmailValidationError(
       "No recipient email address. Add an email to the client or enter one.",
     );
-  const ccList = parseAddressList(str(input.ccEmail ?? input.cc));
+  const ccList = parseAddressList(str(resolvedCc));
   // Unknown {{placeholders}} never reach the client.
   if (resolvedSubject) resolvedSubject = stripPlaceholders(resolvedSubject);
   if (resolvedBody) resolvedBody = stripPlaceholders(resolvedBody);

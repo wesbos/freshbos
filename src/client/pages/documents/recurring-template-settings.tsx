@@ -168,119 +168,118 @@ export function RecurringTemplateSettings({
               </div>
             ) : null}
           </div>
-          {value.sendEmail ? (
-            <fieldset style={{ border: "none", padding: 0, margin: 0, display: "grid", gap: 8 }}>
-              <legend style={{ fontWeight: 600, marginBottom: 6 }}>Email to the client</legend>
-              {clientChanged ? (
-                <div role="status" className="muted" style={{ fontSize: 12 }}>
-                  The client changed, so To and Cc were cleared. Check that the subject and message
-                  suit the new client.
-                </div>
-              ) : null}
-              {notOnClient.length ? (
-                <div role="status" className="notice warn" style={{ fontSize: 12 }}>
-                  {notOnClient.join(", ")} {notOnClient.length === 1 ? "isn't" : "aren't"} one of{" "}
-                  {clientsAddresses}, but this template's invoices are emailed to{" "}
-                  {notOnClient.length === 1 ? "it" : "them"}. Remove{" "}
-                  {notOnClient.length === 1 ? "it" : "them"} from To or Cc if that's a mistake.
-                </div>
-              ) : null}
-              {contacts.length > 1 ? (
-                <div style={{ display: "grid", gap: 4 }}>
-                  {contacts.map((c) => (
-                    <div key={c.email} style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                      <span
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {c.name || c.email}
-                      </span>
-                      <label style={label}>
-                        <input
-                          type="checkbox"
-                          aria-label={`Send to ${c.email}`}
-                          checked={hasAddress(toList, c.email)}
-                          onChange={(e) =>
-                            setEmail({
-                              to: toggleAddress(toList, c.email, e.target.checked),
-                              ...(e.target.checked
-                                ? { cc: toggleAddress(value.email.cc, c.email, false) }
-                                : {}),
-                            })
-                          }
-                        />
-                        To
-                      </label>
-                      <label style={label}>
-                        <input
-                          type="checkbox"
-                          aria-label={`Cc ${c.email}`}
-                          checked={hasAddress(value.email.cc, c.email)}
-                          onChange={(e) =>
-                            setEmail({
-                              cc: toggleAddress(value.email.cc, c.email, e.target.checked),
-                              ...(e.target.checked
-                                ? { to: toggleAddress(toList, c.email, false) }
-                                : {}),
-                            })
-                          }
-                        />
-                        Cc
-                      </label>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-              <div className="field">
-                <label htmlFor={`${id}-to`}>To</label>
-                <input
-                  id={`${id}-to`}
-                  className="input"
-                  placeholder={contacts[0]?.email ?? "The client's email"}
-                  value={value.email.to}
-                  onChange={(e) => setEmail({ to: e.target.value })}
-                />
+          <fieldset style={{ border: "none", padding: 0, margin: 0, display: "grid", gap: 8 }}>
+            <legend style={{ fontWeight: 600, marginBottom: 6 }}>Email to the client</legend>
+            {clientChanged ? (
+              <div role="status" className="muted" style={{ fontSize: 12 }}>
+                The client changed, so To and Cc were cleared. Check that the subject and message
+                suit the new client.
               </div>
-              <div className="field">
-                <label htmlFor={`${id}-cc`}>Cc</label>
-                <input
-                  id={`${id}-cc`}
-                  className="input"
-                  placeholder="accounting@example.com"
-                  value={value.email.cc}
-                  onChange={(e) => setEmail({ cc: e.target.value })}
-                />
+            ) : null}
+            {notOnClient.length ? (
+              <div role="status" className="notice warn" style={{ fontSize: 12 }}>
+                {notOnClient.join(", ")} {notOnClient.length === 1 ? "isn't" : "aren't"} one of{" "}
+                {clientsAddresses}, but this template's invoices are emailed to{" "}
+                {notOnClient.length === 1 ? "it" : "them"}. Remove{" "}
+                {notOnClient.length === 1 ? "it" : "them"} from To or Cc if that's a mistake.
               </div>
-              <div className="field">
-                <label htmlFor={`${id}-subject`}>Subject</label>
-                <input
-                  id={`${id}-subject`}
-                  className="input"
-                  placeholder="Default (Settings → Email)"
-                  value={value.email.subject}
-                  onChange={(e) => setEmail({ subject: e.target.value })}
-                />
+            ) : null}
+            {contacts.length > 1 ? (
+              <div style={{ display: "grid", gap: 4 }}>
+                {contacts.map((c) => (
+                  <div key={c.email} style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <span
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {c.name || c.email}
+                    </span>
+                    <label style={label}>
+                      <input
+                        type="checkbox"
+                        aria-label={`Send to ${c.email}`}
+                        checked={hasAddress(toList, c.email)}
+                        onChange={(e) =>
+                          setEmail({
+                            to: toggleAddress(toList, c.email, e.target.checked),
+                            ...(e.target.checked
+                              ? { cc: toggleAddress(value.email.cc, c.email, false) }
+                              : {}),
+                          })
+                        }
+                      />
+                      To
+                    </label>
+                    <label style={label}>
+                      <input
+                        type="checkbox"
+                        aria-label={`Cc ${c.email}`}
+                        checked={hasAddress(value.email.cc, c.email)}
+                        onChange={(e) =>
+                          setEmail({
+                            cc: toggleAddress(value.email.cc, c.email, e.target.checked),
+                            ...(e.target.checked
+                              ? { to: toggleAddress(toList, c.email, false) }
+                              : {}),
+                          })
+                        }
+                      />
+                      Cc
+                    </label>
+                  </div>
+                ))}
               </div>
-              <div className="field">
-                <label htmlFor={`${id}-message`}>Message</label>
-                <textarea
-                  id={`${id}-message`}
-                  className="input"
-                  rows={4}
-                  placeholder="The invoice email's message (Settings → Email)"
-                  value={value.email.message}
-                  onChange={(e) => setEmail({ message: e.target.value })}
-                />
-              </div>
-              <div className="muted" style={{ fontSize: 12 }}>
-                Leave a field empty to use the default. The pay link is added to the message.
-              </div>
-            </fieldset>
-          ) : null}
+            ) : null}
+            <div className="field">
+              <label htmlFor={`${id}-to`}>To</label>
+              <input
+                id={`${id}-to`}
+                className="input"
+                placeholder={contacts[0]?.email ?? "The client's email"}
+                value={value.email.to}
+                onChange={(e) => setEmail({ to: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`${id}-cc`}>Cc</label>
+              <input
+                id={`${id}-cc`}
+                className="input"
+                placeholder="accounting@example.com"
+                value={value.email.cc}
+                onChange={(e) => setEmail({ cc: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`${id}-subject`}>Subject</label>
+              <input
+                id={`${id}-subject`}
+                className="input"
+                placeholder="Default (Settings → Email)"
+                value={value.email.subject}
+                onChange={(e) => setEmail({ subject: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`${id}-message`}>Message</label>
+              <textarea
+                id={`${id}-message`}
+                className="input"
+                rows={4}
+                placeholder="The invoice email's message (Settings → Email)"
+                value={value.email.message}
+                onChange={(e) => setEmail({ message: e.target.value })}
+              />
+            </div>
+            <div className="muted" style={{ fontSize: 12 }}>
+              {value.sendEmail ? "" : "Each draft starts with this when you send it. "}
+              Leave a field empty to use the default. The pay link is added to the message.
+            </div>
+          </fieldset>
           <fieldset style={{ border: "none", padding: 0, margin: 0, display: "grid", gap: 6 }}>
             <legend style={{ fontWeight: 600, marginBottom: 6 }}>Unbilled time and expenses</legend>
             <label style={label}>

@@ -136,7 +136,7 @@ export function useInvoiceBulkActions({
         }
         if (
           !window.confirm(
-            `Email ${sendable.length} invoice(s) to their clients with your default invoice email?`,
+            `Email ${sendable.length} invoice(s) to their clients with your default invoice email? An invoice from a recurring template uses the template's own recipients and text, if it has any.`,
           )
         )
           return;
