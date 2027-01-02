@@ -1327,7 +1327,7 @@ a {
   padding: 8px;
 }
 .btn.danger:hover {
-  background: var(--red-soft);
+  background: var(--danger-bg);
 }
 .btn.ghost {
   border-color: transparent;

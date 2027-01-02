@@ -599,7 +599,17 @@ test("an owner deletes a business, and restores it from My Account exactly as it
   await owner.page.goto("/");
   await switchTo(owner.page, name);
   await owner.page.goto("/settings/business");
-  await owner.page.getByRole("button", { name: "Delete business" }).click();
+  const deleteButton = owner.page.getByRole("button", { name: "Delete business" });
+  await deleteButton.hover();
+  // Measure the colours once the hover transition has finished, not part way through it.
+  await deleteButton.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  await expectNoSeriousViolations(
+    owner.page,
+    "delete-business button hover",
+    testInfo,
+    ".btn.danger",
+  );
+  await deleteButton.click();
   const dialog = owner.page.getByRole("dialog", { name: `Delete ${name}` });
   const confirm = dialog.getByRole("button", { name: "Delete business" });
   await expectNoSeriousViolations(owner.page, "delete-business dialog", testInfo);
