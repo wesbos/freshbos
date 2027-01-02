@@ -166,6 +166,11 @@ export function RecurringTemplateSettings({
               <div className="muted" style={{ fontSize: 12 }}>
                 Only owners and admins can manage automatic card billing.
               </div>
+            ) : value.autoBill && value.sendEmail && savedKind !== "bank" ? (
+              <div className="muted" style={{ fontSize: 12 }}>
+                When a card is charged and payment receipts are on, the receipt, with a link to the
+                invoice, is emailed instead of the invoice.
+              </div>
             ) : null}
           </div>
           {value.sendEmail ? (

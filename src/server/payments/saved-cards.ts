@@ -475,6 +475,13 @@ export type AutoBillState = {
   replay?: { key: string; body: string } | null;
   /** The template named a saved method that was removed, so the client's default was charged (#1252). */
   usedDefault?: boolean;
+  /** Stripe's answer: it has the money, or (false, rare for a card) is still processing it. */
+  succeeded?: boolean;
+  /**
+   * The receipt is sent instead of the invoice email, also to `cc`: the template's own To and Cc when
+   * it charged this client's card. Null once the invoice is emailed.
+   */
+  receiptOnly?: { clientSourceId: string | null; cc: string } | null;
   at: string;
 };
 
@@ -973,6 +980,8 @@ export async function autoBillInvoice(
      * automatically). Default: whether it is one now.
      */
     invoiceDraft?: boolean;
+    /** Kept with the charge of a card (AutoBillState). */
+    receiptOnly?: AutoBillState["receiptOnly"];
   } = {},
 ): Promise<AutoBillResult> {
   const attempt = Math.max(1, opts.attempt ?? 1);
@@ -1087,6 +1096,8 @@ export async function autoBillInvoice(
     stripeHasIt: false,
     replay: null,
     usedDefault: fellBack,
+    // A retry has none, so an earlier attempt's is taken off.
+    receiptOnly: (method === "card" && opts.receiptOnly) || null,
   });
   const charge = () =>
     chargeSavedCardPatiently(stripe, {
@@ -1152,6 +1163,7 @@ export async function autoBillInvoice(
       method,
       attempt,
       paymentIntentId: result.paymentIntentId,
+      succeeded: result.status === "succeeded",
     });
     // A charged invoice has been issued, emailed or not: it isn't a draft waiting for review. Read
     // again, since the charge took a while. An archived one refuses to be marked sent.

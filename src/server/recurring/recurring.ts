@@ -20,8 +20,9 @@
  * do nothing until the owner sets one: FreshBooks keeps billing until then.
  *
  * Auto-bill (autoBill): the client's saved card is charged as soon as the invoice is created
- * (src/server/payments/saved-cards.ts), then the invoice is emailed or marked sent. Like email, only
- * the most recent missed date is charged. A failed charge leaves the invoice unpaid with its pay link.
+ * (src/server/payments/saved-cards.ts), then the invoice is emailed, or only marked sent when the
+ * card was charged and the receipt is emailed instead. Like email, only the most recent missed date
+ * is charged. A failed charge leaves the invoice unpaid with its pay link.
  *
  * Client credit (Settings → Recurring Templates → "Automatically apply client credit", on by default
  * like FreshBooks): credit the client has (credit notes, overpayments) is applied to each new invoice
@@ -32,7 +33,12 @@ import { trackAutomaticChanges } from "../audit/record-changes";
 import { and, eq, sql } from "drizzle-orm";
 import type { DatabaseClient, SqliteDatabase } from "../../db/client";
 import { clients, invoices, payments, projects, recurringProfiles } from "../../db/schema";
-import { autoBillInvoice, autoBillStateOf, isDraftInvoice } from "../payments/saved-cards";
+import {
+  autoBillInvoice,
+  autoBillStateOf,
+  isDraftInvoice,
+  setAutoBillState,
+} from "../payments/saved-cards";
 import { oneAtATime } from "../payments/charge-lock";
 import type { AutoBillResult } from "../payments/saved-cards";
 import { loadReportBusinessInfo, businessToday } from "../repositories/business-info";
@@ -62,6 +68,7 @@ import type { ProjectExpenseRow } from "../../shared/project-expenses";
 import { clientDocumentLocale } from "../document-locale";
 import { perDatabase } from "../runtime/per-database";
 import { readSettings } from "../settings-store";
+import { receiptIsEmailed } from "../notifications/notification-emails";
 import { sendEmail } from "../services/email-service";
 import type { StripeConfig } from "../stripe";
 
@@ -858,9 +865,10 @@ export function issuedCount(
 
 /**
  * Delivers an invoice issued on schedule: applies the client's credits (when that's on), charges
- * the saved card (autoBill), then emails it and marks it sent (send), or leaves it a draft. A failed
- * email leaves the draft for the owner. Also used by retainer periods (src/server/recurring/retainers.ts),
- * whose events carry retainerSourceId instead of profileSourceId.
+ * the saved card (autoBill), then emails it and marks it sent (send), or leaves it a draft. When the
+ * receipt is sent instead (AutoBillState.receiptOnly), it isn't emailed. A failed email leaves the
+ * draft for the owner. Also used by retainer periods (src/server/recurring/retainers.ts), whose
+ * events carry retainerSourceId instead of profileSourceId.
  */
 export async function deliverIssuedInvoice(
   deps: Deps,
@@ -920,6 +928,7 @@ async function deliver(
   }
 
   if (opts.autoBill) {
+    const cc = [opts.email?.toEmail, opts.email?.ccEmail].filter(Boolean).join(",");
     // Held like every other charge on the invoice (src/server/payments/charge-lock.ts).
     result.autoBill = await oneAtATime(deps.db, invoiceSourceId, () =>
       autoBillInvoice(deps.db, deps.stripe ?? null, invoiceSourceId, {
@@ -927,6 +936,10 @@ async function deliver(
         recordEvent: opts.recordEvent,
         // Not emailed: a failed charge mustn't send the client a pay link for a draft.
         invoiceDraft: !opts.send,
+        receiptOnly:
+          opts.send && receiptIsEmailed(deps.db, opts.clientSourceId, cc)
+            ? { clientSourceId: opts.clientSourceId, cc }
+            : null,
       }),
     );
   }
@@ -941,6 +954,20 @@ async function deliver(
       amount: creditAppliedAmount,
     });
   };
+
+  // The card was charged, which marked the invoice sent: the receipt, with a link to the invoice, is
+  // emailed instead of the invoice (as in FreshBooks). The webhook can say so before Stripe's answer.
+  const issued =
+    opts.autoBill &&
+    deps.db.select().from(invoices).where(eq(invoices.sourceId, invoiceSourceId)).get();
+  const charge = issued ? autoBillStateOf(issued) : null;
+  if (charge?.receiptOnly) {
+    if (charge.succeeded || charge.status === "paid") {
+      recordCreditApplied();
+      return result;
+    }
+    setAutoBillState(deps.db, invoiceSourceId, { ...charge, receiptOnly: null });
+  }
 
   let emailed = false;
   try {

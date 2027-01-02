@@ -1028,7 +1028,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     // Plugins (#1017): the hourly sync of whichever connection is due first. Never throws.
     const pluginsAt = await runPluginsStep(this.services);
     // Last, so emails queued by the steps above (a recurring invoice sent) go out in this run.
-    const emailsAt = await deliverNotificationEmails({ db: this.db, sqlite: this.sqlite! });
+    const emailsAt = await deliverNotificationEmails(this.services);
     const pushesAt = await deliverPushNotifications({
       db: this.db,
       sqlite: this.sqlite!,
