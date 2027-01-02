@@ -2464,7 +2464,7 @@ export function ClientDetailPage() {
                         style={{
                           width: `${((outstandingAmount - overdueAmount) / outstandingAmount) * 100}%`,
                           height: "100%",
-                          background: "#9ec5fe",
+                          background: "#9cc0e8",
                         }}
                       />
                     </>
@@ -2477,7 +2477,7 @@ export function ClientDetailPage() {
                     {
                       label: "Not yet due",
                       amount: outstandingAmount - overdueAmount,
-                      color: "#9ec5fe",
+                      color: "#9cc0e8",
                     },
                   ].map((seg) => (
                     <div

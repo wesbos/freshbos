@@ -3426,9 +3426,9 @@ export function SettingsDetailPage() {
               type="button"
               className="btn primary"
               style={{
-                background: "var(--ui-green)",
-                borderColor: "var(--ui-green)",
-                color: "#fff",
+                background: "var(--primary)",
+                borderColor: "var(--primary)",
+                color: "var(--on-primary)",
                 minWidth: 130,
               }}
               onClick={doSave}
