@@ -458,6 +458,72 @@ test("Default Hourly Rate heading on /settings/time-tracking has the same spacin
   expect(gaps!.beforeRate).toBeGreaterThanOrEqual(gaps!.beforeRounding - 1);
 });
 
+// Section groups of the /settings cards. Color is only an extra cue beside the card titles.
+const CARD_GROUPS = [
+  ["Basic Information", "Tax and Financial Information", "Brand Appearance"],
+  [
+    "Online Payments",
+    "Payment Options",
+    "Reminders & Late Fees",
+    "Invoices",
+    "Recurring Templates",
+  ],
+  ["Email Customization", "Notifications"],
+  ["Expenses", "Time Tracking", "Accounting"],
+  ["Import from FreshBooks", "AI Categorization", "AI Assistants & MCP", "Webhooks", "Plugins"],
+  ["Single Sign-On (OIDC)", "Backups"],
+];
+
+test("settings card icons have one color per section group, in light and dark", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/settings");
+  const cards = page.locator(".settings-hub-grid").getByRole("link");
+
+  /** Each card icon's rendered outline color, by card title. */
+  const read = async () => {
+    const colors: Record<string, string | undefined> = {};
+    for (const title of CARD_GROUPS.flat()) {
+      const icon = cards
+        .filter({ has: page.getByRole("heading", { name: title, exact: true }) })
+        .locator("svg");
+      await expect(icon, title).toHaveAttribute("aria-hidden", "true");
+      colors[title] = await icon.evaluate((svg) =>
+        [...svg.querySelectorAll("*")]
+          .map((el) => getComputedStyle(el).stroke)
+          .find((stroke) => stroke !== "none"),
+      );
+      expect(colors[title], `${title} has an outline color`).toBeTruthy();
+    }
+    return colors;
+  };
+
+  const light = await read();
+  await page.getByRole("button", { name: "Account menu" }).click();
+  const darkTheme = page
+    .getByRole("radiogroup", { name: "Color theme" })
+    .getByRole("radio", { name: "Dark" });
+  await darkTheme.click();
+  await expect(darkTheme).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("Escape");
+  const dark = await read();
+
+  for (const [theme, colors] of Object.entries({ light, dark })) {
+    for (const [first, ...rest] of CARD_GROUPS) {
+      for (const title of rest) {
+        expect.soft(colors[title], `${theme}: ${title} matches ${first}`).toBe(colors[first]);
+      }
+    }
+    expect
+      .soft(new Set(CARD_GROUPS.map(([first]) => colors[first])).size, `${theme}: group colors`)
+      .toBe(CARD_GROUPS.length);
+  }
+  for (const title of CARD_GROUPS.flat()) {
+    expect.soft(dark[title], `${title} changes with the theme`).not.toBe(light[title]);
+  }
+});
+
 test("clicking another section in the settings menu keeps the unsaved-changes prompt", async ({
   browser,
 }) => {

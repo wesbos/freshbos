@@ -11,7 +11,7 @@ import type { EmailProvider } from "../../shared/email-providers";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LockedSettingsNote } from "../components/locked-settings-note";
 import { ConfirmAuthModal } from "../components/confirm-auth-modal";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -682,6 +682,47 @@ const SECTIONS: SettingsSectionMeta[] = [
   },
 ];
 
+type IconTone = "blue" | "success" | "purple" | "amber" | "gray" | "red";
+
+/**
+ * Hub card icon color by section group. The card title names the section; color is an extra cue.
+ * "success" is the darker green, which shows up better than "green" on a light card.
+ */
+const ICON_TONES: Record<SettingsSectionId, IconTone> = {
+  business: "blue",
+  finance: "blue",
+  brand: "blue",
+  payments: "success",
+  "payment-options": "success",
+  reminders: "success",
+  invoices: "success",
+  "recurring-templates": "success",
+  emails: "purple",
+  notifications: "purple",
+  expenses: "amber",
+  "time-tracking": "amber",
+  accounting: "amber",
+  import: "gray",
+  ai: "gray",
+  mcp: "gray",
+  webhooks: "gray",
+  plugins: "gray",
+  oidc: "red",
+  backups: "red",
+  // No hub card; listed so the mapping covers every section id.
+  profile: "red",
+};
+
+/** Recolors an icon by overriding the accent variables its drawing uses, for that subtree only. */
+function iconToneStyle(id: SettingsSectionId): CSSProperties {
+  const tone = ICON_TONES[id];
+  return {
+    // --gray is nearly white in dark mode, too pale for the solid shapes in these drawings.
+    "--accent": `var(--${tone === "gray" ? "text-muted" : tone})`,
+    "--accent-soft": `var(--${tone === "success" ? "green" : tone}-soft)`,
+  } as CSSProperties;
+}
+
 /** Sections this member sees: Backups and Single Sign-On are for the owner only, Webhooks for owners and admins. */
 function useVisibleSections(): SettingsSectionMeta[] {
   const session = useSession();
@@ -1227,7 +1268,7 @@ export function SettingsPage() {
                 e.currentTarget.style.boxShadow = "0 1px 2px rgba(24,41,74,0.04)";
               }}
             >
-              <div style={{ flexShrink: 0, marginTop: 2 }}>{s.icon}</div>
+              <div style={{ flexShrink: 0, marginTop: 2, ...iconToneStyle(s.id) }}>{s.icon}</div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div
                   style={{
