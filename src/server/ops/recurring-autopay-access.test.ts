@@ -247,6 +247,65 @@ describe("recurring template AutoPay role checks", () => {
     ).toBe(200);
   });
 
+  it("reads a blank or padded status on an AutoPay template the way the scheduler does", async () => {
+    const { as, ownerCookie, adminCookie, managerCookie, client1 } = await setup();
+
+    const autoTpl = (
+      await as(ownerCookie, "POST", "/api/resources/recurringProfiles", {
+        clientSourceId: client1.sourceId,
+        frequency: "m",
+        nextDate: "2028-04-01",
+        autoBill: true,
+        onlinePaymentsEnabled: false,
+        lines: [{ name: "Hosting", qty: 1, unitCost: 300 }],
+      })
+    ).json.data;
+    const path = `/api/resources/recurringProfiles/${autoTpl.sourceId}`;
+    const stored = async () => (await as(ownerCookie, "GET", path)).json.data;
+
+    // A manager can still pause the template and edit its notes.
+    expect((await as(managerCookie, "PUT", path, { status: "Paused" })).status).toBe(200);
+    expect(
+      (await as(managerCookie, "PUT", path, { notes: "Paused while the client is away" })).status,
+    ).toBe(200);
+    expect((await stored()).status).toBe("Paused");
+    expect((await stored()).notes).toBe("Paused while the client is away");
+
+    // Each of these reads as Active, so each is a resume only an owner or admin may make.
+    for (const status of [null, "", "   ", " active ", "Active ", "ACTIVE"]) {
+      const res = await as(managerCookie, "PUT", path, { status });
+      expect(res.status, JSON.stringify(status)).toBe(403);
+      expect((await stored()).status, JSON.stringify(status)).toBe("Paused");
+    }
+    expect((await as(managerCookie, "PUT", path, { profile: { status: " active " } })).status).toBe(
+      403,
+    );
+    expect((await stored()).status).toBe("Paused");
+
+    // Online payments that were turned off stay off unless an owner or admin turns them on.
+    for (const onlinePaymentsEnabled of [true, null, "", 1, "true"]) {
+      const res = await as(managerCookie, "PUT", path, { onlinePaymentsEnabled });
+      expect(res.status, JSON.stringify(onlinePaymentsEnabled)).toBe(403);
+    }
+    expect((await stored()).rawJson.onlinePaymentsEnabled).toBe(false);
+    expect((await as(managerCookie, "PUT", path, { onlinePaymentsEnabled: false })).status).toBe(
+      200,
+    );
+
+    // An owner sending a blank status leaves the template paused rather than resuming it.
+    expect((await as(ownerCookie, "PUT", path, { status: null })).status).toBe(200);
+    expect((await stored()).status).toBe("Paused");
+    expect((await as(ownerCookie, "PUT", path, { status: "" })).status).toBe(200);
+    expect((await stored()).status).toBe("Paused");
+
+    // Owners and admins can still resume it.
+    expect((await as(adminCookie, "PUT", path, { status: " active " })).status).toBe(200);
+    expect((await stored()).status).toBe("active");
+    expect((await as(managerCookie, "PUT", path, { status: "paused" })).status).toBe(200);
+    expect((await as(ownerCookie, "PUT", path, { status: "Active" })).status).toBe(200);
+    expect((await stored()).status).toBe("Active");
+  });
+
   it("prevents a manager from running generate_now on an AutoPay template, while allowing admins and non-AutoPay templates", async () => {
     const { as, ownerCookie, adminCookie, managerCookie, client1 } = await setup();
 

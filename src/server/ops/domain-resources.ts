@@ -12,6 +12,7 @@ import {
 import { copyProjectTeam, takeDuplicateOf } from "./project-duplicate";
 import { invalidDateMessage, isRealIsoDate, isRealIsoDay } from "../../shared/iso-date";
 import { moneyAmountProblem, moneyDecimals, parseMinor, storedMoney } from "../../shared/money";
+import { isActiveRecurringStatus } from "../../shared/recurring-status";
 import {
   CLIENT_REQUEST_ID_KEY,
   EXPECTED_VERSION_KEY,
@@ -1169,11 +1170,11 @@ function assertRecurringAutoBillAllowed(
   )
     throw new OpError(403, billingError);
 
-  const wasActive = String(existing.status ?? "active").toLowerCase() === "active";
+  // Read as the scheduler reads it: a blank, null or padded "active" all mean Active.
   if (
     flat.status !== undefined &&
-    !wasActive &&
-    String(flat.status ?? "").toLowerCase() === "active"
+    !isActiveRecurringStatus(existing.status) &&
+    isActiveRecurringStatus(flat.status)
   )
     throw new OpError(403, billingError);
 
@@ -1182,7 +1183,12 @@ function assertRecurringAutoBillAllowed(
     throw new OpError(403, billingError);
 
   const currentRaw = isRecord(existing.rawJson) ? existing.rawJson : {};
-  if (flat.onlinePaymentsEnabled === true && currentRaw.onlinePaymentsEnabled === false)
+  // The writer turns on online payments for anything but false (onlinePaymentsRaw).
+  if (
+    "onlinePaymentsEnabled" in flat &&
+    flat.onlinePaymentsEnabled !== false &&
+    currentRaw.onlinePaymentsEnabled === false
+  )
     throw new OpError(403, billingError);
 
   if (
