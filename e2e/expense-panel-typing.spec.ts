@@ -94,3 +94,54 @@ test("typing while a save finishes is kept (#1598)", async ({ page }) => {
   expect(String(stored.data.expense.notes)).toBe("Desk");
   expect(Number(stored.data.expense.amount)).toBe(123.45);
 });
+
+test("an edit from a failed save survives the next reload (#1598)", async ({ page }) => {
+  const { sourceId } = await create(page, "expenses", {
+    vendor: uniq("Acme Furniture"),
+    amount: "123.45",
+    currencyCode: "USD",
+    date: "2026-03-05",
+    notes: "Stored note",
+  });
+  const detailPath = `/api/expenses/${sourceId}`;
+  await page.goto(`/expenses/${sourceId}`);
+  const dialog = page.getByRole("dialog");
+  const notes = dialog.getByLabel("Description / Notes");
+  await expect(notes).toHaveValue("Stored note");
+
+  // The save fails.
+  await page.route(
+    (url) => url.pathname === detailPath,
+    (route: Route) =>
+      route.request().method() === "PUT"
+        ? route.fulfill({
+            status: 503,
+            contentType: "application/json",
+            body: JSON.stringify({ error: "Service unavailable" }),
+          })
+        : route.fallback(),
+  );
+  await notes.fill("Desk for January");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByText("Service unavailable")).toBeVisible();
+
+  // Attaching a receipt reloads the expense. The unsaved note stays.
+  const reloaded = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === detailPath && r.request().method() === "GET",
+  );
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: "receipt.png",
+    mimeType: "image/png",
+    buffer: Buffer.concat([
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+      Buffer.from(crypto.randomUUID()),
+    ]),
+  });
+  await reloaded;
+  await expect(page.getByText("Attached receipt.png")).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(notes).toHaveValue("Desk for January");
+});

@@ -2478,17 +2478,9 @@ function ExpenseDetailReceiptDrawer({
         taxPatch[`taxAmount${i + 1}`] = t.amount;
       });
     }
-    fields.markSubmitted({
-      vendor,
-      date,
-      amount,
-      currency,
-      notes,
-      categorySourceId,
-      clientSourceId,
-      projectSourceId,
-      isPersonal,
-    });
+    // What this save sends, captured now so typing during the save stays protected. Marked as
+    // saved only once the save succeeds: after a failed save, the edits must survive a reload.
+    const sent = fields.values;
     try {
       await updateExpense.mutateAsync({
         sourceId,
@@ -2505,6 +2497,7 @@ function ExpenseDetailReceiptDrawer({
           ...taxPatch,
         },
       });
+      fields.markSubmitted(sent);
       toast("Expense updated", "success");
     } catch (err) {
       toast((err as Error).message, "error");
