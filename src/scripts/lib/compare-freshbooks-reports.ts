@@ -1877,13 +1877,6 @@ export function compareFreshBooksReports(
           currency,
           ...(dateField ? { dateField } : {}),
         });
-        const bbDetails = runReportImpl(db, "invoice-details", {
-          start: period.start,
-          end: period.end,
-          currency,
-          view: "details",
-          ...(dateField ? { dateField } : {}),
-        });
         const cardMinor = (label: string) => {
           const c = bb.summaryCards?.find((x) => x.label === label);
           return moneyToMinor(c?.value ?? 0, decimals);
@@ -1934,7 +1927,19 @@ export function compareFreshBooksReports(
         };
         const fbClients = new Map<string, ClientTotals>();
         const fbInvoices = new Map<string, InvoiceTotals>();
-        const respClients = Array.isArray(resp.clients) ? resp.clients : null;
+        // An empty list on a summary-only report means the client rows were omitted.
+        // Still compare any rows FreshBooks supplies, even if it sets the flag.
+        const sentClients = Array.isArray(resp.clients) ? resp.clients : null;
+        const summaryOnly = resp.summary_only === true && !sentClients?.length;
+        if (summaryOnly) {
+          runNote = [
+            runNote,
+            "FreshBooks sent only the totals for this period, so clients and invoices weren't compared. Export a shorter period with --start and --end to compare them",
+          ]
+            .filter(Boolean)
+            .join(". ");
+        }
+        const respClients = summaryOnly ? null : sentClients;
         let fbHasInvoices = Boolean(respClients && respClients.length === 0 && fbSummary);
         for (const item of respClients ?? []) {
           if (!isRecord(item)) continue;
@@ -1984,7 +1989,7 @@ export function compareFreshBooksReports(
 
         const bbClients = new Map<string, ClientTotals>();
         const bbInvoices = new Map<string, InvoiceTotals>();
-        for (const row of bb.rows) {
+        for (const row of respClients ? bb.rows : []) {
           if (row.kind === "subtotal" && row.label.startsWith("Total ")) {
             const name = row.label.slice("Total ".length).trim();
             const uid = refOrNull(row.key);
@@ -2017,8 +2022,18 @@ export function compareFreshBooksReports(
             bbInvoices.set(invKey, prevInv);
           }
         }
+        // The details view only feeds the per-invoice checks, so skip it when there are none to make.
+        const bbDetails = fbHasInvoices
+          ? runReportImpl(db, "invoice-details", {
+              start: period.start,
+              end: period.end,
+              currency,
+              view: "details",
+              ...(dateField ? { dateField } : {}),
+            })
+          : null;
         let currentInv: InvoiceTotals | null = null;
-        for (const row of bbDetails.rows) {
+        for (const row of bbDetails?.rows ?? []) {
           if (row.kind === "line" && row.indentLevel === 1 && row.href?.startsWith("/invoices/")) {
             const invId = row.href.slice("/invoices/".length);
             currentInv = bbInvoices.get(`id:${invId}`) ?? null;

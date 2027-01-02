@@ -986,6 +986,72 @@ describe("compareFreshBooksReports", () => {
     }
   });
 
+  it("compares only the totals when FreshBooks sends invoice_details without its clients (summary_only)", () => {
+    const { sqlite, db } = seedMatchingBooks(process.env.DATABASE_URL!);
+    try {
+      changeReport(sqlite, "report:invoice_details", (r) => {
+        r.summary_only = true;
+        r.clients = [];
+      });
+      const run = () => compareFreshBooksReports(db, sqlite, { reportTypes: ["invoice-details"] });
+      const same = run();
+      expect(same.differences).toEqual([]);
+      expect(same.reports[0]?.linesCompared).toBe(3);
+      expect(same.reports[0]?.note).toContain("FreshBooks sent only the totals");
+
+      // The totals still count.
+      changeReport(sqlite, "report:invoice_details", (r) => {
+        const summary = r.summary as Record<string, unknown>;
+        summary.total = { amount: "1131.00", code: "CAD" };
+        summary.paid = { amount: "1129.00", code: "CAD" };
+        summary.outstanding = { amount: "2.00", code: "CAD" };
+      });
+      expect(
+        run()
+          .differences.map((d) => d.line)
+          .sort(),
+      ).toEqual(["Total Invoiced", "Total Outstanding", "Total Paid"]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it("still reports missing invoice_details clients and invoices unless summary_only is literally true", () => {
+    const { sqlite, db } = seedMatchingBooks(process.env.DATABASE_URL!);
+    try {
+      for (const flag of [undefined, false, "true", 1]) {
+        changeReport(sqlite, "report:invoice_details", (r) => {
+          if (flag === undefined) delete r.summary_only;
+          else r.summary_only = flag;
+          r.clients = [];
+        });
+        const result = compareFreshBooksReports(db, sqlite, { reportTypes: ["invoice-details"] });
+        const lines = result.differences.map((d) => d.line);
+        expect(lines.some((l) => l.endsWith(" / Total Invoiced"))).toBe(true);
+        expect(lines.some((l) => l.endsWith(" / Total"))).toBe(true);
+        expect(result.reports[0]?.note ?? "").not.toContain("FreshBooks sent only the totals");
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it("compares the clients FreshBooks did send in invoice_details even when summary_only is true", () => {
+    const { sqlite, db } = seedMatchingBooks(process.env.DATABASE_URL!);
+    try {
+      changeReport(sqlite, "report:invoice_details", (r) => {
+        r.summary_only = true;
+        const client = (r.clients as Record<string, unknown>[])[0]!;
+        (client.summary as Record<string, unknown>).total = { amount: "1131.00", code: "CAD" };
+      });
+      const result = compareFreshBooksReports(db, sqlite, { reportTypes: ["invoice-details"] });
+      expect(result.differences.map((d) => d.line)).toEqual(["Acme Corp / Total Invoiced"]);
+      expect(result.reports[0]?.note ?? "").not.toContain("FreshBooks sent only the totals");
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it("compares FreshBooks invoice_details summary, clients by userid, and invoices by invoiceid (including subtotal, discount, tax), and redacts --share output", () => {
     const { sqlite, db } = seedMatchingBooks(process.env.DATABASE_URL!);
     const cad = (amount: string) => ({ amount, code: "CAD" });
