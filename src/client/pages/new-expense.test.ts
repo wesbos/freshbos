@@ -7,6 +7,7 @@ import {
   expenseValuesFromDraft,
   expenseValuesToPayload,
   newExpenseValues,
+  withExpenseTaxAmounts,
 } from "./forms";
 
 describe("new expense values", () => {
@@ -140,5 +141,39 @@ describe("expense validation fields", () => {
       message: "Markup must be between 0 and 1000%.",
     });
     expect(expenseProblem({ ...base, vendor: "" })).toBe("Enter the merchant or vendor.");
+  });
+});
+
+// #1597: setting a taxed expense's amount to 0 records a full refund, so its tax is 0 too (the same
+// as the expense panel), not the tax worked out on the old amount.
+describe("an expense amount of 0 (a full refund)", () => {
+  const gst = [{ id: "tax-1", name: "GST", percent: "5", amount: "5.00" }];
+  const noCompound = () => false;
+
+  it("takes a tax with a rate to 0 on the subtotal", () => {
+    expect(withExpenseTaxAmounts(0, gst, noCompound, false, "USD")[0].amount).toBe("0.00");
+  });
+
+  it("takes a tax with a rate to 0 when the amount includes tax", () => {
+    expect(withExpenseTaxAmounts(0, gst, noCompound, true, "USD")[0].amount).toBe("0.00");
+  });
+
+  it("keeps a fixed tax amount, and the taxes while nothing is typed", () => {
+    const fixed = [{ id: "tax-1", name: "Levy", percent: "", amount: "2.00" }];
+    expect(withExpenseTaxAmounts(0, fixed, noCompound, false, "USD")[0].amount).toBe("2.00");
+    expect(withExpenseTaxAmounts(null, gst, noCompound, false, "USD")).toEqual(gst);
+  });
+
+  it("saves a $105 expense with 5% tax set to 0 as $0 with $0 tax", () => {
+    const v = {
+      ...newExpenseValues("2026-12-18", null),
+      vendor: "Acme Inc.",
+      amount: "0",
+      taxes: withExpenseTaxAmounts(0, gst, noCompound, false, "USD"),
+    };
+    expect(expenseProblem(v, true)).toBeNull();
+    const body = expenseValuesToPayload(v);
+    expect(Number(body.amount)).toBe(0);
+    expect(Number(body.taxAmount1)).toBe(0);
   });
 });

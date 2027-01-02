@@ -154,6 +154,16 @@ describe("expense form: amount includes tax", () => {
   it("leaves the taxes alone until an amount is typed", () => {
     expect(expenseTaxesForEntry("", gstPst, true).map((t) => t.amount)).toEqual(["", ""]);
   });
+
+  it("takes the taxes to 0 on an amount of 0, a full refund (#1597)", () => {
+    const taxed = gstPst.map((t) => ({ ...t, amount: "5.00" }));
+    for (const includesTax of [true, false])
+      expect(expenseTaxesForEntry("0", taxed, includesTax).map((t) => t.amount)).toEqual([
+        "0.00",
+        "0.00",
+      ]);
+    expect(expenseTaxesForEntry("-5", taxed, false).map((t) => t.amount)).toEqual(["5.00", "5.00"]);
+  });
 });
 
 describe("a currency without decimals", () => {
