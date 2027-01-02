@@ -11,6 +11,7 @@ import * as schema from "../../db/schema";
 import { isInvoicePayable } from "../ops/public-shared";
 import { GATEWAY_TIMEOUT_MS, GatewayTimeoutError, gatewayFetch } from "../gateway-fetch";
 import { clearPayPalTokens } from "../paypal";
+import { booksChanged, enableBooksCache } from "../repositories/request-cache";
 import { CHARGE_RETRY_BACKOFF_MS } from "../stripe";
 import { getOrCreatePublicToken } from "../services/auth-store";
 import {
@@ -647,6 +648,29 @@ async function setup() {
   };
 }
 
+const turnOnPayPal = async (s: Awaited<ReturnType<typeof setup>>) => {
+  const saved = await s.t.request("PUT", "/api/settings/payments", {
+    password: TEST_OWNER.password,
+    stripe: true,
+    stripePublishableKey: "pk_test_races",
+    paypal: true,
+    paypalClientId: "client-id",
+    paypalClientSecret: "client-secret",
+    paypalWebhookId: "WH-1",
+    paypalSandbox: true,
+  });
+  expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+};
+const startPayPal = (s: Awaited<ReturnType<typeof setup>>) =>
+  s.t.request(
+    "POST",
+    `/api/public/invoices/${s.tokens.a1}/paypal`,
+    {},
+    {
+      "CF-Connecting-IP": nextIp(),
+    },
+  );
+
 describe("Charge Card with a typed card and the client's own payment (#558)", () => {
   it("cancels staff's open PaymentIntent when the client starts a Checkout: one $100 taken", async () => {
     const s = await setup();
@@ -727,28 +751,6 @@ describe("Charge Card with a typed card and the client's own payment (#558)", ()
 });
 
 describe("Charge Card with a typed card and PayPal (#632)", () => {
-  const turnOnPayPal = async (s: Awaited<ReturnType<typeof setup>>) => {
-    const saved = await s.t.request("PUT", "/api/settings/payments", {
-      password: TEST_OWNER.password,
-      stripe: true,
-      stripePublishableKey: "pk_test_races",
-      paypal: true,
-      paypalClientId: "client-id",
-      paypalClientSecret: "client-secret",
-      paypalWebhookId: "WH-1",
-      paypalSandbox: true,
-    });
-    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
-  };
-  const startPayPal = (s: Awaited<ReturnType<typeof setup>>) =>
-    s.t.request(
-      "POST",
-      `/api/public/invoices/${s.tokens.a1}/paypal`,
-      {},
-      {
-        "CF-Connecting-IP": nextIp(),
-      },
-    );
   const capturePayPal = (s: Awaited<ReturnType<typeof setup>>, orderId: string) =>
     s.t.request(
       "POST",
@@ -2037,6 +2039,60 @@ describe("QA round 9 payments (#828, #829, #830)", () => {
     // Again: once.
     await s.t.request("GET", `/api/public/invoices/${s.tokens.a1}`);
     expect(s.paymentsOf("a1")).toHaveLength(1);
+  });
+
+  it.each(["Stripe", "PayPal"])("updates the Balance Sheet after a %s payment", async (gateway) => {
+    // The payment is dated today, which has to fall within the report.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T12:00:00.000Z"));
+    try {
+      const s = await setup();
+      const stripe = fakeStripe();
+      if (gateway === "PayPal") await turnOnPayPal(s);
+      const started =
+        gateway === "PayPal" ? await startPayPal(s) : await s.shareCheckout(s.tokens.a1);
+      expect(started.status, JSON.stringify(started.json)).toBe(200);
+      const balances = async () => {
+        const res = await s.t.request("GET", "/api/reports/balance-sheet?asOf=2026-12-31");
+        expect(res.status).toBe(200);
+        const rows: Array<{ label: string; cells: unknown[] }> = res.json.rows;
+        const cell = (label: RegExp) => rows.find((r) => label.test(r.label))?.cells[0];
+        return { receivable: cell(/Accounts Receivable/), assets: cell(/^Total Assets/) };
+      };
+      const openInvoice = () => s.t.request("GET", `/api/public/invoices/${s.tokens.a1}`);
+
+      enableBooksCache(s.t.db);
+      const before = await balances();
+      expect(s.paymentsOf("a1")).toHaveLength(0);
+      // The client pays but never comes back.
+      if (gateway === "PayPal") stripe.paypalOrders.get(started.json.orderId)!.status = "APPROVED";
+      else stripe.payCheckout([...stripe.sessions.keys()].at(-1)!);
+
+      // No webhook: the invoice page's GET records the payment.
+      expect((await openInvoice()).status).toBe(200);
+      const immediate = await balances();
+      expect((await openInvoice()).status).toBe(200);
+      expect(s.paymentsOf("a1").map((p) => Number(p.amount))).toEqual([100]);
+      // Fee expenses are off by default: PayPal's fee stays on the order.
+      if (gateway === "PayPal") {
+        const orders = s.t.db.select().from(schema.onlinePaymentOrders).all();
+        expect(orders.map((o) => o.feeAmount)).toEqual(["3.20"]);
+      }
+      expect(s.t.db.select().from(schema.expenses).all()).toEqual([]);
+
+      booksChanged(s.t.db);
+      const invalidated = await balances();
+
+      // The 100 moves out of receivables and stays in assets.
+      const paid = { receivable: 250.5, assets: 350.5 };
+      expect({ before, immediate, invalidated }).toEqual({
+        before: { receivable: 350.5, assets: 350.5 },
+        immediate: paid,
+        invalidated: paid,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

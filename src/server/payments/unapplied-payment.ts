@@ -18,6 +18,7 @@ import { chargeStepMinor } from "../../shared/gateway-amounts";
 import { currencyMinor, formatCurrencyMinor, storedMoney } from "../../shared/money";
 import { isRecord } from "../app-helpers";
 import { assertDateUnlocked } from "../repositories/lock-date";
+import { booksChanged } from "../repositories/request-cache";
 import {
   createTypedResource,
   creditUsage,
@@ -119,6 +120,9 @@ export function recordGatewayInvoicePayment(
       transactionId: p.transactionId,
       note: p.note,
     }) as Record<string, unknown>;
+    // An invoice GET can record a payment here (no webhook yet), so kept reports are dropped here
+    // and after the credit below: ops only do it for requests that aren't a GET.
+    booksChanged(db);
     return rounding
       ? { kind: "payment", payment, rounding, tipMinor }
       : { kind: "payment", payment, tipMinor };
@@ -143,6 +147,7 @@ export function recordGatewayInvoicePayment(
       },
     },
   });
+  booksChanged(db);
   recordEvent(UNAPPLIED_PAYMENT_EVENT, source, {
     creditNoteSourceId: String(credit.sourceId),
     invoiceSourceId: inv.sourceId,
