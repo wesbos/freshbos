@@ -385,10 +385,10 @@ test("a scanned receipt in JPY fills whole yen and can be saved", async ({ page 
 
 test("a scanned bill in JPY fills its tax in whole yen and can be saved", async ({ page }) => {
   const billNumber = uniq("K");
-  // Its own 3.7% tax, a rate no other test sets up, so exactly one of the business's taxes matches
-  // the scanned tax: other tests here add 10% ones in parallel, and with two (or none of several)
-  // matching, saving asks which one it is.
-  await create(page, "taxes", { name: uniq("Bill VAT"), amount: "3.7" });
+  // Its own 3.7% tax, a rate no other test sets up, so the scanned amount matches it while other
+  // tests add 10% ones in parallel.
+  const taxName = uniq("Bill VAT");
+  await create(page, "taxes", { name: taxName, amount: "3.7" });
   const fields = {
     ...SCANNED_JPY,
     total: "1037.00",
@@ -407,6 +407,11 @@ test("a scanned bill in JPY fills its tax in whole yen and can be saved", async 
     .setInputFiles({ name: "bill.png", mimeType: "image/png", buffer: receiptPng() });
   await expect(page.getByText("Filled in from the bill.")).toBeVisible();
   await expect(page.getByLabel("Tax amount", { exact: true })).toHaveValue("¥37");
+  // Name the tax this run created: a retry against the same database leaves the first attempt's
+  // 3.7% tax there too, and the server can't tell two unnamed 3.7% taxes apart.
+  const taxSelect = page.getByRole("combobox", { name: "Tax", exact: true });
+  await taxSelect.selectOption({ label: `${taxName} (3.7%)` });
+  await expect(page.getByRole("group", { name: "Bill lines" })).toContainText(/Total\s*¥1,037/);
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page).not.toHaveURL(/\/bills\/new$/);
   const { data: bills } = await api(page, "GET", "/api/resources/bills");
